@@ -50,7 +50,8 @@ type ReadOption func(*readOpts)
 type readOpts struct {
 	outW, outH int
 	bands      []int
-	overview   int // -1: automatic
+	overview   int  // -1: automatic
+	native     bool // window in pixels of the selected overview, no resampling
 }
 
 // OutputSize resamples the window to w x h pixels with nearest neighbour,
@@ -77,7 +78,7 @@ func (ds *Dataset) ReadWindow(ctx context.Context, win Window, opts ...ReadOptio
 	if win.Width <= 0 || win.Height <= 0 {
 		return nil, fmt.Errorf("geotiff: empty window %+v", win)
 	}
-	if o.outW <= 0 || o.outH <= 0 {
+	if o.outW <= 0 || o.outH <= 0 || o.native {
 		o.outW, o.outH = win.Width, win.Height
 	}
 	main := ds.main
@@ -103,7 +104,8 @@ func (ds *Dataset) ReadWindow(ctx context.Context, win Window, opts ...ReadOptio
 	if img.cmykPlanar {
 		// CMYK to RGBA needs all four planes: read them, convert, select.
 		if len(o.bands) != 4 || o.bands[0] != 0 || o.bands[1] != 1 || o.bands[2] != 2 || o.bands[3] != 3 {
-			full, err := ds.ReadWindow(ctx, win, OutputSize(o.outW, o.outH), Bands(0, 1, 2, 3), FromOverview(ds.imageLevel(img)))
+			full, err := ds.ReadWindow(ctx, win, OutputSize(o.outW, o.outH), Bands(0, 1, 2, 3), FromOverview(ds.imageLevel(img)),
+				func(n *readOpts) { n.native = o.native })
 			if err != nil {
 				return nil, err
 			}
@@ -114,7 +116,13 @@ func (ds *Dataset) ReadWindow(ctx context.Context, win Window, opts ...ReadOptio
 	if ds.geo.ok {
 		gt := ds.geo.gt
 		sx, sy := float64(win.Width)/float64(o.outW), float64(win.Height)/float64(o.outH)
-		x0, y0 := gt.Apply(float64(win.Col), float64(win.Row))
+		c0, r0 := float64(win.Col), float64(win.Row)
+		if o.native {
+			// Pixels of the overview: scale the transform by its ratio.
+			sx, sy = float64(main.width)/float64(img.width), float64(main.height)/float64(img.height)
+			c0, r0 = c0*sx, r0*sy
+		}
+		x0, y0 := gt.Apply(c0, r0)
 		r.GeoTransform = GeoTransform{x0, gt[1] * sx, gt[2] * sy, y0, gt[4] * sx, gt[5] * sy}
 	}
 	mask := ds.mask
@@ -135,6 +143,9 @@ func (ds *Dataset) ReadWindow(ctx context.Context, win Window, opts ...ReadOptio
 	// sampling at output pixel centres), -1 when outside the image.
 	fx := float64(img.width) / float64(main.width)
 	fy := float64(img.height) / float64(main.height)
+	if o.native {
+		fx, fy = 1, 1
+	}
 	cols := make([]int, o.outW)
 	for x := range cols {
 		c := int(math.Floor((float64(win.Col) + (float64(x)+0.5)*float64(win.Width)/float64(o.outW)) * fx))
@@ -237,6 +248,26 @@ func (ds *Dataset) ReadWindow(ctx context.Context, win Window, opts ...ReadOptio
 		}
 	}
 	return r, nil
+}
+
+// ReadOverviewWindow reads a window given in pixel coordinates of overview
+// level (0 = full resolution, 1 = first overview, ...) without resampling.
+// Renderers that map coordinates to overview pixels themselves use it to
+// sample exactly the pixels GDAL would. Supported options: Bands.
+func (ds *Dataset) ReadOverviewWindow(ctx context.Context, level int, win Window, opts ...ReadOption) (*Raster, error) {
+	if level < 0 || level > len(ds.overviews) {
+		return nil, fmt.Errorf("geotiff: overview level %d out of range (%d overviews)", level, len(ds.overviews))
+	}
+	opts = append(opts, FromOverview(level), func(o *readOpts) { o.native = true })
+	return ds.ReadWindow(ctx, win, opts...)
+}
+
+// OverviewSize returns the size of overview level (0 = full resolution).
+func (ds *Dataset) OverviewSize(level int) (w, h int) {
+	if level <= 0 || level > len(ds.overviews) {
+		return ds.main.width, ds.main.height
+	}
+	return ds.overviews[level-1].width, ds.overviews[level-1].height
 }
 
 // fillMask computes the validity mask of a window from the internal mask
