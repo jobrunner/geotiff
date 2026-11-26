@@ -1,0 +1,54 @@
+[
+ {
+  "file": "bluemarble_256_256_3_byte.lerc2",
+  "ref": {
+   "bands": [
+    {
+     "allValid": false,
+     "dataSha256": "8321f5a59e1e3358dbf087bf1bfc822fb9ddfaa486d2aa82eaba727f65a77010",
+     "maskSha256": "a14565aa1f979828dc2102222c0887f63d35f056e34cfdd836bd4831f836bf35",
+     "noData": 0.0,
+     "usesNoData": false
+    },
+    {
+     "allValid": false,
+     "dataSha256": "a1513b667afdb435a39aaf9f6910c6d3498ba6b36b6fe6fac3d366d7be5065ca",
+     "maskSha256": "a14565aa1f979828dc2102222c0887f63d35f056e34cfdd836bd4831f836bf35",
+     "noData": 0.0,
+     "usesNoData": false
+    },
+    {
+     "allValid": false,
+     "dataSha256": "7bcb5faf0d7343930d2da172b810fd95cacd1e237814305db61b88fa96b554cd",
+     "maskSha256": "a14565aa1f979828dc2102222c0887f63d35f056e34cfdd836bd4831f836bf35",
+     "noData": 0.0,
+     "usesNoData": false
+    }
+   ],
+   "dataType": 1,
+   "depth": 1,
+   "height": 256,
+   "version": 3,
+   "width": 256
+  }
+ },
+ {
+  "file": "california_400_400_1_float.lerc2",
+  "ref": {
+   "bands": [
+    {
+     "allValid": false,
+     "dataSha256": "61e4aa3ffeeccb063065ae53a6e0ca91fba21020de2a5764dacad7aa5e7423e2",
+     "maskSha256": "f210425517b3942e9deaef4c7a5171c5005c7f4bd0bd4f40a496735157a50a86",
+     "noData": 0.0,
+     "usesNoData": false
+    }
+   ],
+   "dataType": 6,
+   "depth": 1,
+   "height": 400,
+   "version": 3,
+   "width": 400
+  }
+ }
+]
