@@ -1,0 +1,307 @@
+package geotiff
+
+import (
+	"context"
+	"math"
+	"runtime"
+	"sync"
+)
+
+// Status classifies the result of a point query. It keeps apart the three
+// reasons a query can come back without a usable value, which a consumer
+// usually has to treat differently.
+type Status int
+
+const (
+	// Outside means the location is not covered by the raster at all.
+	Outside Status = iota
+	// NoData means the location is covered, but the pixel is marked as
+	// having no data: by the nodata value (all bands), the internal mask or
+	// a zero alpha value.
+	NoData
+	// Valid means the pixel holds data.
+	Valid
+)
+
+func (s Status) String() string {
+	switch s {
+	case Outside:
+		return "outside"
+	case NoData:
+		return "nodata"
+	case Valid:
+		return "valid"
+	}
+	return "unknown"
+}
+
+// Sample is the result of a point query.
+type Sample struct {
+	// Col and Row are the pixel containing the location. They are set even
+	// for locations outside the raster.
+	Col, Row int
+	// Values holds the raw value of every band (nil when Status is Outside).
+	// Apply BandMetadata Scale/Offset for physical values.
+	Values []float64
+	Status Status
+}
+
+// SamplePixel returns the band values of pixel (col, row) of the full
+// resolution image.
+func (ds *Dataset) SamplePixel(ctx context.Context, col, row int) (Sample, error) {
+	s := Sample{Col: col, Row: row}
+	if col < 0 || row < 0 || col >= ds.main.width || row >= ds.main.height {
+		return s, nil
+	}
+	s.Values = make([]float64, ds.main.spp)
+	st, err := ds.pixelInto(ctx, ds.main, col, row, s.Values)
+	if err != nil {
+		return Sample{}, err
+	}
+	s.Status = st
+	return s, nil
+}
+
+// Sample returns the band values of the pixel containing the map
+// coordinate (x, y), given in the raster's CRS. Nearest neighbour: the pixel
+// whose area contains the point is returned.
+func (ds *Dataset) Sample(ctx context.Context, x, y float64) (Sample, error) {
+	col, row, err := ds.pixelOf(x, y)
+	if err != nil {
+		return Sample{}, err
+	}
+	return ds.SamplePixel(ctx, col, row)
+}
+
+// SampleInto is the allocation free variant of Sample: it writes the band
+// values into dst, which must have room for BandCount values.
+func (ds *Dataset) SampleInto(ctx context.Context, x, y float64, dst []float64) (Status, error) {
+	col, row, err := ds.pixelOf(x, y)
+	if err != nil {
+		return Outside, err
+	}
+	if col < 0 || row < 0 || col >= ds.main.width || row >= ds.main.height {
+		return Outside, nil
+	}
+	return ds.pixelInto(ctx, ds.main, col, row, dst)
+}
+
+// pixelOf maps a coordinate to the containing pixel. Points exactly on the
+// right or bottom edge of the raster belong to the last column or row.
+func (ds *Dataset) pixelOf(x, y float64) (int, int, error) {
+	if !ds.geo.ok {
+		return 0, 0, ErrNoGeoreference
+	}
+	fc, fr := ds.fractionalPixel(x, y)
+	if math.IsNaN(fc) || math.IsNaN(fr) || math.Abs(fc) > 1<<40 || math.Abs(fr) > 1<<40 {
+		return -1, -1, nil
+	}
+	col, row := int(math.Floor(fc)), int(math.Floor(fr))
+	if fc == float64(ds.main.width) {
+		col--
+	}
+	if fr == float64(ds.main.height) {
+		row--
+	}
+	return col, row, nil
+}
+
+// pixelInto reads all bands of one pixel of img into dst and classifies it.
+func (ds *Dataset) pixelInto(ctx context.Context, img *Image, col, row int, dst []float64) (Status, error) {
+	bx, by := col/img.blockW, row/img.blockH
+	ix, iy := col%img.blockW, row%img.blockH
+	bi := by*img.across + bx
+	if img.planar == 2 {
+		per := img.across * img.down
+		for s := 0; s < img.spp && s < len(dst); s++ {
+			b, err := ds.block(ctx, img, s*per+bi)
+			if err != nil {
+				return Outside, err
+			}
+			dst[s] = b.at(ix, iy, 0)
+		}
+		if img.cmykPlanar && len(dst) >= 4 {
+			cmykToRGBAFloat(dst)
+		}
+	} else {
+		b, err := ds.block(ctx, img, bi)
+		if err != nil {
+			return Outside, err
+		}
+		base := (iy*b.w + ix) * b.spp
+		for s := 0; s < b.spp && s < len(dst); s++ {
+			dst[s] = sampleFloat64(b.data, b.dt, base+s)
+		}
+	}
+	return ds.classify(ctx, img, col, row, dst[:min(len(dst), img.spp)])
+}
+
+// classify decides between Valid and NoData for a decoded pixel.
+func (ds *Dataset) classify(ctx context.Context, img *Image, col, row int, vals []float64) (Status, error) {
+	if ds.alpha >= 0 && ds.alpha < len(vals) && vals[ds.alpha] == 0 {
+		return NoData, nil
+	}
+	mask := ds.mask
+	if img != ds.main {
+		mask = ds.maskOvr[img]
+	}
+	if mask != nil {
+		b, err := ds.block(ctx, mask, (row/mask.blockH)*mask.across+col/mask.blockW)
+		if err != nil {
+			return Outside, err
+		}
+		if b.at(col%mask.blockW, row%mask.blockH, 0) == 0 {
+			return NoData, nil
+		}
+	}
+	if ds.nodata != nil && len(vals) > 0 {
+		all := true
+		for i, v := range vals {
+			if i == ds.alpha {
+				continue
+			}
+			if !ds.isNoData(v) {
+				all = false
+				break
+			}
+		}
+		if all {
+			return NoData, nil
+		}
+	}
+	return Valid, nil
+}
+
+// SampleBatch queries many map coordinates (in the raster's CRS) at once.
+// Pixels are grouped by block so every block is fetched and decoded at most
+// once, and distinct blocks are loaded in parallel, which matters for remote
+// files.
+func (ds *Dataset) SampleBatch(ctx context.Context, pts []Point) ([]Sample, error) {
+	if !ds.geo.ok {
+		return nil, ErrNoGeoreference
+	}
+	out := make([]Sample, len(pts))
+	need := map[int]struct{}{}
+	img := ds.main
+	per := img.across * img.down
+	for i, p := range pts {
+		col, row, _ := ds.pixelOf(p.X, p.Y)
+		out[i] = Sample{Col: col, Row: row}
+		if col < 0 || row < 0 || col >= img.width || row >= img.height {
+			continue
+		}
+		bi := (row/img.blockH)*img.across + col/img.blockW
+		if img.planar == 2 {
+			for s := 0; s < img.spp; s++ {
+				need[s*per+bi] = struct{}{}
+			}
+		} else {
+			need[bi] = struct{}{}
+		}
+		if m := ds.mask; m != nil {
+			need[-1-((row/m.blockH)*m.across+col/m.blockW)] = struct{}{}
+		}
+	}
+	if _, err := ds.prefetch(ctx, img, need); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		s := &out[i]
+		if s.Col < 0 || s.Row < 0 || s.Col >= img.width || s.Row >= img.height {
+			continue
+		}
+		s.Values = make([]float64, img.spp)
+		st, err := ds.pixelInto(ctx, img, s.Col, s.Row, s.Values)
+		if err != nil {
+			return nil, err
+		}
+		s.Status = st
+	}
+	return out, nil
+}
+
+// prefetch loads blocks in parallel and returns them keyed like the input.
+// Negative keys -1-i denote block i of the mask.
+func (ds *Dataset) prefetch(ctx context.Context, img *Image, blocks map[int]struct{}) (map[int]*block, error) {
+	got := make(map[int]*block, len(blocks))
+	if len(blocks) <= 1 {
+		for k := range blocks {
+			b, err := ds.prefetchOne(ctx, img, k)
+			if err != nil {
+				return nil, err
+			}
+			got[k] = b
+		}
+		return got, nil
+	}
+	var gotMu sync.Mutex
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sem := make(chan struct{}, max(4, runtime.GOMAXPROCS(0)))
+	var (
+		wg       sync.WaitGroup
+		once     sync.Once
+		firstErr error
+	)
+	for k := range blocks {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(k int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			b, err := ds.prefetchOne(ctx, img, k)
+			if err != nil {
+				once.Do(func() { firstErr = err; cancel() })
+				return
+			}
+			gotMu.Lock()
+			got[k] = b
+			gotMu.Unlock()
+		}(k)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return got, nil
+}
+
+func (ds *Dataset) prefetchOne(ctx context.Context, img *Image, k int) (*block, error) {
+	if k < 0 {
+		return ds.block(ctx, ds.mask, -1-k)
+	}
+	return ds.block(ctx, img, k)
+}
+
+// cmykToRGBAFloat converts one CMYK pixel like cmykToRGBA.
+func cmykToRGBAFloat(v []float64) {
+	var b [4]byte
+	for i := range b {
+		b[i] = byte(v[i])
+	}
+	cmykToRGBA(b[:])
+	for i := range b {
+		v[i] = float64(b[i])
+	}
+}
+
+// fractionalPixel converts map to pixel coordinates. North-up transforms are
+// inverted directly, which is exact at pixel boundaries; results within
+// 1e-9 pixels of an integer are snapped to it, so that points on a pixel
+// edge are not lost to floating point noise.
+func (ds *Dataset) fractionalPixel(x, y float64) (float64, float64) {
+	gt := ds.geo.gt
+	var fc, fr float64
+	if gt[2] == 0 && gt[4] == 0 {
+		fc, fr = (x-gt[0])/gt[1], (y-gt[3])/gt[5]
+	} else {
+		fc, fr = ds.inv.Apply(x, y)
+	}
+	snap := func(v float64) float64 {
+		if r := math.Round(v); math.Abs(v-r) < 1e-9 {
+			return r
+		}
+		return v
+	}
+	return snap(fc), snap(fr)
+}

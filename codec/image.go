@@ -1,0 +1,144 @@
+package codec
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/jpeg"
+
+	"golang.org/x/image/webp"
+)
+
+// decodeJPEG decodes a TIFF "new-style" JPEG block (Technical Note 2).
+//
+// The abbreviated table stream from the JPEGTables tag is spliced in front of
+// the block's entropy-coded data. YCbCr encoded data is converted to RGB,
+// which matches GDAL's default JPEGCOLORMODE=RGB behaviour.
+func decodeJPEG(dst, src []byte, p *Params) error {
+	if p.BitsPerSample != 8 {
+		return unsupported("jpeg", "%d-bit JPEG", p.BitsPerSample)
+	}
+	stream := src
+	if t := p.JPEGTables; len(t) > 4 && len(src) > 2 {
+		// tables = SOI ... EOI, block = SOI ... EOI: drop the table EOI and
+		// the block SOI.
+		tables := t
+		if tables[len(tables)-2] == 0xFF && tables[len(tables)-1] == 0xD9 {
+			tables = tables[:len(tables)-2]
+		}
+		stream = make([]byte, 0, len(tables)+len(src))
+		stream = append(stream, tables...)
+		stream = append(stream, src[2:]...)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(stream))
+	if err != nil {
+		if _, ok := err.(jpeg.UnsupportedError); ok {
+			return unsupported("jpeg", "%v", err)
+		}
+		return corrupt("jpeg", "%v", err)
+	}
+	return copyImage(dst, img, p, "jpeg")
+}
+
+func decodeWebP(dst, src []byte, p *Params) error {
+	img, err := webp.Decode(bytes.NewReader(src))
+	if err != nil {
+		return corrupt("webp", "%v", err)
+	}
+	return copyImage(dst, img, p, "webp")
+}
+
+// copyImage writes a decoded image into dst as interleaved 8-bit samples.
+func copyImage(dst []byte, img image.Image, p *Params, name string) error {
+	spp := p.SamplesPerPixel
+	b := img.Bounds()
+	w, h := min(b.Dx(), p.Width), min(b.Dy(), p.Height)
+	stride := p.Width * spp
+	if len(dst) < stride*p.Height {
+		return corrupt(name, "destination too small")
+	}
+	switch m := img.(type) {
+	case *image.Gray:
+		for y := 0; y < h; y++ {
+			row := m.Pix[y*m.Stride : y*m.Stride+w]
+			if spp == 1 {
+				copy(dst[y*stride:], row)
+				continue
+			}
+			for x, v := range row {
+				for s := 0; s < spp; s++ {
+					dst[y*stride+x*spp+s] = v
+				}
+			}
+		}
+		return nil
+	case *image.YCbCr:
+		if p.RawYCbCr && spp >= 3 {
+			for y := 0; y < h; y++ {
+				o := y * stride
+				for x := 0; x < w; x++ {
+					ci := m.COffset(x+b.Min.X, y+b.Min.Y)
+					dst[o], dst[o+1], dst[o+2] = m.Y[m.YOffset(x+b.Min.X, y+b.Min.Y)], m.Cb[ci], m.Cr[ci]
+					o += spp
+				}
+			}
+			return nil
+		}
+		if spp < 3 {
+			// Single-band data stored as YCbCr: use the luma plane.
+			for y := 0; y < h; y++ {
+				copy(dst[y*stride:y*stride+w], m.Y[y*m.YStride:])
+			}
+			return nil
+		}
+		ycbcrToRGB(dst, m, nil, 0, p, name == "webp")
+		return nil
+	case *image.NYCbCrA:
+		ycbcrToRGB(dst, &m.YCbCr, m.A, m.AStride, p, name == "webp")
+		return nil
+	case *image.RGBA:
+		copyRGBA(dst, m.Pix, m.Stride, w, h, stride, spp)
+		return nil
+	case *image.NRGBA:
+		copyRGBA(dst, m.Pix, m.Stride, w, h, stride, spp)
+		return nil
+	case *image.CMYK:
+		for y := 0; y < h; y++ {
+			src := m.Pix[y*m.Stride:]
+			for x := 0; x < w; x++ {
+				for s := 0; s < min(spp, 4); s++ {
+					dst[y*stride+x*spp+s] = src[x*4+s]
+				}
+			}
+		}
+		return nil
+	}
+	// Generic fallback.
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := color.NRGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.NRGBA)
+			v := [4]byte{c.R, c.G, c.B, c.A}
+			for s := 0; s < min(spp, 4); s++ {
+				dst[y*stride+x*spp+s] = v[s]
+			}
+		}
+	}
+	return nil
+}
+
+func copyRGBA(dst, pix []byte, srcStride, w, h, stride, spp int) {
+	for y := 0; y < h; y++ {
+		src := pix[y*srcStride:]
+		o := y * stride
+		if spp == 4 {
+			copy(dst[o:o+4*w], src[:4*w])
+			continue
+		}
+		for x := 0; x < w; x++ {
+			for s := 0; s < min(spp, 3); s++ {
+				dst[o+s] = src[x*4+s]
+			}
+			o += spp
+		}
+	}
+}

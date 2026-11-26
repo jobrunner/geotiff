@@ -1,0 +1,5 @@
+# Downloaded third-party test corpora (fetched by testdata/fetch.sh)
+/testdata/external/
+/coverage.out
+*.test
+.claude/

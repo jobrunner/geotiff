@@ -1,0 +1,74 @@
+// Package geotiff reads TIFF, BigTIFF, GeoTIFF and Cloud Optimized GeoTIFF
+// files in pure Go, without cgo or bindings to C, C++ or Rust libraries.
+//
+// It is built for servers that answer "what is at this coordinate?" queries:
+// a Dataset is safe for concurrent use, decoded blocks are kept in a shared
+// size-bounded cache, remote files are read with HTTP range requests that
+// fetch only the header and the blocks a query touches, and a point query on
+// a cached block costs a few hundred nanoseconds without allocating.
+//
+// # Opening files
+//
+//	ds, err := geotiff.OpenFile("landcover.tif")              // local file
+//	ds, err := geotiff.OpenURL(ctx, "https://.../dem.cog.tif") // HTTP range requests
+//	ds, err := geotiff.Open(ctx, readerAt, size)              // any io.ReaderAt
+//
+// Pass one Cache to every Open call of a process with WithCache to bound the
+// memory used for decoded blocks.
+//
+// # Point queries
+//
+// Sample takes coordinates in the raster's CRS, SampleLonLat takes WGS84
+// longitude/latitude and projects them with package crs, SamplePixel takes
+// pixel indices and SampleBatch answers many points at once, loading every
+// needed block once and in parallel. Results carry a Status that separates
+// three cases a consumer usually must not conflate:
+//
+//   - Outside: the location is not covered by the raster.
+//   - NoData: covered, but the pixel holds no data (nodata value on all
+//     bands, internal transparency mask, or zero alpha).
+//   - Valid: the pixel holds data.
+//
+// Values are the raw band samples as float64. GDAL scale and offset are
+// available with Dataset.Band.
+//
+// # Windows and polygons
+//
+// ReadWindow reads a rectangle, optionally resampled (nearest neighbour)
+// from the best matching overview. PolygonPixels and PolygonStats visit the
+// pixels whose centre lies inside a polygon (zonal statistics, class
+// histograms for categorical rasters).
+//
+// # Format support
+//
+// Container: classic TIFF and BigTIFF, little- and big-endian, strips and
+// tiles, pixel and band interleaving, multiple IFDs (overviews, masks,
+// pages), lazily loaded tile offset arrays for very large files, sparse
+// files, and libtiff's strip chopping for large uncompressed strips.
+//
+// Samples: 1 to 64 bit unsigned and signed integers (any bit depth,
+// including 1, 2, 4, 12 and 24 bit), 16-, 24-, 32- and 64-bit floats, and
+// complex integers and floats. Predictors 2 (horizontal) and 3 (floating
+// point) for all applicable widths.
+//
+// Compression: none, LZW (including old-style), Deflate/zlib, PackBits,
+// ZSTD, LZMA (xz with delta filter), LERC (versions 1-6, also wrapped in
+// Deflate or ZSTD), JPEG (including YCbCr and JPEGTables), old-style JPEG,
+// WebP (lossy and lossless) and CCITT RLE, RLEW, Group 3 (1D/2D) and
+// Group 4. Further schemes, for example JPEG XL, can be added with
+// codec.Register.
+//
+// Photometric handling follows GDAL: CMYK is converted to RGBA and
+// non-JPEG YCbCr to RGB, JPEG YCbCr is decoded to RGB, all other data
+// (including MinIsWhite and palette indices) is returned as stored.
+//
+// GeoTIFF: GeoKeyDirectory (GeoTIFF 1.0 and 1.1 key names), ModelTiepoint
+// plus ModelPixelScale, ModelTransformation (rotated and sheared rasters),
+// GCPs, RasterPixelIsPoint (with GDAL's half pixel convention), EPSG and
+// user-defined projected CRSs, and GDAL's GDAL_NODATA and GDAL_METADATA tags.
+//
+// Lossless data decodes bit-identically to GDAL; the test suite compares
+// several hundred files against GDAL and the libtiff and GDAL test corpora.
+// Lossy JPEG output differs from libjpeg by at most a few levels because the
+// Go JPEG decoder uses a different inverse DCT.
+package geotiff

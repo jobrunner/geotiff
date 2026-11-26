@@ -1,0 +1,383 @@
+package geotiff
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"sort"
+	"sync"
+	"sync/atomic"
+
+	"github.com/jobrunner/gogeotiff/source"
+)
+
+var nextFileID atomic.Uint64
+
+// Dataset is an opened GeoTIFF (or plain TIFF) file. Its methods are safe for
+// concurrent use; a single Dataset is meant to be shared by all requests of
+// a server.
+type Dataset struct {
+	f      *tiffFile
+	id     uint64
+	cache  *Cache
+	maxBlk int
+	closer io.Closer
+	closed atomic.Bool
+
+	images    []*Image
+	main      *Image
+	overviews []*Image // reduced resolution images, largest first
+	mask      *Image
+	maskOvr   map[*Image]*Image // overview -> its mask
+
+	keys   *GeoKeys
+	geo    georef
+	inv    GeoTransform
+	nodata *float64
+	meta   Metadata
+	alpha  int // index of the alpha band, -1 if none
+
+	projOnce sync.Once
+	proj     projection
+	projErr  error
+}
+
+// Option configures Open.
+type Option func(*options)
+
+type options struct {
+	cache              *Cache
+	ignorePixelIsPoint bool
+	nodata             *float64
+	noMask             bool
+	maxBlockBytes      int
+	httpOpts           *source.HTTPOptions
+}
+
+// WithCache sets the block cache. By default all datasets share a 256 MiB
+// package level cache.
+func WithCache(c *Cache) Option { return func(o *options) { o.cache = c } }
+
+// WithNoData overrides the nodata value of the file.
+func WithNoData(v float64) Option { return func(o *options) { o.nodata = &v } }
+
+// WithIgnorePixelIsPoint disables the half pixel shift GDAL applies to
+// PixelIsPoint rasters (GDAL's GTIFF_POINT_GEO_IGNORE=TRUE).
+func WithIgnorePixelIsPoint() Option { return func(o *options) { o.ignorePixelIsPoint = true } }
+
+// WithoutMask disables the use of internal transparency masks and alpha
+// bands when deciding whether a sample is valid.
+func WithoutMask() Option { return func(o *options) { o.noMask = true } }
+
+// WithMaxBlockSize bounds the size in bytes of a single strip or tile, both
+// compressed and decoded (default 256 MiB). Blocks above the limit fail with
+// ErrUnsupported instead of allocating, which protects servers from
+// pathological files.
+func WithMaxBlockSize(n int) Option { return func(o *options) { o.maxBlockBytes = n } }
+
+// sizer is implemented by sources that know their size.
+type sizer interface{ Size() int64 }
+
+// Open opens a TIFF from random access storage. size is the file size in
+// bytes, or -1 if r implements a Size method (as *os.File's Stat does not;
+// use OpenFile for files). The caller keeps ownership of r.
+func Open(ctx context.Context, r io.ReaderAt, size int64, opts ...Option) (*Dataset, error) {
+	if size < 0 {
+		if s, ok := r.(sizer); ok {
+			size = s.Size()
+		}
+	}
+	var o options
+	for _, fn := range opts {
+		fn(&o)
+	}
+	f, err := parseTIFF(ctx, r, size)
+	if err != nil {
+		return nil, err
+	}
+	return newDataset(ctx, f, &o)
+}
+
+// OpenFile opens a local file. Close releases the file handle.
+func OpenFile(path string, opts ...Option) (*Dataset, error) {
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	st, err := fh.Stat()
+	if err != nil {
+		fh.Close()
+		return nil, err
+	}
+	ds, err := Open(context.Background(), fh, st.Size(), opts...)
+	if err != nil {
+		fh.Close()
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	ds.closer = fh
+	return ds, nil
+}
+
+func newDataset(ctx context.Context, f *tiffFile, o *options) (*Dataset, error) {
+	ds := &Dataset{f: f, id: nextFileID.Add(1), cache: o.cache, alpha: -1, maskOvr: map[*Image]*Image{}, maxBlk: o.maxBlockBytes}
+	if ds.maxBlk <= 0 {
+		ds.maxBlk = defaultMaxBlockBytes
+	}
+	if ds.cache == nil {
+		ds.cache = defaultCache
+	}
+	var firstErr error
+	for i, d := range f.ifds {
+		img, err := newImage(ctx, f, d, i)
+		if err != nil {
+			if i == 0 {
+				firstErr = err
+			}
+			continue
+		}
+		ds.images = append(ds.images, img)
+	}
+	for _, img := range ds.images {
+		if !img.IsMask() && !img.IsOverview() {
+			ds.main = img
+			break
+		}
+	}
+	if ds.main == nil {
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, fmt.Errorf("%w: no full resolution image", ErrFormat)
+	}
+	m := ds.main
+	var masks []*Image
+	for _, img := range ds.images {
+		switch {
+		case img == m:
+		case img.IsMask():
+			masks = append(masks, img)
+		case img.IsOverview() && img.spp == m.spp && img.width < m.width:
+			ds.overviews = append(ds.overviews, img)
+		}
+	}
+	sort.SliceStable(ds.overviews, func(i, j int) bool { return ds.overviews[i].width > ds.overviews[j].width })
+	if !o.noMask {
+		for _, mk := range masks {
+			if mk.width == m.width && mk.height == m.height && !mk.IsOverview() {
+				if ds.mask == nil {
+					ds.mask = mk
+				}
+				continue
+			}
+			for _, ov := range ds.overviews {
+				if mk.width == ov.width && mk.height == ov.height {
+					ds.maskOvr[ov] = mk
+				}
+			}
+		}
+		for i, es := range m.extraSamples {
+			if es == 1 || es == 2 { // associated or unassociated alpha
+				ds.alpha = m.spp - len(m.extraSamples) + i
+				break
+			}
+		}
+	}
+
+	var err error
+	if ds.keys, err = parseGeoKeys(m.d); err != nil {
+		return nil, err
+	}
+	if ds.geo, err = readGeoref(m.d, ds.keys, o.ignorePixelIsPoint); err != nil {
+		return nil, err
+	}
+	if ds.geo.ok {
+		var ok bool
+		if ds.inv, ok = ds.geo.gt.Invert(); !ok {
+			ds.geo.ok = false
+		}
+	}
+	if t := m.d.tag(TagGDALNoData); t != nil {
+		if v, ok := parseNoData(t.ASCII()); ok {
+			ds.nodata = &v
+		}
+	}
+	if o.nodata != nil {
+		ds.nodata = o.nodata
+	}
+	if t := m.d.tag(TagGDALMetadata); t != nil {
+		// Malformed metadata is not fatal: the pixels are still readable.
+		ds.meta, _ = parseGDALMetadata(t.ASCII())
+	} else {
+		ds.meta, _ = parseGDALMetadata("")
+	}
+	return ds, nil
+}
+
+// Close releases the underlying file (if opened by OpenFile or OpenURL) and
+// drops the dataset's blocks from the cache.
+func (ds *Dataset) Close() error {
+	if ds.closed.Swap(true) {
+		return nil
+	}
+	ds.cache.purge(ds.id)
+	if ds.closer != nil {
+		return ds.closer.Close()
+	}
+	return nil
+}
+
+// Width returns the raster width in pixels.
+func (ds *Dataset) Width() int { return ds.main.width }
+
+// Height returns the raster height in pixels.
+func (ds *Dataset) Height() int { return ds.main.height }
+
+// BandCount returns the number of bands (samples per pixel).
+func (ds *Dataset) BandCount() int { return ds.main.spp }
+
+// DataType returns the type of the decoded samples.
+func (ds *Dataset) DataType() DataType { return ds.main.dataType }
+
+// BigTIFF reports whether the file uses the BigTIFF format.
+func (ds *Dataset) BigTIFF() bool { return ds.f.big }
+
+// Image returns the full resolution image.
+func (ds *Dataset) Image() *Image { return ds.main }
+
+// Images returns every image (IFD) of the file in file order, including
+// overviews, masks and additional pages.
+func (ds *Dataset) Images() []*Image { return ds.images }
+
+// Overviews returns the reduced resolution images, largest first.
+func (ds *Dataset) Overviews() []*Image { return ds.overviews }
+
+// Mask returns the internal transparency mask, or nil.
+func (ds *Dataset) Mask() *Image { return ds.mask }
+
+// GeoKeys returns the parsed GeoKeyDirectory, or nil.
+func (ds *Dataset) GeoKeys() *GeoKeys { return ds.keys }
+
+// GeoTransform returns the affine georeferencing. ok is false for files
+// without georeferencing or with GCPs only.
+func (ds *Dataset) GeoTransform() (gt GeoTransform, ok bool) { return ds.geo.gt, ds.geo.ok }
+
+// GCPs returns the ground control points of a GCP-georeferenced file.
+func (ds *Dataset) GCPs() []GCP { return ds.geo.gcps }
+
+// PixelIsPoint reports whether the file declares RasterPixelIsPoint.
+func (ds *Dataset) PixelIsPoint() bool { return ds.geo.pixelIsPoint }
+
+// NoData returns the nodata value, if any.
+func (ds *Dataset) NoData() (float64, bool) {
+	if ds.nodata == nil {
+		return 0, false
+	}
+	return *ds.nodata, true
+}
+
+// Metadata returns the GDAL metadata of the dataset.
+func (ds *Dataset) Metadata() Metadata { return ds.meta }
+
+// Band returns GDAL band metadata (scale, offset, description, unit) for the
+// zero based band index. Bands without metadata report Scale 1.
+func (ds *Dataset) Band(i int) BandMetadata {
+	if b := ds.meta.Bands[i]; b != nil {
+		return *b
+	}
+	return BandMetadata{Scale: 1}
+}
+
+// AlphaBand returns the zero based index of the alpha band, or -1.
+func (ds *Dataset) AlphaBand() int { return ds.alpha }
+
+// Bounds returns the extent of the raster in map coordinates.
+func (ds *Dataset) Bounds() (Bounds, error) {
+	if !ds.geo.ok {
+		return Bounds{}, ErrNoGeoreference
+	}
+	w, h := float64(ds.main.width), float64(ds.main.height)
+	b := Bounds{MinX: math.Inf(1), MinY: math.Inf(1), MaxX: math.Inf(-1), MaxY: math.Inf(-1)}
+	for _, c := range [][2]float64{{0, 0}, {w, 0}, {0, h}, {w, h}} {
+		x, y := ds.geo.gt.Apply(c[0], c[1])
+		b.MinX, b.MaxX = math.Min(b.MinX, x), math.Max(b.MaxX, x)
+		b.MinY, b.MaxY = math.Min(b.MinY, y), math.Max(b.MaxY, y)
+	}
+	return b, nil
+}
+
+// Resolution returns the pixel size in map units (absolute values).
+func (ds *Dataset) Resolution() (dx, dy float64, err error) {
+	if !ds.geo.ok {
+		return 0, 0, ErrNoGeoreference
+	}
+	gt := ds.geo.gt
+	return math.Hypot(gt[1], gt[4]), math.Hypot(gt[2], gt[5]), nil
+}
+
+// Point is a 2D coordinate.
+type Point struct{ X, Y float64 }
+
+// Bounds is an axis aligned rectangle.
+type Bounds struct{ MinX, MinY, MaxX, MaxY float64 }
+
+// Contains reports whether p lies inside the bounds (edges inclusive).
+func (b Bounds) Contains(p Point) bool {
+	return p.X >= b.MinX && p.X <= b.MaxX && p.Y >= b.MinY && p.Y <= b.MaxY
+}
+
+// ToPixel converts map coordinates to fractional pixel coordinates.
+func (ds *Dataset) ToPixel(x, y float64) (col, row float64, err error) {
+	if !ds.geo.ok {
+		return 0, 0, ErrNoGeoreference
+	}
+	col, row = ds.fractionalPixel(x, y)
+	return col, row, nil
+}
+
+// ToMap converts pixel coordinates to map coordinates. Use col+0.5, row+0.5
+// for the centre of a pixel.
+func (ds *Dataset) ToMap(col, row float64) (x, y float64, err error) {
+	if !ds.geo.ok {
+		return 0, 0, ErrNoGeoreference
+	}
+	x, y = ds.geo.gt.Apply(col, row)
+	return x, y, nil
+}
+
+// block returns decoded block idx of img through the cache.
+func (ds *Dataset) block(ctx context.Context, img *Image, idx int) (*block, error) {
+	if ds.closed.Load() {
+		return nil, ErrClosed
+	}
+	return ds.cache.get(ctx, cacheKey{file: ds.id, image: img.index, block: idx}, func() (*block, error) {
+		return img.decodeBlock(ctx, idx, ds.nodata, ds.maxBlk)
+	})
+}
+
+// isNoData reports whether v equals the nodata value (NaN aware).
+func (ds *Dataset) isNoData(v float64) bool {
+	if ds.nodata == nil {
+		return false
+	}
+	nd := *ds.nodata
+	if math.IsNaN(nd) {
+		return math.IsNaN(v)
+	}
+	if v == nd {
+		return true
+	}
+	// Float32 rasters store the nodata value with float32 precision.
+	if ds.main.dataType == Float32 || ds.main.dataType == CFloat32 {
+		return float32(v) == float32(nd)
+	}
+	return false
+}
+
+// IsNoData reports whether a raw sample value equals the dataset nodata
+// value. NaN nodata matches NaN samples.
+func (ds *Dataset) IsNoData(v float64) bool { return ds.isNoData(v) }
+
+var errOutside = errors.New("outside raster")
