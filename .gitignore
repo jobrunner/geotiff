@@ -3,3 +3,7 @@
 /coverage.out
 *.test
 .claude/
+# Demo data fetched by examples/pointserver/data/fetch-tree-species.sh
+/examples/pointserver/data/*.tif
+/examples/pointserver/data/*.part
+.playwright-mcp/

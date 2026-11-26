@@ -72,6 +72,9 @@ clc, _ := geotiff.OpenFile("clc.tif", geotiff.WithCache(cache))
 | `SampleInto(ctx, x, y, dst)` | raster CRS, allocation free |
 | `SampleBatch(ctx, points)` | many points; each block loaded once, in parallel |
 
+`ReadOverviewWindow(ctx, level, win)` reads pixels of one overview level in
+that level's own pixel grid, for callers doing their own resampling.
+
 `Sample.Values` holds the raw value of every band. Apply GDAL scale/offset
 with `ds.Band(i).Scale` / `.Offset`. Points exactly on the right or bottom
 edge belong to the raster.
@@ -103,6 +106,22 @@ Mercator – via EPSG codes (`crs.SupportedEPSG()`) or user-defined GeoKeys,
 with 7-parameter Helmert datum shifts. Accuracy vs. PROJ is better than 1 mm
 for projections; grid based datum shifts (NTv2 etc.) are not available.
 
+### Map tiles
+
+Package [`tile`](tile) renders XYZ tiles (Leaflet, OpenLayers, MapLibre) in
+Web Mercator from rasters in any CRS supported by `crs`. Each tile reads only
+the window of the overview level that matches its zoom; pixel positions are
+transformed exactly on a 16 px grid and interpolated in between. With exact
+transformation the tiles are identical to `gdalwarp -r near -et 0` at the
+same overview level; the grid interpolation changed under 0.01 % of the
+pixels of a test tile (GDAL's default approximation: 0.8 %).
+
+```go
+r := &tile.Renderer{DS: ds, Colors: classes} // tile.Classes, FromColorMap, RGB, Ramp
+img, empty, err := r.Render(ctx, z, x, y)
+png, err := tile.EncodePNG(img)
+```
+
 ### Command line tool
 
 ```sh
@@ -113,14 +132,21 @@ go run ./cmd/geotiffinfo -geokeys -lonlat 9.18,48.78 file-or-url.tif
 
 - [`examples/pointserver`](examples/pointserver) – a REST service for point,
   batch and polygon (zonal) queries over several local or remote layers, with
-  value-to-attribute mapping for categorical rasters:
+  value-to-attribute mapping for categorical rasters, XYZ map tiles and a
+  Leaflet map (OpenStreetMap background, layer legend, click to query):
 
   ```sh
-  go run ./examples/pointserver \
-      -layer classes=testdata/gdal/userdefined_tmerc.tif,examples/pointserver/testdata/legend.json \
-      -layer cog=testdata/gdal/cog_uint16_deflate.tif
-  curl 'localhost:8080/v1/query?lon=9.9112&lat=48.7508'
+  cd examples/pointserver
+  make data   # Thünen dominant tree species map of Germany (Zenodo, ~410 MB)
+  make demo   # http://localhost:8080/
+  curl 'localhost:8080/v1/query?lon=8.205&lat=48.032'
   ```
+
+  The demo layer is the Thünen *Dominant Tree Species for Germany (2022/2023)*
+  map (Blickensdörfer et al. 2026, [doi:10.5281/zenodo.22689196](https://doi.org/10.5281/zenodo.22689196),
+  CC BY 4.0): a 66000 × 87000 pixel BigTIFF COG in EPSG:3035, served unchanged.
+  `make data TREE_SPECIES_LOCAL=/path/to/file.tif` links an existing copy
+  instead of downloading.
 
 - [`example_test.go`](example_test.go) – runnable godoc examples.
 - [`cmd/geotiffinfo`](cmd/geotiffinfo) – metadata dump and location queries,
@@ -196,6 +222,7 @@ handling is `ds.Sample(ctx, x, y)` with a `Status`.
 codec/             decompressors and the decoder registry
 crs/               WGS84 <-> projected CRS transformations
 lerc/              LERC2 decoder
+tile/              XYZ map tile rendering
 internal/ccitt/    CCITT fax decoder
 source/            HTTP range reader
 cmd/geotiffinfo/   CLI

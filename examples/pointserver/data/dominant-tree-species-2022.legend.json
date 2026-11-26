@@ -1,0 +1,128 @@
+{
+ "name": "Dominante Baumarten Deutschland 2022/2023 (Thünen)",
+ "attribution": "Baumarten: <a href=\"https://doi.org/10.5281/zenodo.22689196\">Blickensdörfer et al. (2026), Thünen-Institut</a>, CC BY 4.0",
+ "description": "Dominant tree species group per 10 m forest pixel. No match = non-forest, or outside Germany (the raster covers Germany only).",
+ "classes": {
+  "2": {
+   "label": "Birke (Birch)",
+   "color": "#E1FFD7",
+   "code": "birch",
+   "species": "Birch",
+   "species_de": "Birke",
+   "taxon": "Betula spp.",
+   "leaf_type": "broadleaf",
+   "producers_accuracy_pct": 56.13,
+   "users_accuracy_pct": 61.03
+  },
+  "3": {
+   "label": "Buche (Beech)",
+   "color": "#07BE00",
+   "code": "beech",
+   "species": "Beech",
+   "species_de": "Buche",
+   "taxon": "Fagus sylvatica",
+   "leaf_type": "broadleaf",
+   "producers_accuracy_pct": 82.0,
+   "users_accuracy_pct": 63.26
+  },
+  "4": {
+   "label": "Douglasie (Douglas fir)",
+   "color": "#FFFE28",
+   "code": "douglas-fir",
+   "species": "Douglas fir",
+   "species_de": "Douglasie",
+   "taxon": "Pseudotsuga menziesii",
+   "leaf_type": "conifer",
+   "producers_accuracy_pct": 59.58,
+   "users_accuracy_pct": 39.56
+  },
+  "5": {
+   "label": "Eiche (Oak)",
+   "color": "#007B10",
+   "code": "oak",
+   "species": "Oak",
+   "species_de": "Eiche",
+   "taxon": "Quercus spp.",
+   "leaf_type": "broadleaf",
+   "producers_accuracy_pct": 64.32,
+   "users_accuracy_pct": 66.12
+  },
+  "6": {
+   "label": "Erle (Alder)",
+   "color": "#66806B",
+   "code": "alder",
+   "species": "Alder",
+   "species_de": "Erle",
+   "taxon": "Alnus spp.",
+   "leaf_type": "broadleaf",
+   "producers_accuracy_pct": 61.34,
+   "users_accuracy_pct": 48.94
+  },
+  "8": {
+   "label": "Fichte (Spruce)",
+   "color": "#DFC879",
+   "code": "spruce",
+   "species": "Spruce",
+   "species_de": "Fichte",
+   "taxon": "Picea spp.",
+   "leaf_type": "conifer",
+   "producers_accuracy_pct": 84.69,
+   "users_accuracy_pct": 79.78
+  },
+  "9": {
+   "label": "Kiefer (Pine)",
+   "color": "#FF002D",
+   "code": "pine",
+   "species": "Pine",
+   "species_de": "Kiefer",
+   "taxon": "Pinus spp.",
+   "leaf_type": "conifer",
+   "producers_accuracy_pct": 87.02,
+   "users_accuracy_pct": 94.72
+  },
+  "10": {
+   "label": "Lärche (Larch)",
+   "color": "#EA3FD4",
+   "code": "larch",
+   "species": "Larch",
+   "species_de": "Lärche",
+   "taxon": "Larix spp.",
+   "leaf_type": "conifer",
+   "producers_accuracy_pct": 60.46,
+   "users_accuracy_pct": 61.34
+  },
+  "14": {
+   "label": "Tanne (Fir)",
+   "color": "#FFCC0E",
+   "code": "fir",
+   "species": "Fir",
+   "species_de": "Tanne",
+   "taxon": "Abies spp.",
+   "leaf_type": "conifer",
+   "producers_accuracy_pct": 53.22,
+   "users_accuracy_pct": 64.48
+  },
+  "16": {
+   "label": "Andere Laubbäume mit hoher Lebensdauer (Other deciduous, high life expectancy)",
+   "color": "#1317DE",
+   "code": "odh",
+   "species": "Other deciduous, high life expectancy",
+   "species_de": "Andere Laubbäume mit hoher Lebensdauer",
+   "taxon": null,
+   "leaf_type": "broadleaf",
+   "producers_accuracy_pct": 52.93,
+   "users_accuracy_pct": 68.21
+  },
+  "17": {
+   "label": "Andere Laubbäume mit niedriger Lebensdauer (Other deciduous, low life expectancy)",
+   "color": "#8B95F9",
+   "code": "odl",
+   "species": "Other deciduous, low life expectancy",
+   "species_de": "Andere Laubbäume mit niedriger Lebensdauer",
+   "taxon": null,
+   "leaf_type": "broadleaf",
+   "producers_accuracy_pct": 46.42,
+   "users_accuracy_pct": 69.04
+  }
+ }
+}

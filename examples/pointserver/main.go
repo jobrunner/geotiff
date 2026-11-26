@@ -4,7 +4,8 @@
 //
 // Layers are local files or remote (Cloud Optimized) GeoTIFFs read with HTTP
 // range requests. Categorical layers can map pixel values to properties with
-// a JSON file {"<value>": {"name": ...}, ...}.
+// a legend file (see data/README.md); a "color" property per class is used
+// to render map tiles.
 //
 //	pointserver -addr :8080 \
 //	    -layer landcover=clc.tif,clc-legend.json \
@@ -16,6 +17,8 @@
 //	GET  /v1/query?lon=..&lat=..[&layers=a,b]  values of all (or some) layers
 //	POST /v1/query  {"points": [[lon,lat], ...], "layers": [...]}
 //	POST /v1/zonal  {"layer": "a", "polygon": [[[lon,lat], ...]], "histogram": true}
+//	GET  /v1/tiles/{layer}/{z}/{x}/{y}.png  XYZ map tiles (Web Mercator)
+//	GET  /                                  Leaflet map of all layers
 //	GET  /healthz
 package main
 
@@ -37,6 +40,7 @@ import (
 	"time"
 
 	geotiff "github.com/jobrunner/gogeotiff"
+	"github.com/jobrunner/gogeotiff/tile"
 )
 
 type layerFlags []string
@@ -79,10 +83,14 @@ func main() {
 
 // layer is one queryable raster.
 type layer struct {
-	Name    string
-	Source  string
-	ds      *geotiff.Dataset
-	mapping map[string]map[string]any // pixel value -> properties
+	Name        string
+	Source      string
+	Title       string
+	Attribution string
+	ds          *geotiff.Dataset
+	mapping     map[string]map[string]any // pixel value -> properties
+	renderer    *tile.Renderer
+	bbox        [4]float64 // WGS84 west, south, east, north
 }
 
 type server struct {
@@ -114,14 +122,14 @@ func newServer(ctx context.Context, specs []string, cache *geotiff.Cache) (*serv
 			return nil, fmt.Errorf("layer %s: cannot convert WGS84 coordinates: %w", name, err)
 		}
 		if mappingFile != "" {
-			b, err := os.ReadFile(mappingFile)
-			if err == nil {
-				err = json.Unmarshal(b, &l.mapping)
-			}
-			if err != nil {
+			if err := l.loadLegend(mappingFile); err != nil {
 				s.Close()
 				return nil, fmt.Errorf("layer %s: mapping: %w", name, err)
 			}
+		}
+		if err := l.setupTiles(ctx); err != nil {
+			s.Close()
+			return nil, fmt.Errorf("layer %s: %w", name, err)
 		}
 		s.layers[name] = l
 		s.order = append(s.order, name)
@@ -143,6 +151,8 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/query", s.handleQuery)
 	mux.HandleFunc("POST /v1/query", s.handleBatch)
 	mux.HandleFunc("POST /v1/zonal", s.handleZonal)
+	mux.HandleFunc("GET /v1/tiles/{layer}/{z}/{x}/{y}", s.handleTile)
+	mux.Handle("GET /", webHandler())
 	return mux
 }
 
@@ -158,6 +168,11 @@ type layerInfo struct {
 	BoundsWGS [4]float64 `json:"bbox_wgs84"`
 	NoData    *float64   `json:"nodata,omitempty"`
 	Mapped    bool       `json:"categorical"`
+
+	Title       string        `json:"title,omitempty"`
+	Attribution string        `json:"attribution,omitempty"`
+	Legend      []legendEntry `json:"legend,omitempty"`
+	Tiles       string        `json:"tiles"` // XYZ URL template
 }
 
 // result is the answer of one layer at one point. Status distinguishes
@@ -181,7 +196,9 @@ func (s *server) handleLayers(w http.ResponseWriter, _ *http.Request) {
 		if nd, ok := l.ds.NoData(); ok && !math.IsNaN(nd) {
 			info.NoData = &nd
 		}
-		info.BoundsWGS = wgs84Bounds(l.ds)
+		info.BoundsWGS = l.bbox
+		info.Title, info.Attribution, info.Legend = l.Title, l.Attribution, l.legend()
+		info.Tiles = "/v1/tiles/" + name + "/{z}/{x}/{y}.png"
 		out = append(out, info)
 	}
 	writeJSON(w, http.StatusOK, out)
