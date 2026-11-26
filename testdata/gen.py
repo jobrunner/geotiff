@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Generate the GDAL conformance corpus in testdata/gdal.
+
+Every file is written by GDAL and then decoded by GDAL again; the decoded
+pixels (band sequential, little-endian, as written by GDAL's ENVI driver) are
+the reference the Go tests compare against. Run from the repository root:
+
+    python3 -I testdata/gen.py
+
+Requires GDAL >= 3.11 (gdal_translate, gdalinfo, gdaladdo) on PATH. Only the
+Python standard library is used.
+"""
+
+import hashlib
+import json
+import math
+import os
+import random
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(ROOT, "gdal")
+W, H = 61, 47  # odd sizes give partial tiles and a short last strip
+
+# ENVI data type codes and struct formats.
+ENVI = {
+    "Byte": (1, "B"), "Int16": (2, "h"), "Int32": (3, "i"), "Float32": (4, "f"),
+    "Float64": (5, "d"), "CFloat32": (6, "ff"), "CFloat64": (9, "dd"),
+    "UInt16": (12, "H"), "UInt32": (13, "I"), "Int64": (14, "q"), "UInt64": (15, "Q"),
+}
+
+
+def run(*args):
+    r = subprocess.run(args, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(" ".join(args) + "\n" + r.stderr)
+    return r.stdout
+
+
+def value(dtype, x, y, b, rnd):
+    """A smooth field plus noise, spanning most of the type's range."""
+    t = (math.sin(x / 7.0 + b) + math.cos(y / 5.0 - b)) / 4.0 + 0.5  # 0..1
+    t = min(max(t + rnd.uniform(-0.05, 0.05), 0.0), 1.0)
+    if dtype == "Byte":
+        return int(t * 255)
+    if dtype == "Int16":
+        return int(t * 60000) - 30000
+    if dtype == "UInt16":
+        return int(t * 65535)
+    if dtype == "Int32":
+        return int(t * 4e9) - 2_000_000_000
+    if dtype == "UInt32":
+        return int(t * 4.2e9)
+    if dtype == "Int64":
+        return int(t * 2**62) - 2**61 + rnd.randint(0, 1023)
+    if dtype == "UInt64":
+        return int(t * 2**63) + 2**62 + rnd.randint(0, 1023)
+    if dtype in ("Float32", "Float64"):
+        return (t - 0.3) * 1234.5678
+    if dtype in ("CFloat32", "CFloat64"):
+        return ((t - 0.3) * 99.5, (0.7 - t) * 12.25)
+    raise ValueError(dtype)
+
+
+def write_envi(path, dtype, bands, seed=1):
+    code, fmt = ENVI[dtype]
+    rnd = random.Random(seed)
+    with open(path + ".bin", "wb") as f:
+        for b in range(bands):
+            for y in range(H):
+                for x in range(W):
+                    v = value(dtype, x, y, b, rnd)
+                    f.write(struct.pack("<" + fmt, *(v if isinstance(v, tuple) else (v,))))
+    with open(path + ".hdr", "w") as f:
+        f.write(f"ENVI\nsamples = {W}\nlines = {H}\nbands = {bands}\nheader offset = 0\n"
+                f"file type = ENVI Standard\ndata type = {code}\ninterleave = bsq\nbyte order = 0\n")
+    return path + ".bin"
+
+
+GEO = ["-a_srs", "EPSG:32632", "-a_ullr", "500000", "5400000", str(500000 + W * 30), str(5400000 - H * 30)]
+
+
+def reference(tif, work, keep_raw=False, extra=()):
+    """Decode tif with GDAL and return (sha256, raw-or-None)."""
+    ref = os.path.join(work, "ref")
+    for ext in (".bin", ".hdr", ".bin.aux.xml"):
+        if os.path.exists(ref + ext):
+            os.remove(ref + ext)
+    # -a_gt sidesteps the ENVI driver's refusal of rotated transforms.
+    gt = [] if extra else ["-a_gt", "0", "1", "0", "0", "0", "-1"]
+    # ENVI cannot store complex integers, signed bytes or half floats: widen them.
+    ot = {"CInt16": ["-ot", "CFloat64"], "CInt32": ["-ot", "CFloat64"], "Float16": ["-ot", "Float32"],
+          "Int8": ["-ot", "Int16"]}
+    run("gdal_translate", "-q", "-of", "ENVI", "-co", "INTERLEAVE=BSQ", *gt,
+        *ot.get(info(tif)["type"], []), *extra, tif, ref + ".bin")
+    data = open(ref + ".bin", "rb").read()
+    return hashlib.sha256(data).hexdigest(), (data if keep_raw else None)
+
+
+def info(tif):
+    j = json.loads(run("gdalinfo", "-json", "-nomd", tif))
+    out = {"width": j["size"][0], "height": j["size"][1], "bands": len(j["bands"]),
+           "type": j["bands"][0]["type"]}
+    if "geoTransform" in j:
+        out["geotransform"] = j["geoTransform"]
+    nd = j["bands"][0].get("noDataValue")
+    if nd is not None:
+        nd = float(nd)
+        out["nodata"] = "nan" if math.isnan(nd) else nd  # JSON has no NaN
+    epsg = (j.get("stac") or {}).get("proj:epsg")
+    if epsg:
+        out["epsg"] = epsg
+    gt = j.get("geoTransform")
+    if gt and j.get("coordinateSystem", {}).get("wkt"):
+        # Probe point: centre of pixel (7, 5), transformed to WGS84 by PROJ.
+        x = gt[0] + 7.5 * gt[1] + 5.5 * gt[2]
+        y = gt[3] + 7.5 * gt[4] + 5.5 * gt[5]
+        # With the raster as input, gdaltransform takes pixel/line
+        # coordinates and prints lon/lat (traditional GIS order).
+        r = subprocess.run(["gdaltransform", "-t_srs", "EPSG:4326", "-output_xy", tif],
+                           input="7.5 5.5\n", capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            lon, lat = map(float, r.stdout.split()[:2])
+            out["probe"] = {"x": x, "y": y, "lon": lon, "lat": lat}
+    ov = j["bands"][0].get("overviews")
+    if ov:
+        out["overviews"] = [o["size"] for o in ov]
+    return out
+
+
+def main():
+    if os.path.exists(OUT):
+        shutil.rmtree(OUT)
+    os.makedirs(OUT)
+    work = tempfile.mkdtemp()
+    cases = []
+
+    def add(name, src, *opts, lossy=False, ovr_ref=False, translate=("gdal_translate",), post=None, note=""):
+        tif = os.path.join(OUT, name + ".tif")
+        run(*translate, "-q", *opts, src, tif)
+        if post:
+            post(tif)
+        for aux in (tif + ".aux.xml",):
+            if os.path.exists(aux):
+                os.remove(aux)
+        sha, raw = reference(tif, work, keep_raw=lossy)
+        c = {"file": name + ".tif", "sha256": sha}
+        c.update(info(tif))
+        if lossy:
+            with open(os.path.join(OUT, name + ".ref"), "wb") as f:
+                f.write(raw)
+            c["ref"] = name + ".ref"
+        if ovr_ref:
+            c["overview1_sha256"], _ = reference(tif, work, extra=("-ovr", "0"))
+        if note:
+            c["note"] = note
+        cases.append(c)
+
+    bases = {}
+    for dt in ENVI:
+        bases[(dt, 1)] = write_envi(os.path.join(work, f"base_{dt}_1"), dt, 1)
+        bases[(dt, 3)] = write_envi(os.path.join(work, f"base_{dt}_3"), dt, 3)
+
+    int_types = ["Byte", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64"]
+    float_types = ["Float32", "Float64"]
+    codecs = ["NONE", "LZW", "DEFLATE", "PACKBITS", "ZSTD", "LZMA"]
+
+    # Every lossless codec x data type x predictor, tiled and striped.
+    for dt in int_types + float_types:
+        preds = ["1", "2"] + (["3"] if dt in float_types else [])
+        for c in codecs:
+            for p in preds:
+                if c in ("NONE", "PACKBITS") and p != "1":
+                    continue
+                for layout, lo in (("tiled", ["-co", "TILED=YES", "-co", "BLOCKXSIZE=16", "-co", "BLOCKYSIZE=16"]),
+                                   ("strip", ["-co", "BLOCKYSIZE=10"])):
+                    add(f"{dt.lower()}_{c.lower()}_p{p}_{layout}", bases[(dt, 1)], *GEO,
+                        "-co", f"COMPRESS={c}", "-co", f"PREDICTOR={p}", *lo)
+
+    # Int8 (signed byte) and Float16, converted from wider bases.
+    for c, p in (("NONE", "1"), ("LZW", "2"), ("DEFLATE", "2")):
+        add(f"int8_{c.lower()}_p{p}", bases[("Int16", 1)], *GEO, "-ot", "Int8", "-scale", "-30000", "30000", "-127", "127",
+            "-co", f"COMPRESS={c}", "-co", f"PREDICTOR={p}", "-co", "TILED=YES", "-co", "BLOCKXSIZE=16", "-co", "BLOCKYSIZE=16")
+    for c, p in (("NONE", "1"), ("LZW", "2"), ("DEFLATE", "3"), ("ZSTD", "3")):
+        add(f"float16_{c.lower()}_p{p}", bases[("Float32", 1)], *GEO, "-ot", "Float16",
+            "-co", f"COMPRESS={c}", "-co", f"PREDICTOR={p}")
+    # Float32 stored as 16-bit half floats via NBITS.
+    add("float32_nbits16", bases[("Float32", 1)], *GEO, "-co", "NBITS=16", "-co", "COMPRESS=LZW")
+
+    # Complex types.
+    for dt in ("CFloat32", "CFloat64"):
+        add(f"{dt.lower()}_deflate", bases[(dt, 1)], *GEO, "-co", "COMPRESS=DEFLATE")
+    for dt in ("CInt16", "CInt32"):
+        add(f"{dt.lower()}_none", bases[("CFloat64", 1)], *GEO, "-ot", dt)
+
+    # Multi band, pixel vs band interleaved, with predictor.
+    for dt in ("Byte", "UInt16", "Float32"):
+        for il in ("PIXEL", "BAND"):
+            for c, p in (("LZW", "2"), ("DEFLATE", "3" if dt == "Float32" else "2"), ("ZSTD", "1")):
+                add(f"rgb_{dt.lower()}_{il.lower()}_{c.lower()}_p{p}", bases[(dt, 3)], *GEO, "-co", f"INTERLEAVE={il}",
+                    "-co", f"COMPRESS={c}", "-co", f"PREDICTOR={p}", "-co", "TILED=YES",
+                    "-co", "BLOCKXSIZE=32", "-co", "BLOCKYSIZE=16")
+
+    # Odd bit depths (NBITS).
+    for nb in (1, 2, 3, 4, 5, 7):
+        add(f"byte_nbits{nb}", bases[("Byte", 1)], *GEO, "-scale", "0", "255", "0", str(2**nb - 1),
+            "-co", f"NBITS={nb}", "-co", "COMPRESS=LZW")
+    for nb in (9, 12, 15):
+        add(f"uint16_nbits{nb}", bases[("UInt16", 1)], *GEO, "-scale", "0", "65535", "0", str(2**nb - 1),
+            "-co", f"NBITS={nb}", "-co", "TILED=YES", "-co", "BLOCKXSIZE=16", "-co", "BLOCKYSIZE=16")
+    for nb in (17, 24, 31):
+        add(f"uint32_nbits{nb}", bases[("UInt32", 1)], *GEO, "-scale", "0", "4200000000", "0", str(2**nb - 1),
+            "-co", f"NBITS={nb}", "-co", "COMPRESS=DEFLATE")
+    add("rgb_nbits12_pixel", bases[("UInt16", 3)], *GEO, "-scale", "0", "65535", "0", "4095", "-co", "NBITS=12")
+
+    # Big-endian files and BigTIFF.
+    for dt, c, p in (("Int16", "LZW", "2"), ("Float32", "DEFLATE", "3"), ("Float64", "NONE", "1"),
+                     ("UInt32", "ZSTD", "2"), ("Int64", "LZW", "2"), ("CFloat32", "NONE", "1")):
+        add(f"{dt.lower()}_bigendian_{c.lower()}_p{p}", bases[(dt, 1)], *GEO, "-co", "ENDIANNESS=BIG",
+            "-co", f"COMPRESS={c}", "-co", f"PREDICTOR={p}")
+    add("uint16_nbits12_bigendian", bases[("UInt16", 1)], *GEO, "-scale", "0", "65535", "0", "4095",
+        "-co", "NBITS=12", "-co", "ENDIANNESS=BIG")
+    add("rgb_float32_bigendian_pixel_p3", bases[("Float32", 3)], *GEO, "-co", "ENDIANNESS=BIG",
+        "-co", "COMPRESS=LZW", "-co", "PREDICTOR=3", "-co", "INTERLEAVE=PIXEL")
+    for c in ("NONE", "LZW", "ZSTD"):
+        add(f"bigtiff_int16_{c.lower()}", bases[("Int16", 1)], *GEO, "-co", "BIGTIFF=YES",
+            "-co", f"COMPRESS={c}", "-co", "TILED=YES", "-co", "BLOCKXSIZE=16", "-co", "BLOCKYSIZE=16")
+    add("bigtiff_bigendian_float64", bases[("Float64", 1)], *GEO, "-co", "BIGTIFF=YES", "-co", "ENDIANNESS=BIG")
+
+    # Lossy codecs (compared with tolerance against GDAL's decoding).
+    for q, il in ((75, "PIXEL"), (90, "BAND")):
+        add(f"rgb_jpeg_q{q}_{il.lower()}", bases[("Byte", 3)], *GEO, "-co", "COMPRESS=JPEG", "-co", f"JPEG_QUALITY={q}",
+            "-co", f"INTERLEAVE={il}", "-co", "TILED=YES", "-co", "BLOCKXSIZE=32", "-co", "BLOCKYSIZE=32", lossy=True)
+    add("rgb_jpeg_ycbcr", bases[("Byte", 3)], *GEO, "-co", "COMPRESS=JPEG", "-co", "PHOTOMETRIC=YCBCR",
+        "-co", "TILED=YES", "-co", "BLOCKXSIZE=32", "-co", "BLOCKYSIZE=32", lossy=True)
+    add("rgb_jpeg_ycbcr_strip", bases[("Byte", 3)], *GEO, "-co", "COMPRESS=JPEG", "-co", "PHOTOMETRIC=YCBCR",
+        "-co", "BLOCKYSIZE=16", lossy=True)
+    add("gray_jpeg", bases[("Byte", 1)], *GEO, "-co", "COMPRESS=JPEG", lossy=True)
+    add("rgb_webp_lossy", bases[("Byte", 3)], *GEO, "-co", "COMPRESS=WEBP", "-co", "WEBP_LEVEL=80",
+        "-co", "TILED=YES", "-co", "BLOCKXSIZE=32", "-co", "BLOCKYSIZE=32", lossy=True)
+    add("rgb_webp_lossless", bases[("Byte", 3)], *GEO, "-co", "COMPRESS=WEBP", "-co", "WEBP_LOSSLESS=YES",
+        "-co", "TILED=YES", "-co", "BLOCKXSIZE=32", "-co", "BLOCKYSIZE=32")
+    rgba = os.path.join(work, "rgba.tif")
+    run("gdal_translate", "-q", "-b", "1", "-b", "2", "-b", "3", "-b", "1", "-colorinterp_4", "alpha",
+        bases[("Byte", 3)], rgba)
+    add("rgba_webp_lossless", rgba, *GEO, "-co", "COMPRESS=WEBP", "-co", "WEBP_LOSSLESS=YES",
+        "-co", "TILED=YES", "-co", "BLOCKXSIZE=32", "-co", "BLOCKYSIZE=32")
+
+    # Photometric variants.
+    add("byte_miniswhite", bases[("Byte", 1)], *GEO, "-co", "PHOTOMETRIC=MINISWHITE", "-co", "COMPRESS=LZW")
+    add("bilevel_miniswhite", bases[("Byte", 1)], *GEO, "-scale", "0", "255", "0", "1", "-co", "NBITS=1",
+        "-co", "PHOTOMETRIC=MINISWHITE")
+    pal = os.path.join(work, "pal.vrt")
+    run("gdal_translate", "-q", "-of", "VRT", bases[("Byte", 1)], pal)
+    with open(pal) as f:
+        vrt = f.read()
+    ct = "<ColorInterp>Palette</ColorInterp><ColorTable>" + "".join(
+        f'<Entry c1="{i}" c2="{255 - i}" c3="{(i * 7) % 256}" c4="255"/>' for i in range(256)) + "</ColorTable>"
+    import re
+    vrt = re.sub(r"<ColorInterp>[^<]*</ColorInterp>", "", vrt)
+    vrt = re.sub(r"(<VRTRasterBand[^>]*>)", lambda m: m.group(1) + ct, vrt, count=1)
+    with open(pal, "w") as f:
+        f.write(vrt)
+    add("byte_palette", pal, *GEO, "-co", "COMPRESS=DEFLATE")
+    add("rgb_ycbcr_lzw_band", bases[("Byte", 3)], *GEO, "-co", "COMPRESS=LZW", "-co", "INTERLEAVE=BAND")
+
+    # Georeferencing variants.
+    add("pixelispoint", bases[("Int16", 1)], *GEO, "-mo", "AREA_OR_POINT=Point")
+    add("geographic", bases[("Float32", 1)], "-a_srs", "EPSG:4326", "-a_ullr", "5.5", "48.2", "6.71", "47.26")
+    add("webmercator", bases[("Byte", 1)], "-a_srs", "EPSG:3857", "-a_ullr", "1000000", "6000000", "1061000", "5953000")
+    add("laea_europe", bases[("UInt16", 1)], "-a_srs", "EPSG:3035", "-a_ullr", "4321000", "3210000", "4382000", "3163000")
+    add("rotated", bases[("Byte", 1)], "-a_srs", "EPSG:32632", "-a_gt", "500000", "25", "5", "5400000", "4", "-25")
+    for name, srs, ul in (
+        ("userdefined_tmerc", "+proj=tmerc +lat_0=0 +lon_0=9.5 +k=0.9996 +x_0=500000 +y_0=0 +datum=WGS84 +units=m",
+         ("530000", "5400000")),
+        ("userdefined_lcc_usft", "+proj=lcc +lat_0=33 +lon_0=-97 +lat_1=34 +lat_2=40 +x_0=600000 +y_0=0 "
+         "+datum=NAD83 +units=us-ft", ("1900000", "800000")),
+        ("userdefined_laea", "+proj=laea +lat_0=52 +lon_0=10 +x_0=4321000 +y_0=3210000 +ellps=GRS80 +units=m",
+         ("4321000", "3210000")),
+        ("userdefined_polar", "+proj=stere +lat_0=90 +lat_ts=70 +lon_0=-45 +x_0=0 +y_0=0 +datum=WGS84 +units=m",
+         ("100000", "-1000000")),
+        ("dhdn_gk3", "EPSG:31467", ("3500000", "5400000")),
+        ("british_grid", "EPSG:27700", ("400000", "300000")),
+    ):
+        add(name, bases[("Byte", 1)], "-a_srs", srs, "-a_ullr", ul[0], ul[1],
+            str(float(ul[0]) + W * 30), str(float(ul[1]) - H * 30))
+    add("nodata_int16", bases[("Int16", 1)], *GEO, "-a_nodata", "-30000")
+    add("nodata_nan", bases[("Float32", 1)], *GEO, "-a_nodata", "nan")
+    add("scale_offset", bases[("UInt16", 1)], *GEO, "-a_scale", "0.01", "-a_offset", "-100")
+    add("no_georef", bases[("Byte", 1)])
+    add("gcps", bases[("Byte", 1)], "-a_srs", "EPSG:4326", "-gcp", "0", "0", "5", "48", "-gcp", "61", "0", "6", "48",
+        "-gcp", "0", "47", "5", "47", "-gcp", "61", "47", "6", "47.1")
+
+    # Sparse file: no data written for empty blocks.
+    # Reading beyond the source extent yields all-zero blocks, which
+    # SPARSE_OK leaves unwritten (offset and byte count 0).
+    add("sparse_nodata", bases[("Int16", 1)], "-srcwin", "0", "0", "96", "96", "-a_nodata", "0",
+        "-a_srs", "EPSG:32632", "-a_ullr", "500000", "5400000", "502880", "5397120",
+        "-co", "SPARSE_OK=TRUE", "-co", "TILED=YES", "-co", "BLOCKXSIZE=16", "-co", "BLOCKYSIZE=16")
+    add("sparse_nodata_m999", bases[("Int16", 1)], "-srcwin", "0", "0", "96", "96", "-a_nodata", "-999",
+        "-a_srs", "EPSG:32632", "-a_ullr", "500000", "5400000", "502880", "5397120",
+        "-co", "SPARSE_OK=TRUE", "-co", "TILED=YES", "-co", "BLOCKXSIZE=16", "-co", "BLOCKYSIZE=16")
+
+    # Cloud Optimized GeoTIFFs with overviews and an internal mask.
+    big = write_envi(os.path.join(work, "big"), "UInt16", 1, seed=7)
+    big_tif = os.path.join(work, "big.tif")
+    run("gdal_translate", "-q", *GEO, "-outsize", "256", "200", "-r", "bilinear", big, big_tif)
+    for c in ("LZW", "DEFLATE", "ZSTD"):
+        add(f"cog_uint16_{c.lower()}", big_tif, "-of", "COG", "-co", f"COMPRESS={c}", "-co", "BLOCKSIZE=64",
+            "-co", "OVERVIEW_RESAMPLING=NEAREST", ovr_ref=True)
+    add("cog_bigtiff", big_tif, "-of", "COG", "-co", "BIGTIFF=YES", "-co", "BLOCKSIZE=64", ovr_ref=True)
+
+    # Internal mask (GDAL_TIFF_INTERNAL_MASK) taken from a 0/255 second band
+    # that masks out the left third and a few scattered pixels, plus
+    # overviews with mask overviews.
+    two = os.path.join(work, "two")
+    rnd = random.Random(3)
+    with open(two + ".bin", "wb") as f:
+        for y in range(H):
+            for x in range(W):
+                f.write(struct.pack("<B", value("Byte", x, y, 0, rnd)))
+        for y in range(H):
+            for x in range(W):
+                f.write(struct.pack("<B", 0 if x < W // 3 or (x * 7 + y * 3) % 23 == 0 else 255))
+    with open(two + ".hdr", "w") as f:
+        f.write(f"ENVI\nsamples = {W}\nlines = {H}\nbands = 2\nheader offset = 0\n"
+                f"file type = ENVI Standard\ndata type = 1\ninterleave = bsq\nbyte order = 0\n")
+    add("mask_internal", two + ".bin", *GEO, "-b", "1", "-mask", "2", "-co", "TILED=YES", "-co", "BLOCKXSIZE=16",
+        "-co", "BLOCKYSIZE=16", "-co", "COMPRESS=DEFLATE",
+        translate=("gdal_translate", "--config", "GDAL_TIFF_INTERNAL_MASK", "YES"),
+        post=lambda t: run("gdaladdo", "-q", "--config", "GDAL_TIFF_INTERNAL_MASK", "YES", "-r", "nearest", t, "2", "4"))
+
+    # Strip layout without RowsPerStrip / single strip.
+    add("single_strip", bases[("Int32", 1)], *GEO, "-co", "BLOCKYSIZE=47", "-co", "COMPRESS=DEFLATE")
+    # A large uncompressed single strip (read in chopped virtual strips).
+    add("single_strip_uncompressed", big_tif, "-outsize", "400", "300", "-ot", "Byte", "-scale",
+        "-co", "BLOCKYSIZE=300")
+
+    with open(os.path.join(OUT, "manifest.json"), "w") as f:
+        json.dump({"gdal": run("gdalinfo", "--version").strip(), "cases": cases}, f, indent=1)
+    shutil.rmtree(work)
+    print(f"{len(cases)} files written to {OUT}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
