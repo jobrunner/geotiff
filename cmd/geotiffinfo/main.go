@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	geotiff "github.com/jobrunner/gogeotiff"
-	"github.com/jobrunner/gogeotiff/source"
+	"github.com/jobrunner/geotiff"
+	"github.com/jobrunner/geotiff/source"
 )
 
 type points [][2]float64

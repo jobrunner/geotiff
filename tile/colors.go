@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	geotiff "github.com/jobrunner/gogeotiff"
+	"github.com/jobrunner/geotiff"
 )
 
 // Classes colours categorical rasters: each value of the first band maps to

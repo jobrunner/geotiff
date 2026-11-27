@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/jobrunner/gogeotiff/crs"
+	"github.com/jobrunner/geotiff/crs"
 )
 
 type projection = crs.Projection

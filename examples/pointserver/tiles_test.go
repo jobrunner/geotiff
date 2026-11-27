@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	geotiff "github.com/jobrunner/gogeotiff"
+	"github.com/jobrunner/geotiff"
 )
 
 func tileOf(z int, lon, lat float64) (int, int) {

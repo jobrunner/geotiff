@@ -7,7 +7,7 @@ import (
 
 	"github.com/klauspost/compress/zlib"
 
-	"github.com/jobrunner/gogeotiff/lerc"
+	"github.com/jobrunner/geotiff/lerc"
 )
 
 func init() { Register(LERC, decodeLERC) }

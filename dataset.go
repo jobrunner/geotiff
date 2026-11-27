@@ -11,7 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/jobrunner/gogeotiff/source"
+	"github.com/jobrunner/geotiff/source"
 )
 
 var nextFileID atomic.Uint64

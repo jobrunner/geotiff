@@ -39,8 +39,8 @@ import (
 	"syscall"
 	"time"
 
-	geotiff "github.com/jobrunner/gogeotiff"
-	"github.com/jobrunner/gogeotiff/tile"
+	"github.com/jobrunner/geotiff"
+	"github.com/jobrunner/geotiff/tile"
 )
 
 type layerFlags []string

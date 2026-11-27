@@ -3,7 +3,7 @@ package codec
 import (
 	"errors"
 
-	"github.com/jobrunner/gogeotiff/internal/ccitt"
+	"github.com/jobrunner/geotiff/internal/ccitt"
 )
 
 func init() {

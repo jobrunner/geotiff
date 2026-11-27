@@ -1,4 +1,4 @@
-# gogeotiff
+# geotiff
 
 A pure Go reader for TIFF, BigTIFF, GeoTIFF and Cloud Optimized GeoTIFF (COG).
 No cgo, no GDAL, no bindings to C, C++ or Rust.
@@ -33,7 +33,7 @@ case geotiff.Outside: fmt.Println("not covered by this raster")
 ## Installation
 
 ```sh
-go get github.com/jobrunner/gogeotiff
+go get github.com/jobrunner/geotiff
 ```
 
 Requires Go 1.24. Dependencies are pure Go: `github.com/klauspost/compress`
@@ -202,7 +202,7 @@ go test -fuzz FuzzOpen .            # whole-pipeline fuzzing
 
 ## Migrating from tingold/gocog
 
-| gocog | gogeotiff |
+| gocog | geotiff |
 |---|---|
 | `gocog.Read(f)` / `gocog.Open(path, nil)` | `geotiff.OpenFile(path)`, `geotiff.Open(ctx, r, size)`, `geotiff.OpenURL(ctx, url)` |
 | `cog.ReadWindow(gocog.Rectangle{...})` | `ds.ReadWindow(ctx, geotiff.Window{...})` |

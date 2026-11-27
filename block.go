@@ -17,7 +17,7 @@ import (
 	"math"
 	"math/bits"
 
-	"github.com/jobrunner/gogeotiff/codec"
+	"github.com/jobrunner/geotiff/codec"
 )
 
 // defaultMaxBlockBytes bounds the compressed and decoded size of a single

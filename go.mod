@@ -1,4 +1,4 @@
-module github.com/jobrunner/gogeotiff
+module github.com/jobrunner/geotiff
 
 go 1.24.4
 

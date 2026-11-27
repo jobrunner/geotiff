@@ -20,7 +20,7 @@ import (
 	"math"
 	"sync"
 
-	geotiff "github.com/jobrunner/gogeotiff"
+	"github.com/jobrunner/geotiff"
 )
 
 // earthRadius is the radius of the Web Mercator sphere (EPSG:3857).

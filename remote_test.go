@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/jobrunner/gogeotiff/source"
+	"github.com/jobrunner/geotiff/source"
 )
 
 // TestOpenURL reads a COG over HTTP range requests and checks that point

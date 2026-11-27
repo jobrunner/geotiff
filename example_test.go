@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 
-	geotiff "github.com/jobrunner/gogeotiff"
+	"github.com/jobrunner/geotiff"
 )
 
 func ExampleOpenFile() {

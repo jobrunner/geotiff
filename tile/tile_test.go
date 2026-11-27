@@ -6,7 +6,7 @@ import (
 	"math"
 	"testing"
 
-	geotiff "github.com/jobrunner/gogeotiff"
+	"github.com/jobrunner/geotiff"
 )
 
 var bg = context.Background()

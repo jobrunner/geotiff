@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/jobrunner/gogeotiff/codec"
+	"github.com/jobrunner/geotiff/codec"
 )
 
 // Image is one image of a TIFF file, described by one IFD: the full

@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"testing"
 
-	geotiff "github.com/jobrunner/gogeotiff"
+	"github.com/jobrunner/geotiff"
 )
 
 func newTestServer(t *testing.T) *httptest.Server {

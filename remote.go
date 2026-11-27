@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/jobrunner/gogeotiff/source"
+	"github.com/jobrunner/geotiff/source"
 )
 
 // WithHTTPOptions configures the HTTP source used by OpenURL.
