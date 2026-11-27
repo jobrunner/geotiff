@@ -1,3 +1,13 @@
+// Copyright 2026 Jo Brunner
+// SPDX-License-Identifier: Apache-2.0
+//
+// floatPredictorRow, newYCbCrTables/ycbcrTables and cmykToRGBA re-implement
+// libtiff's fpAcc (tif_predict.c), TIFFYCbCrToRGBInit/TIFFYCbCrtoRGB
+// (tif_color.c) and its CMYK conversion (tif_getimage.c).
+// Copyright (c) 1988-1997 Sam Leffler
+// Copyright (c) 1991-1997 Silicon Graphics, Inc.
+// Used under the libtiff license, see LICENSES/libtiff.txt.
+
 package geotiff
 
 import (

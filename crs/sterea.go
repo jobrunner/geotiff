@@ -1,3 +1,10 @@
+// Copyright 2026 Jo Brunner
+// SPDX-License-Identifier: Apache-2.0
+//
+// Derived from PROJ (https://proj.org), src/gauss.cpp and src/projections/sterea.cpp, translated to Go.
+// Copyright (c) 2003 Gerald I. Evenden, and PROJ contributors.
+// Used under the MIT license, see LICENSES/PROJ.txt.
+
 package crs
 
 import (

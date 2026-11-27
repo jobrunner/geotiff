@@ -1,3 +1,10 @@
+// Copyright 2026 Jo Brunner
+// SPDX-License-Identifier: Apache-2.0
+//
+// float24ToFloat32 follows GDAL's port/cpl_float.cpp (CPLTripleToFloat),
+// Copyright (c) 2002, Industrial Light & Magic, a division of Lucas Digital
+// Ltd. LLC. Used under the BSD-3-Clause license, see LICENSES/GDAL.txt.
+
 package geotiff
 
 import (

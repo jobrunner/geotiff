@@ -1,0 +1,99 @@
+gogeotiff
+Copyright 2026 Jo Brunner
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes software derived from the following third-party projects. The
+full license texts are in the LICENSES directory (and lerc/NOTICE); the
+derived source files name their origin in a header comment.
+
+-------------------------------------------------------------------------------
+LERC (lerc/)
+-------------------------------------------------------------------------------
+Package lerc is a Go translation of the LERC2 decoder of Esri's LERC library
+(Lerc2.cpp, BitStuffer2.cpp, Huffman.cpp, RLE.cpp, BitMask.cpp, fpl_*),
+https://github.com/Esri/lerc, licensed under the Apache License 2.0 (LICENSE).
+Esri's NOTICE, including the grant of the right to practice United States
+Patent 9,002,126 under clause 3 of the Apache License, is reproduced in
+lerc/NOTICE:
+
+  LERC
+  Copyright 2015-2026 Esri
+
+  This software embodiment is an implementation of United States Patent
+  9,002,126, Limited Error Raster Compression (LERC).
+
+The LERC test blobs in lerc/testdata/esri are copied unmodified from the same
+repository (Apache License 2.0).
+
+-------------------------------------------------------------------------------
+LibTIFF (internal/ccitt/, block.go)
+-------------------------------------------------------------------------------
+Copyright (c) 1988-1997 Sam Leffler
+Copyright (c) 1991-1997 Silicon Graphics, Inc.
+
+Package internal/ccitt is a Go translation of libtiff's CCITT fax decoder
+(tif_fax3.c, tif_fax3.h, mkg3states.c). block.go re-implements libtiff's
+floating point predictor (tif_predict.c, fpAcc), its YCbCr to RGB conversion
+tables (tif_color.c, TIFFYCbCrToRGBInit) and its CMYK to RGB conversion
+(tif_getimage.c). Test images in internal/ccitt/testdata are taken from or
+derived from the libtiff distribution. License: LICENSES/libtiff.txt.
+
+-------------------------------------------------------------------------------
+PROJ (crs/sterea.go, crs/somerc.go)
+-------------------------------------------------------------------------------
+Copyright (c) 2003 Gerald I. Evenden, and PROJ contributors.
+
+The oblique stereographic projection follows PROJ's gauss.cpp/sterea.cpp and
+the Swiss oblique Mercator follows PROJ's somerc.cpp, translated to Go.
+License: LICENSES/PROJ.txt (MIT).
+
+-------------------------------------------------------------------------------
+GDAL (datatype.go, lerc/testdata/gdal)
+-------------------------------------------------------------------------------
+The conversion of 24-bit floating point samples in datatype.go follows GDAL's
+port/cpl_float.cpp, Copyright (c) 2002, Industrial Light & Magic, a division
+of Lucas Digital Ltd. LLC (BSD-3-Clause). The TIFF files in
+lerc/testdata/gdal are copied unmodified from GDAL's autotest suite (MIT).
+License: LICENSES/GDAL.txt.
+
+-------------------------------------------------------------------------------
+Independent JPEG Group / libjpeg-turbo (codec/upsample.go)
+-------------------------------------------------------------------------------
+This software is based in part on the work of the Independent JPEG Group.
+
+codec/upsample.go re-implements, in Go, the "fancy" chroma upsampling
+(jdsample.c: h2v1_fancy_upsample, h2v2_fancy_upsample) and the fixed point
+YCbCr to RGB conversion (jdcolor.c) of libjpeg, so that JPEG compressed
+TIFF data converts to the same RGB values as with GDAL. The IJG README with
+its copyright and no-warranty notice is included as LICENSES/IJG-README.txt.
+
+-------------------------------------------------------------------------------
+libwebp (codec/upsample.go)
+-------------------------------------------------------------------------------
+Copyright (c) 2010, Google Inc. All rights reserved.
+
+codec/upsample.go re-implements libwebp's fancy upsampler
+(src/dsp/upsampling.c, UpsampleRgbLinePair) and its YUV to RGB conversion
+(src/dsp/yuv.h). License: LICENSES/libwebp.txt (BSD-3-Clause).
+
+-------------------------------------------------------------------------------
+Go x/image (internal/ccitt/testdata)
+-------------------------------------------------------------------------------
+Copyright 2009 The Go Authors.
+
+CCITT test streams and images in internal/ccitt/testdata (bw-gopher_*,
+ximage/*) are copied from golang.org/x/image. License:
+LICENSES/golang-x-image.txt (BSD-3-Clause).
+
+-------------------------------------------------------------------------------
+Acknowledgements
+-------------------------------------------------------------------------------
+The design was informed by github.com/tingold/gocog (MIT, Copyright (c) 2025
+Tom Ingold); no code was taken from it.
+
+Demo data used by examples/pointserver (not distributed with this
+repository): Blickensdörfer, L.; Oehmichen, K.; Bender, S.; Erasmi, S.
+(2026): Dominant Tree Species for Germany (2022/2023), v1.0. Johann Heinrich
+von Thünen-Institut. Zenodo. doi:10.5281/zenodo.22689196, CC BY 4.0. Map
+background: © OpenStreetMap contributors.

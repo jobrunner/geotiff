@@ -228,3 +228,16 @@ source/            HTTP range reader
 cmd/geotiffinfo/   CLI
 examples/          integration examples
 ```
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE).
+
+Parts of the code are derived from other open source projects: the LERC
+decoder from Esri LERC (Apache-2.0, patent grant in [lerc/NOTICE](lerc/NOTICE)),
+the CCITT decoder and some colour conversions from libtiff, two projections
+from PROJ, chroma upsampling from libjpeg (IJG) and libwebp, and the 24-bit
+float conversion from GDAL. [NOTICE](NOTICE) lists them; their license texts
+are in [LICENSES](LICENSES), and the derived files name their origin in a
+header comment. The design was informed by
+[tingold/gocog](https://github.com/tingold/gocog), from which no code was taken.

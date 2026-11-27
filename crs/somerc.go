@@ -1,3 +1,9 @@
+// Copyright 2026 Jo Brunner
+// SPDX-License-Identifier: Apache-2.0
+//
+// Derived from PROJ (https://proj.org), src/projections/somerc.cpp,
+// translated to Go. Used under the MIT license, see LICENSES/PROJ.txt.
+
 package crs
 
 import (

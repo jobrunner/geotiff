@@ -1,3 +1,11 @@
+// Copyright 2026 Jo Brunner
+// SPDX-License-Identifier: Apache-2.0
+//
+// Derived from Esri LERC (https://github.com/Esri/lerc),
+// Copyright 2015-2026 Esri, licensed under the Apache License 2.0.
+// Changes: the C++ LERC2 decoder was translated to Go and adapted to this
+// package's API. See lerc/NOTICE for Esri's notice, including the patent grant.
+
 // Package lerc is a pure Go decoder for Esri LERC2 blobs (Limited Error
 // Raster Compression, https://github.com/Esri/lerc), as used for TIFF
 // Compression = 34887 (COMPRESSION_LERC) by libtiff/GDAL and in Cloud

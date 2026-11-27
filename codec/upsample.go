@@ -1,3 +1,14 @@
+// Copyright 2026 Jo Brunner
+// SPDX-License-Identifier: Apache-2.0
+//
+// This file is based in part on the work of the Independent JPEG Group: it
+// re-implements libjpeg's h2v1/h2v2 fancy upsampling (jdsample.c) and YCbCr
+// to RGB conversion (jdcolor.c) in Go; see LICENSES/IJG-README.txt.
+// It also re-implements libwebp's fancy upsampler (src/dsp/upsampling.c) and
+// YUV to RGB conversion (src/dsp/yuv.h),
+// Copyright (c) 2010, Google Inc. All rights reserved.
+// Used under the BSD-3-Clause license, see LICENSES/libwebp.txt.
+
 package codec
 
 import "image"

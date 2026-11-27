@@ -14,6 +14,9 @@ values, for both MinIsWhite and MinIsBlack files.
 
 ## Origin and license
 
+License texts: libtiff `../../../LICENSES/libtiff.txt`, Go x/image
+`../../../LICENSES/golang-x-image.txt`.
+
 | Files | Origin | License |
 |---|---|---|
 | `fax2d.tif`, `g3test.tif` | libtiff sample images, https://download.osgeo.org/libtiff/pics-3.8.0.tar.gz | libtiff license (BSD-style) |

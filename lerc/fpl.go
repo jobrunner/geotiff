@@ -1,3 +1,11 @@
+// Copyright 2026 Jo Brunner
+// SPDX-License-Identifier: Apache-2.0
+//
+// Derived from Esri LERC (https://github.com/Esri/lerc),
+// Copyright 2015-2026 Esri, licensed under the Apache License 2.0.
+// Changes: the C++ LERC2 decoder was translated to Go and adapted to this
+// package's API. See lerc/NOTICE for Esri's notice, including the patent grant.
+
 package lerc
 
 import (

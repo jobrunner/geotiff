@@ -1,3 +1,12 @@
+// Copyright 2026 Jo Brunner
+// SPDX-License-Identifier: Apache-2.0
+//
+// Derived from libtiff's CCITT fax codec (tif_fax3.c, tif_fax3.h,
+// mkg3states.c), translated to Go.
+// Copyright (c) 1990-1997 Sam Leffler
+// Copyright (c) 1991-1997 Silicon Graphics, Inc.
+// Used under the libtiff license, see LICENSES/libtiff.txt.
+
 // Package ccitt decodes the CCITT bilevel compressions used in TIFF:
 //
 //   - Compression=2 (CCITT RLE, Modified Huffman, 1D, no EOLs, rows byte aligned)

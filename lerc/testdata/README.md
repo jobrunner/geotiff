@@ -7,8 +7,8 @@ mask) and `california_400_400_1_float.lerc2` (Lerc2 v3, float32 with mask),
 copied unmodified from the Esri LERC repository:
 https://github.com/Esri/lerc/tree/master/testData
 
-Copyright Esri, licensed under the Apache License 2.0
-(https://github.com/Esri/lerc/blob/master/LICENSE).
+Copyright Esri, licensed under the Apache License 2.0 (`../../LICENSE`;
+Esri's notice is reproduced in `../NOTICE`).
 
 `expected.json` holds SHA-256 hashes of the output of the reference decoder
 (libLerc `lerc_decode_4D`, invalid pixels set to 0) and is written by `gen.py`.
@@ -28,8 +28,8 @@ https://github.com/OSGeo/gdal/tree/master/autotest/gcore/data:
 
 The expected GDAL checksums used in `lerc_test.go` come from
 `autotest/gcore/tiff_read.py`, `autotest/gcore/tiff_write.py` and
-`autotest/gdrivers/lerc.py`. GDAL is licensed under the MIT license
-(https://github.com/OSGeo/gdal/blob/master/LICENSE.TXT).
+`autotest/gdrivers/lerc.py`. GDAL is licensed under the MIT license; the
+license text is in `../../LICENSES/GDAL.txt`.
 
 ## gen/
 
