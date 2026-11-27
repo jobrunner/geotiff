@@ -5,7 +5,7 @@
 // a Dataset is safe for concurrent use, decoded blocks are kept in a shared
 // size-bounded cache, remote files are read with HTTP range requests that
 // fetch only the header and the blocks a query touches, and a point query on
-// a cached block costs a few hundred nanoseconds without allocating.
+// a cached block takes a few tens of nanoseconds without allocating.
 //
 // # Opening files
 //
@@ -13,12 +13,13 @@
 //	ds, err := geotiff.OpenURL(ctx, "https://.../dem.cog.tif") // HTTP range requests
 //	ds, err := geotiff.Open(ctx, readerAt, size)              // any io.ReaderAt
 //
-// Pass one Cache to every Open call of a process with WithCache to bound the
-// memory used for decoded blocks.
+// Open each file once and share the Dataset between goroutines. Pass one
+// Cache to every Open call of a process with WithCache to bound the memory
+// used for decoded blocks.
 //
 // # Point queries
 //
-// Sample takes coordinates in the raster's CRS, SampleLonLat takes WGS84
+// Sample takes coordinates in the raster's CRS, SampleLonLat takes WGS 84
 // longitude/latitude and projects them with package crs, SamplePixel takes
 // pixel indices and SampleBatch answers many points at once, loading every
 // needed block once and in parallel. Results carry a Status that separates
@@ -71,4 +72,18 @@
 // several hundred files against GDAL and the libtiff and GDAL test corpora.
 // Lossy JPEG output differs from libjpeg by at most a few levels because the
 // Go JPEG decoder uses a different inverse DCT.
+//
+// # Untrusted input
+//
+// All offsets and sizes read from a file are validated before memory is
+// allocated, and WithMaxBlockSize, the window size limit and
+// PolygonOptions.MaxPixels bound the cost of a single request. Every read
+// takes a context.Context.
+//
+// # Related packages
+//
+// Package crs converts between WGS 84 and projected coordinate reference
+// systems, package tile renders XYZ map tiles in Web Mercator, package
+// source provides the HTTP range reader used by OpenURL, and package codec
+// holds the decompressors and their registry.
 package geotiff

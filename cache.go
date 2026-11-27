@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math"
 	"sync"
-	"sync/atomic"
 )
 
 // Cache is a size-bounded LRU cache of decoded blocks. One cache can be
@@ -14,13 +13,17 @@ import (
 // for its memory budget and passes it to every Open call with WithCache.
 // A Cache is safe for concurrent use.
 //
-// The cache is one LRU list guarded by a mutex that is held only for map
+// The cache is split into independently locked shards so that concurrent
+// queries do not contend for one lock. Three quarters of the budget are
+// spread over the shards; the remaining quarter holds blocks too large for a
+// shard (for example big single-strip images). Locks are held only for map
 // and list operations, never while decoding.
 type Cache struct {
-	cacheShard
-
-	hits, misses atomic.Uint64
+	shards [cacheShards]cacheShard
+	large  cacheShard
 }
+
+const cacheShards = 16
 
 type cacheKey struct {
 	file  uint64
@@ -34,12 +37,14 @@ type cacheEntry struct {
 }
 
 type cacheShard struct {
-	mu       sync.Mutex
-	max      int
-	used     int
-	ll       *list.List
-	items    map[cacheKey]*list.Element
-	inflight map[cacheKey]*call
+	mu           sync.Mutex
+	max          int
+	used         int
+	hits, misses uint64
+	ll           *list.List
+	items        map[cacheKey]*list.Element
+	inflight     map[cacheKey]*call
+	_            [64]byte // keep shards on separate cache lines
 }
 
 type call struct {
@@ -48,15 +53,23 @@ type call struct {
 	err  error
 }
 
+func (s *cacheShard) init(max int) {
+	s.max = max
+	s.ll = list.New()
+	s.items = map[cacheKey]*list.Element{}
+	s.inflight = map[cacheKey]*call{}
+}
+
 // NewCache returns a cache that holds at most maxBytes of decoded block data.
 // A maxBytes <= 0 disables caching (concurrent requests for the same block
 // are still coalesced).
 func NewCache(maxBytes int64) *Cache {
 	c := &Cache{}
-	c.max = int(min(maxBytes, math.MaxInt))
-	c.ll = list.New()
-	c.items = map[cacheKey]*list.Element{}
-	c.inflight = map[cacheKey]*call{}
+	total := int(min(max(maxBytes, 0), math.MaxInt))
+	c.large.init(total / 4)
+	for i := range c.shards {
+		c.shards[i].init((total - total/4) / cacheShards)
+	}
 	return c
 }
 
@@ -72,30 +85,61 @@ type CacheStats struct {
 
 // Stats returns a snapshot of cache counters.
 func (c *Cache) Stats() CacheStats {
-	st := CacheStats{Hits: c.hits.Load(), Misses: c.misses.Load()}
-	c.mu.Lock()
-	st.Bytes = int64(c.used)
-	st.Entries = c.ll.Len()
-	c.mu.Unlock()
+	var st CacheStats
+	for _, s := range c.all() {
+		s.mu.Lock()
+		st.Hits += s.hits
+		st.Misses += s.misses
+		st.Bytes += int64(s.used)
+		st.Entries += s.ll.Len()
+		s.mu.Unlock()
+	}
 	return st
+}
+
+func (c *Cache) all() []*cacheShard {
+	out := make([]*cacheShard, 0, cacheShards+1)
+	for i := range c.shards {
+		out = append(out, &c.shards[i])
+	}
+	return append(out, &c.large)
+}
+
+func (c *Cache) shard(k cacheKey) *cacheShard {
+	h := k.file*0x9E3779B97F4A7C15 ^ uint64(k.image)*0xC2B2AE3D27D4EB4F ^ uint64(k.block)*0x165667B19E3779F9
+	return &c.shards[(h>>32)%cacheShards]
 }
 
 // get returns the cached block for k, calling load once on a miss even when
 // many goroutines ask for the same block at the same time.
 func (c *Cache) get(ctx context.Context, k cacheKey, load func() (*block, error)) (*block, error) {
-	s := &c.cacheShard
+	s := c.shard(k)
 	for {
 		s.mu.Lock()
 		if e, ok := s.items[k]; ok {
 			s.ll.MoveToFront(e)
+			s.hits++
 			b := e.Value.(*cacheEntry).b
 			s.mu.Unlock()
-			c.hits.Add(1)
 			return b, nil
 		}
 		cl, ok := s.inflight[k]
 		if !ok {
-			break // still locked
+			// Large blocks live in their own shard. Lock order is always
+			// key shard, then large shard.
+			if c.large.max > 0 {
+				c.large.mu.Lock()
+				if e, ok := c.large.items[k]; ok {
+					c.large.ll.MoveToFront(e)
+					b := e.Value.(*cacheEntry).b
+					c.large.mu.Unlock()
+					s.hits++
+					s.mu.Unlock()
+					return b, nil
+				}
+				c.large.mu.Unlock()
+			}
+			break // s.mu still locked
 		}
 		s.mu.Unlock()
 		select {
@@ -112,15 +156,21 @@ func (c *Cache) get(ctx context.Context, k cacheKey, load func() (*block, error)
 	}
 	cl := &call{done: make(chan struct{})}
 	s.inflight[k] = cl
+	s.misses++
 	s.mu.Unlock()
-	c.misses.Add(1)
 
 	cl.b, cl.err = load()
 
 	s.mu.Lock()
 	delete(s.inflight, k)
 	if cl.err == nil {
-		s.add(k, cl.b)
+		if cl.b.bytes() <= s.max {
+			s.add(k, cl.b)
+		} else {
+			c.large.mu.Lock()
+			c.large.add(k, cl.b)
+			c.large.mu.Unlock()
+		}
 	}
 	s.mu.Unlock()
 	close(cl.done)
@@ -148,16 +198,18 @@ func (s *cacheShard) add(k cacheKey, b *block) {
 
 // purge drops all blocks of one file.
 func (c *Cache) purge(file uint64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for e := c.ll.Front(); e != nil; {
-		next := e.Next()
-		ent := e.Value.(*cacheEntry)
-		if ent.key.file == file {
-			c.ll.Remove(e)
-			delete(c.items, ent.key)
-			c.used -= ent.b.bytes()
+	for _, s := range c.all() {
+		s.mu.Lock()
+		for e := s.ll.Front(); e != nil; {
+			next := e.Next()
+			ent := e.Value.(*cacheEntry)
+			if ent.key.file == file {
+				s.ll.Remove(e)
+				delete(s.items, ent.key)
+				s.used -= ent.b.bytes()
+			}
+			e = next
 		}
-		e = next
+		s.mu.Unlock()
 	}
 }

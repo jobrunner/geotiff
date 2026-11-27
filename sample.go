@@ -23,6 +23,7 @@ const (
 	Valid
 )
 
+// String returns "outside", "nodata" or "valid".
 func (s Status) String() string {
 	switch s {
 	case Outside:

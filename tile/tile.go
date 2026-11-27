@@ -38,7 +38,7 @@ func Bounds(z, x, y int) (minX, minY, maxX, maxY float64) {
 	return minX, maxY - size, minX + size, maxY
 }
 
-// LonLatBounds returns the extent of tile (z, x, y) in WGS84 degrees.
+// LonLatBounds returns the extent of tile (z, x, y) in WGS 84 degrees.
 func LonLatBounds(z, x, y int) (west, south, east, north float64) {
 	minX, minY, maxX, maxY := Bounds(z, x, y)
 	west, south = mercatorToLonLat(minX, minY)

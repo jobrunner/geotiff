@@ -1,34 +1,26 @@
 # geotiff
 
-A pure Go reader for TIFF, BigTIFF, GeoTIFF and Cloud Optimized GeoTIFF (COG).
-No cgo, no GDAL, no bindings to C, C++ or Rust.
+A pure Go reader for TIFF, BigTIFF, GeoTIFF and Cloud Optimized GeoTIFF (COG)
+files — no cgo, no GDAL, no bindings to C, C++ or Rust.
 
-It is designed for REST services that answer *"what is at this coordinate?"*:
+geotiff is built for services that answer *"what is at this coordinate?"*:
 
-- **Fast point queries** – ~180 ns per query on a cached block, zero allocations,
-  safe for concurrent use from all request goroutines.
-- **Remote files** – `OpenURL` reads COGs with HTTP range requests: one request
-  for the header, then only the blocks a query touches, with block caching,
-  request coalescing, de-duplication of concurrent fetches, retries and change
-  detection (ETag).
-- **Honest results** – every query reports `outside` (no coverage), `nodata`
-  (covered, but no value: nodata value, internal mask or alpha) or `valid`.
-- **GDAL fidelity** – lossless data decodes bit-identically to GDAL; the test
-  suite checks several hundred files against GDAL plus the GDAL and libtiff test
-  corpora.
+- **Fast, concurrent point queries.** A query on a cached block takes about
+  25 ns and does not allocate. A `Dataset` is safe for concurrent use and
+  decoded blocks are kept in a shared, size-bounded cache.
+- **Remote files.** `OpenURL` reads COGs with HTTP range requests: one request
+  for the header, then only the blocks a query touches.
+- **Explicit results.** Every query reports whether the location is outside
+  the raster, inside but without data (nodata value, internal mask or alpha),
+  or valid.
+- **GDAL compatible.** Lossless data decodes bit-identically to GDAL, and
+  coordinate transformations agree with PROJ to better than 1 mm.
 
-```go
-ds, err := geotiff.OpenFile("landcover.tif")
-if err != nil { ... }
-defer ds.Close()
+## Status
 
-s, err := ds.SampleLonLat(ctx, 9.18, 48.78) // WGS84 lon/lat
-switch s.Status {
-case geotiff.Valid:   fmt.Println("value:", s.Values[0])
-case geotiff.NoData:  fmt.Println("covered, but no data here")
-case geotiff.Outside: fmt.Println("not covered by this raster")
-}
-```
+The library is complete for reading and is tested extensively (see
+[Testing](#testing)). It has not had a tagged release yet; until v1.0.0 the
+API may still change.
 
 ## Installation
 
@@ -36,93 +28,148 @@ case geotiff.Outside: fmt.Println("not covered by this raster")
 go get github.com/jobrunner/geotiff
 ```
 
-Requires Go 1.24. Dependencies are pure Go: `github.com/klauspost/compress`
-(Deflate, ZSTD), `github.com/ulikunitz/xz` (LZMA2) and `golang.org/x/image` (WebP).
+Requires Go 1.24 or later. All dependencies are pure Go:
+`github.com/klauspost/compress` (Deflate, ZSTD), `github.com/ulikunitz/xz`
+(LZMA2) and `golang.org/x/image` (WebP).
+
+## Quick start
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/jobrunner/geotiff"
+)
+
+func main() {
+	ds, err := geotiff.OpenFile("landcover.tif")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer ds.Close()
+
+	// Longitude and latitude in WGS 84; the point is projected into the
+	// raster's CRS.
+	s, err := ds.SampleLonLat(context.Background(), 9.18, 48.78)
+	if err != nil {
+		log.Fatal(err)
+	}
+	switch s.Status {
+	case geotiff.Valid:
+		fmt.Println("value:", s.Values[0])
+	case geotiff.NoData:
+		fmt.Println("covered by the raster, but no data at this location")
+	case geotiff.Outside:
+		fmt.Println("not covered by the raster")
+	}
+}
+```
 
 ## Usage
 
-### Opening
+### Opening files
 
 ```go
-ds, err := geotiff.OpenFile(path)                       // local file
-ds, err := geotiff.OpenURL(ctx, "https://host/x.tif")    // HTTP range requests
-ds, err := geotiff.Open(ctx, readerAt, size)             // any io.ReaderAt
+ds, err := geotiff.OpenFile(path)                     // local file
+ds, err := geotiff.OpenURL(ctx, "https://host/x.tif")  // HTTP range requests
+ds, err := geotiff.Open(ctx, readerAt, size)           // any io.ReaderAt
 ```
 
 Options: `WithCache`, `WithNoData`, `WithIgnorePixelIsPoint`, `WithoutMask`,
-`WithMaxBlockSize`, `WithHTTPOptions` (client, auth headers, block size,
-cache size, retries).
+`WithMaxBlockSize` and `WithHTTPOptions` (HTTP client, request headers such
+as `Authorization`, block size, cache size, retries).
 
-A server should create **one** `Cache` sized for its memory budget and pass it
-to every `Open` call; by default all datasets share a 256 MiB cache.
+### Concurrency and memory
+
+Open each file once and share the `Dataset` between all goroutines. Decoded
+blocks are kept in a `Cache`; by default all datasets share one 256 MiB
+cache. A server should create one cache sized for its memory budget:
 
 ```go
 cache := geotiff.NewCache(1 << 30)
-dem, _ := geotiff.OpenURL(ctx, demURL, geotiff.WithCache(cache))
-clc, _ := geotiff.OpenFile("clc.tif", geotiff.WithCache(cache))
+dem, err := geotiff.OpenURL(ctx, demURL, geotiff.WithCache(cache))
+clc, err := geotiff.OpenFile("clc.tif", geotiff.WithCache(cache))
 ```
+
+Concurrent requests for the same block decode it only once. A remote dataset
+additionally keeps up to 32 MiB of raw file blocks (`HTTPOptions.CacheSize`).
 
 ### Point queries
 
 | Method | Coordinates |
 |---|---|
 | `Sample(ctx, x, y)` | raster CRS |
-| `SampleLonLat(ctx, lon, lat)` | WGS84, projected with package `crs` |
+| `SampleLonLat(ctx, lon, lat)` | WGS 84, projected with package `crs` |
 | `SamplePixel(ctx, col, row)` | pixel indices |
-| `SampleInto(ctx, x, y, dst)` | raster CRS, allocation free |
-| `SampleBatch(ctx, points)` | many points; each block loaded once, in parallel |
+| `SampleInto(ctx, x, y, dst)` | raster CRS, without allocating |
+| `SampleBatch(ctx, points)` | many points; each block is loaded once, blocks in parallel |
 
-`ReadOverviewWindow(ctx, level, win)` reads pixels of one overview level in
-that level's own pixel grid, for callers doing their own resampling.
+`Sample.Values` holds the raw value of every band. GDAL scale and offset are
+available through `ds.Band(i)`. A point exactly on the right or bottom edge
+belongs to the raster.
 
-`Sample.Values` holds the raw value of every band. Apply GDAL scale/offset
-with `ds.Band(i).Scale` / `.Offset`. Points exactly on the right or bottom
-edge belong to the raster.
-
-### Windows, overviews and polygons
+### Windows and overviews
 
 ```go
-// Full raster resampled to 512x512 (nearest neighbour) from the best overview.
+// The whole raster resampled to 512x512 (nearest neighbour), read from the
+// most suitable overview.
 r, err := ds.ReadWindow(ctx, geotiff.Window{Width: ds.Width(), Height: ds.Height()},
-    geotiff.OutputSize(512, 512))
-v := r.At(x, y, band)   // r.Mask marks pixels hidden by mask/alpha
+	geotiff.OutputSize(512, 512))
+v := r.At(x, y, band) // r.Mask marks pixels hidden by the mask or alpha band
+```
 
-// Zonal statistics with a class histogram (categorical rasters).
+`ReadOverviewWindow(ctx, level, win)` reads pixels of one overview level in
+that level's own pixel grid, for callers that resample themselves.
+
+### Polygons
+
+```go
 st, err := ds.PolygonStats(ctx, polygon, &geotiff.PolygonOptions{Histogram: true})
 ```
 
-Polygons use the even-odd rule (holes are rings); a pixel belongs to the
-polygon when its centre is inside. `MaxPixels` protects servers from huge
-requests.
+`PolygonPixels` visits and `PolygonStats` summarises the pixels whose centre
+lies inside a polygon (even-odd rule, rings after the first are holes). The
+histogram counts class values of categorical rasters. `MaxPixels` limits the
+cost of a single request.
 
 ### Coordinate reference systems
 
-`ds.EPSG()`, `ds.Projection()`, `ds.FromLonLat`, `ds.ToLonLat`. Package
-[`crs`](crs) converts WGS84 to and from: geographic CRSs, Web Mercator,
-UTM (WGS84, ETRS89, NAD83), Transverse Mercator/Gauss-Krüger, Mercator,
-Lambert Conformal Conic (1SP/2SP), Lambert Azimuthal Equal Area, Albers,
-polar and oblique stereographic, equirectangular and the Swiss oblique
-Mercator – via EPSG codes (`crs.SupportedEPSG()`) or user-defined GeoKeys,
-with 7-parameter Helmert datum shifts. Accuracy vs. PROJ is better than 1 mm
-for projections; grid based datum shifts (NTv2 etc.) are not available.
+`ds.EPSG()`, `ds.Projection()`, `ds.FromLonLat` and `ds.ToLonLat` connect the
+raster to WGS 84. Package [`crs`](crs) implements geographic CRSs, Web
+Mercator, UTM, Transverse Mercator (Gauss-Krüger), Mercator, Lambert
+Conformal Conic, Lambert Azimuthal Equal Area, Albers, polar and oblique
+stereographic, equirectangular and Swiss oblique Mercator, for the EPSG codes
+listed by `crs.SupportedEPSG()` and for user-defined GeoTIFF projections.
+Datum shifts use 7-parameter Helmert transformations; grid based shifts
+(NTv2 and similar) are not supported.
 
 ### Map tiles
 
-Package [`tile`](tile) renders XYZ tiles (Leaflet, OpenLayers, MapLibre) in
-Web Mercator from rasters in any CRS supported by `crs`. Each tile reads only
-the window of the overview level that matches its zoom; pixel positions are
-transformed exactly on a 16 px grid and interpolated in between. With exact
-transformation the tiles are identical to `gdalwarp -r near -et 0` at the
-same overview level; the grid interpolation changed under 0.01 % of the
-pixels of a test tile (GDAL's default approximation: 0.8 %).
+Package [`tile`](tile) renders XYZ tiles for Leaflet, OpenLayers or MapLibre
+in Web Mercator from rasters in any CRS supported by `crs`. A tile reads only
+the window of the overview level that matches its zoom level.
 
 ```go
-r := &tile.Renderer{DS: ds, Colors: classes} // tile.Classes, FromColorMap, RGB, Ramp
+r := &tile.Renderer{DS: ds, Colors: classes} // tile.Classes, FromColorMap, RGB or Ramp
 img, empty, err := r.Render(ctx, z, x, y)
 png, err := tile.EncodePNG(img)
 ```
 
-### Command line tool
+### Lower level access
+
+`ds.Images()` returns every IFD (overviews, masks, pages) with its tags,
+`ds.GeoKeys()` the parsed GeoKey directory and `ds.Metadata()` GDAL's
+metadata. Decoders for further compression schemes can be added with
+`codec.Register`.
+
+## Command line tool
+
+[`cmd/geotiffinfo`](cmd/geotiffinfo) prints the structure and georeferencing
+of a local or remote file and queries locations:
 
 ```sh
 go run ./cmd/geotiffinfo -geokeys -lonlat 9.18,48.78 file-or-url.tif
@@ -130,114 +177,114 @@ go run ./cmd/geotiffinfo -geokeys -lonlat 9.18,48.78 file-or-url.tif
 
 ## Examples
 
-- [`examples/pointserver`](examples/pointserver) – a REST service for point,
-  batch and polygon (zonal) queries over several local or remote layers, with
-  value-to-attribute mapping for categorical rasters, XYZ map tiles and a
-  Leaflet map (OpenStreetMap background, layer legend, click to query):
+- [`examples/pointserver`](examples/pointserver): a REST service for point,
+  batch and polygon queries over several local or remote layers, with XYZ map
+  tiles and a Leaflet map. The demo serves the Thünen *Dominant Tree Species
+  for Germany (2022/2023)* map.
+- [`example_test.go`](example_test.go): runnable examples, also shown in the
+  package documentation.
 
-  ```sh
-  cd examples/pointserver
-  make data   # Thünen dominant tree species map of Germany (Zenodo, ~410 MB)
-  make demo   # http://localhost:8080/
-  curl 'localhost:8080/v1/query?lon=8.205&lat=48.032'
-  ```
+## Supported formats
 
-  The demo layer is the Thünen *Dominant Tree Species for Germany (2022/2023)*
-  map (Blickensdörfer et al. 2026, [doi:10.5281/zenodo.22689196](https://doi.org/10.5281/zenodo.22689196),
-  CC BY 4.0): a 66000 × 87000 pixel BigTIFF COG in EPSG:3035, served unchanged.
-  `make data TREE_SPECIES_LOCAL=/path/to/file.tif` links an existing copy
-  instead of downloading.
-
-- [`example_test.go`](example_test.go) – runnable godoc examples.
-- [`cmd/geotiffinfo`](cmd/geotiffinfo) – metadata dump and location queries,
-  reports the number of HTTP requests for remote files.
-
-## Format support
-
-| Area | Supported |
+| Area | Support |
 |---|---|
-| Container | TIFF, BigTIFF; little/big endian; strips, tiles; pixel/band interleave; overviews, masks, multi-page; sparse files; lazy offset arrays; strip chopping |
-| Sample types | unsigned/signed integers of 1–64 bits (incl. 1, 2, 4, 12, 24 bit), float 16/24/32/64, complex int16/int32/float32/float64 |
-| Predictors | 2 (horizontal, 8/16/32/64 bit), 3 (floating point) |
-| Compression | None, LZW (incl. old-style), Deflate, PackBits, ZSTD, LZMA, LERC 1–6 (+Deflate/ZSTD), JPEG, old-style JPEG, WebP, CCITT RLE/RLEW/G3/G4 |
-| Photometric | as GDAL: CMYK→RGBA, YCbCr→RGB, others returned as stored (palette via `ColorMap`) |
-| GeoTIFF | GeoKeys 1.0/1.1, tiepoint+scale, ModelTransformation (rotation), GCPs, PixelIsPoint, EPSG and user-defined CRS, GDAL_NODATA, GDAL_METADATA (scale, offset, unit, description) |
+| Container | TIFF and BigTIFF, little and big endian; strips and tiles; pixel and band interleaving; overviews, transparency masks, multiple pages; sparse files |
+| Sample types | unsigned and signed integers of 1 to 64 bits (including 1, 2, 4, 12 and 24 bits); 16-, 24-, 32- and 64-bit floats; complex integers and floats |
+| Predictors | 2 (horizontal) and 3 (floating point) |
+| Compression | none, LZW, Deflate, PackBits, ZSTD, LZMA, LERC (versions 1–6, optionally wrapped in Deflate or ZSTD), JPEG, old-style JPEG, WebP, CCITT RLE, RLEW, Group 3 and Group 4 |
+| Colour | as in GDAL: CMYK is converted to RGBA and YCbCr to RGB; other data, including palette indices, is returned as stored |
+| GeoTIFF | GeoKey directory (GeoTIFF 1.0 and 1.1), tie point and pixel scale, model transformation (rotated rasters), GCPs, PixelIsPoint, EPSG and user-defined CRSs, GDAL nodata and metadata (scale, offset, unit, description) |
 
-Not supported (they fail with `ErrUnsupported`): JPEG XL (register a decoder
-with `codec.Register(codec.JPEGXL, ...)`), 12-bit JPEG, 4-component JPEG,
-NeXT, ThunderScan, SGILog/LogLuv, CIELab→RGB conversion, SubIFD trees.
+Not supported; such files fail with `ErrUnsupported`: JPEG XL (a decoder can
+be registered with `codec.Register(codec.JPEGXL, …)`), 12-bit and
+4-component JPEG, NeXT, ThunderScan, SGILog, conversion of CIELab to RGB, and
+SubIFD trees.
+
+## Accuracy
+
+- Lossless data (all compressions except JPEG and lossy WebP) decodes
+  bit-identically to GDAL 3.13.
+- Lossy WebP decoded identically to GDAL in the test corpus, because the
+  colour conversion reproduces libwebp's arithmetic. JPEG differs from
+  libjpeg by at most a few levels, because Go's JPEG decoder uses a
+  different inverse DCT.
+- Projections agree with PROJ 9.8 to better than 1 mm. Datum shifts can
+  differ from PROJ by up to a few metres where PROJ uses a grid based
+  transformation; NAD83 is treated as identical to WGS 84.
+- Map tiles match `gdalwarp -r near` at the same overview level; the
+  approximate pixel transformation changed fewer than 0.01 % of the pixels
+  of a test tile.
 
 ## Performance
 
-Apple M-series, `go test -bench . `:
+Measured with `go test -bench .` on an Apple M5, Go 1.24.4:
 
-| Benchmark | Result |
+| Operation | Time |
 |---|---|
-| Point query, cached block | 180 ns, 0 allocs |
-| Point query, cached, 10 goroutines | 115 ns/op aggregate |
-| Point query with WGS84→UTM projection | 650 ns |
-| Point query decoding a 64×64 DEFLATE tile | ~8 µs decode + I/O |
-| Open remote COG (one range request) | 0.65 ms on localhost |
+| Point query on a cached block | 25 ns, no allocation |
+| Point query on a cached block, 10 goroutines | 44 ns per query (about 22 million queries per second) |
+| Point query with projection from WGS 84 to UTM | 190 ns |
+| Point query decoding a 64×64 DEFLATE tile from a local file | 26 µs |
+| Rendering a 256×256 map tile (LAEA to Web Mercator) | 0.6 ms |
+| Opening a remote COG (one range request, localhost) | 0.14 ms |
+
+## Security
+
+Raster files are often untrusted input. The reader validates all offsets and
+sizes, never trusts byte counts beyond the end of the file, limits the size
+of a single block (`WithMaxBlockSize`, default 256 MiB), of a window read
+and of a polygon query, and is fuzz tested from the TIFF header down to
+every codec. Please report vulnerabilities as described in
+[SECURITY.md](SECURITY.md).
 
 ## Testing
 
 ```sh
-go test ./...                       # unit, conformance and API tests
+go test ./...
 go test -race ./...
-sh testdata/fetch.sh && go test -run TestExternalCorpus -v .   # third-party corpora vs. GDAL
-go test -fuzz FuzzOpen .            # whole-pipeline fuzzing
+sh testdata/fetch.sh && go test -run TestExternalCorpus -v .
+go test -fuzz FuzzOpen .
 ```
 
-- `testdata/gdal` – 288 files written by GDAL 3.13 covering every codec ×
-  data type × predictor × layout × byte order × BigTIFF combination, odd bit
-  depths, masks, overviews, sparse files and CRS variants. `testdata/gen.py`
-  regenerates them; the reference is GDAL's own decoding (SHA-256 of the
-  pixels) and PROJ's coordinate transformation.
-- `testdata/fetch.sh` downloads the GDAL autotest TIFFs, the libtiff test
+- `testdata/gdal` holds 288 files written by GDAL 3.13 that cover every
+  combination of compression, data type, predictor, layout, byte order and
+  BigTIFF, odd bit depths, masks, overviews, sparse files and CRS variants.
+  The reference is GDAL's own decoding and PROJ's transformation;
+  `testdata/gen.py` regenerates the files.
+- `testdata/fetch.sh` downloads the GDAL autotest files, the libtiff test
   images and the OSGeo GeoTIFF samples; `TestExternalCorpus` compares every
   file with `gdalinfo -checksum`.
 - `lerc/testdata`, `internal/ccitt/testdata` and `crs/testdata` hold the
-  reference data of the sub-packages (Esri LERC, GDAL autotest, libtiff,
-  PROJ); see the READMEs there for origin and licenses.
+  reference data of the sub-packages; their READMEs describe origin and
+  license.
 
-## Migrating from tingold/gocog
-
-| gocog | geotiff |
-|---|---|
-| `gocog.Read(f)` / `gocog.Open(path, nil)` | `geotiff.OpenFile(path)`, `geotiff.Open(ctx, r, size)`, `geotiff.OpenURL(ctx, url)` |
-| `cog.ReadWindow(gocog.Rectangle{...})` | `ds.ReadWindow(ctx, geotiff.Window{...})` |
-| `RasterData.At(band, x, y)` (raw `uint64` bits) | `Raster.At(x, y, band)` (`float64` value), `Raster.Data` for raw bytes |
-| `cog.DataType()`, `cog.BandCount()` | `ds.DataType()`, `ds.BandCount()` |
-| mutex per COG, own window cache | not needed: `Dataset` is concurrent and caches decoded blocks |
-| DEFLATE tiles unreliable | all codecs verified against GDAL |
-| WhiteIsZero inverted | values returned as stored, like GDAL |
-
-A point query that previously needed a 1×1 `ReadWindow` plus manual nodata
-handling is `ds.Sample(ctx, x, y)` with a `Status`.
-
-## Layout
+## Project layout
 
 ```
-.                  package geotiff: TIFF/GeoTIFF parsing, decoding, queries
-codec/             decompressors and the decoder registry
-crs/               WGS84 <-> projected CRS transformations
-lerc/              LERC2 decoder
-tile/              XYZ map tile rendering
-internal/ccitt/    CCITT fax decoder
-source/            HTTP range reader
-cmd/geotiffinfo/   CLI
-examples/          integration examples
+.                 package geotiff: file structure, decoding, queries
+codec/            decompressors and the decoder registry
+crs/              coordinate transformations between WGS 84 and projected CRSs
+lerc/             LERC2 decoder
+tile/             XYZ map tile rendering
+source/           HTTP range reader
+internal/ccitt/   CCITT fax decoder
+cmd/geotiffinfo/  command line tool
+examples/         example applications
 ```
 
 ## License
 
-Apache License 2.0, see [LICENSE](LICENSE).
+Copyright 2026 Jo Brunner. Licensed under the
+[Apache License, Version 2.0](LICENSE).
 
 Parts of the code are derived from other open source projects: the LERC
-decoder from Esri LERC (Apache-2.0, patent grant in [lerc/NOTICE](lerc/NOTICE)),
-the CCITT decoder and some colour conversions from libtiff, two projections
-from PROJ, chroma upsampling from libjpeg (IJG) and libwebp, and the 24-bit
-float conversion from GDAL. [NOTICE](NOTICE) lists them; their license texts
-are in [LICENSES](LICENSES), and the derived files name their origin in a
-header comment. The design was informed by
-[tingold/gocog](https://github.com/tingold/gocog), from which no code was taken.
+decoder from Esri LERC (see [lerc/NOTICE](lerc/NOTICE), which includes
+Esri's patent grant), the CCITT decoder and some colour conversions from
+libtiff, two projections from PROJ, chroma upsampling from libjpeg and
+libwebp, and the 24-bit float conversion from GDAL. [NOTICE](NOTICE) lists
+them, [LICENSES](LICENSES) contains their license texts, and each derived
+file names its origin in a header comment.
+
+The design was informed by [tingold/gocog](https://github.com/tingold/gocog);
+no code was taken from it. [docs/migrating-from-gocog.md](docs/migrating-from-gocog.md)
+maps its API to this library.

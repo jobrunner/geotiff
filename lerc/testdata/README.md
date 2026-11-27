@@ -22,9 +22,15 @@ https://github.com/OSGeo/gdal/tree/master/autotest/gcore/data:
 - `gtiff_byte_LERC.tif` from `autotest/gcore/data/gtiff/byte_LERC.tif`
   (renamed: it would clash with `byte_lerc.tif` on case-insensitive file
   systems)
-- all other files from `autotest/gcore/data/gtiff/` with the same name
-  (the `*_ZSTD*` variants are not included as Zstandard is not available in
-  the Go standard library).
+- all other files from `autotest/gcore/data/gtiff/` with the same name.
+
+## gdal-zstd/
+
+The `*_LERC_ZSTD*` variants of the same GDAL autotest files (LERC wrapped in
+Zstandard, LercParameters `[4, 2]`), copied unmodified. Package lerc is
+stdlib-only and does not unwrap Zstandard, so they are tested by
+`lerc_integration_test.go` in the repository root, which decodes them through
+the full TIFF reader.
 
 The expected GDAL checksums used in `lerc_test.go` come from
 `autotest/gcore/tiff_read.py`, `autotest/gcore/tiff_write.py` and

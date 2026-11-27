@@ -90,7 +90,7 @@ type layer struct {
 	ds          *geotiff.Dataset
 	mapping     map[string]map[string]any // pixel value -> properties
 	renderer    *tile.Renderer
-	bbox        [4]float64 // WGS84 west, south, east, north
+	bbox        [4]float64 // WGS 84 west, south, east, north
 }
 
 type server struct {
@@ -119,7 +119,7 @@ func newServer(ctx context.Context, specs []string, cache *geotiff.Cache) (*serv
 		}
 		if _, err := l.ds.Projection(); err != nil {
 			s.Close()
-			return nil, fmt.Errorf("layer %s: cannot convert WGS84 coordinates: %w", name, err)
+			return nil, fmt.Errorf("layer %s: cannot convert WGS 84 coordinates: %w", name, err)
 		}
 		if mappingFile != "" {
 			if err := l.loadLegend(mappingFile); err != nil {
@@ -204,7 +204,7 @@ func (s *server) handleLayers(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// wgs84Bounds approximates the layer extent in WGS84 from its edges.
+// wgs84Bounds approximates the layer extent in WGS 84 from its edges.
 func wgs84Bounds(ds *geotiff.Dataset) [4]float64 {
 	b := [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
 	const steps = 16
@@ -246,7 +246,7 @@ func (s *server) handleQuery(w http.ResponseWriter, r *http.Request) {
 	lon, err1 := strconv.ParseFloat(q.Get("lon"), 64)
 	lat, err2 := strconv.ParseFloat(q.Get("lat"), 64)
 	if err1 != nil || err2 != nil || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "lon and lat must be valid WGS84 degrees"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "lon and lat must be valid WGS 84 degrees"})
 		return
 	}
 	var names []string

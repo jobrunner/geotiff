@@ -113,6 +113,7 @@ type GeoKey struct {
 	ASCII   string    // value from GeoAsciiParams, without the "|" terminator
 }
 
+// String formats the key with its GeoTIFF 1.1 name and value.
 func (k GeoKey) String() string {
 	name := GeoKeyName(k.ID)
 	if name == "" {

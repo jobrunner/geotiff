@@ -42,6 +42,7 @@ const (
 var dataTypeNames = [...]string{"Unknown", "Uint8", "Int8", "Uint16", "Int16", "Uint32", "Int32",
 	"Uint64", "Int64", "Float32", "Float64", "CInt16", "CInt32", "CFloat32", "CFloat64"}
 
+// String returns the name of the data type, for example "Uint16".
 func (d DataType) String() string {
 	if d < 0 || int(d) >= len(dataTypeNames) {
 		return "Unknown"

@@ -2,6 +2,7 @@ package geotiff
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -21,10 +22,19 @@ func TestLERCFiles(t *testing.T) {
 		"rgbsmall_LERC_tiled_separate.tif": rgb, "rgbsmall_LERC_DEFLATE.tif": rgb,
 		"rgbsmall_LERC_DEFLATE_tiled.tif": rgb, "rgbsmall_LERC_DEFLATE_separate.tif": rgb,
 		"rgbsmall_LERC_DEFLATE_tiled_separate.tif": rgb,
+		// LERC wrapped in Zstandard (LercParameters [4, 2]); the lerc package
+		// itself is stdlib-only, so these live in their own directory.
+		"gdal-zstd/byte_LERC_ZSTD.tif": byteW, "gdal-zstd/byte_LERC_ZSTD_tiled.tif": byteW,
+		"gdal-zstd/rgbsmall_LERC_ZSTD.tif": rgb, "gdal-zstd/rgbsmall_LERC_ZSTD_tiled.tif": rgb,
+		"gdal-zstd/rgbsmall_LERC_ZSTD_separate.tif": rgb, "gdal-zstd/rgbsmall_LERC_ZSTD_tiled_separate.tif": rgb,
 	}
 	for name, sums := range want {
 		t.Run(name, func(t *testing.T) {
-			ds, err := OpenFile(filepath.Join("lerc/testdata/gdal", name))
+			dir := "lerc/testdata/gdal"
+			if strings.HasPrefix(name, "gdal-zstd/") {
+				dir = "lerc/testdata"
+			}
+			ds, err := OpenFile(filepath.Join(dir, name))
 			if err != nil {
 				t.Fatal(err)
 			}

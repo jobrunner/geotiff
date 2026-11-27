@@ -21,7 +21,7 @@ func ExampleOpenFile() {
 	// EPSG: 32632 overviews: 2
 }
 
-// A point query with WGS84 coordinates, as a REST handler would run it.
+// A point query with WGS 84 coordinates, as a REST handler would run it.
 func ExampleDataset_SampleLonLat() {
 	ds, err := geotiff.OpenFile("testdata/gdal/userdefined_tmerc.tif")
 	if err != nil {

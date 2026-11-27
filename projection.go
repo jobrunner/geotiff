@@ -27,7 +27,7 @@ func (ds *Dataset) EPSG() int {
 	return 0
 }
 
-// Projection returns the transformation between WGS84 longitude/latitude
+// Projection returns the transformation between WGS 84 longitude/latitude
 // and the dataset's CRS. EPSG codes known to package crs are supported, as
 // are user-defined projections of the common methods (Transverse Mercator,
 // Mercator, Lambert Conformal Conic, Lambert Azimuthal Equal Area, Albers,
@@ -37,7 +37,7 @@ func (ds *Dataset) Projection() (crs.Projection, error) {
 	return ds.proj, ds.projErr
 }
 
-// FromLonLat converts WGS84 longitude/latitude to the dataset's CRS.
+// FromLonLat converts WGS 84 longitude/latitude to the dataset's CRS.
 func (ds *Dataset) FromLonLat(lon, lat float64) (x, y float64, err error) {
 	p, err := ds.Projection()
 	if err != nil {
@@ -46,7 +46,7 @@ func (ds *Dataset) FromLonLat(lon, lat float64) (x, y float64, err error) {
 	return p.FromWGS84(lon, lat)
 }
 
-// ToLonLat converts coordinates of the dataset's CRS to WGS84.
+// ToLonLat converts coordinates of the dataset's CRS to WGS 84.
 func (ds *Dataset) ToLonLat(x, y float64) (lon, lat float64, err error) {
 	p, err := ds.Projection()
 	if err != nil {
@@ -55,7 +55,7 @@ func (ds *Dataset) ToLonLat(x, y float64) (lon, lat float64, err error) {
 	return p.ToWGS84(x, y)
 }
 
-// SampleLonLat is Sample for a WGS84 longitude/latitude. Locations the
+// SampleLonLat is Sample for a WGS 84 longitude/latitude. Locations the
 // projection cannot represent are reported as Outside.
 func (ds *Dataset) SampleLonLat(ctx context.Context, lon, lat float64) (Sample, error) {
 	x, y, err := ds.FromLonLat(lon, lat)
@@ -154,7 +154,7 @@ func datumFromKeys(k *GeoKeys) (crs.Datum, error) {
 		d.ToWGS84 = &h
 	}
 	if !found {
-		// No datum information at all: assume WGS84 like most readers.
+		// No datum information at all: assume WGS 84 like most readers.
 		return crs.DatumWGS84, nil
 	}
 	return d, nil

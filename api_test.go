@@ -24,7 +24,7 @@ func openTest(t testing.TB, name string, opts ...Option) *Dataset {
 }
 
 // TestProjectionProbe converts the probe point of every georeferenced file
-// to WGS84 and compares with PROJ (gdaltransform, recorded by gen.py).
+// to WGS 84 and compares with PROJ (gdaltransform, recorded by gen.py).
 func TestProjectionProbe(t *testing.T) {
 	for _, c := range loadManifest(t) {
 		if c.Probe == nil {
@@ -50,13 +50,13 @@ func TestProjectionProbe(t *testing.T) {
 				// transformation than the Helmert this package applies.
 				tol = 1e-4
 			case "userdefined_lcc_usft.tif":
-				// NAD83 is treated as WGS84; PROJ applies a sub-metre shift.
+				// NAD83 is treated as WGS 84; PROJ applies a sub-metre shift.
 				tol = 2e-5
 			}
 			if math.Abs(lon-c.Probe.Lon) > tol || math.Abs(lat-c.Probe.Lat) > tol {
 				t.Fatalf("lon/lat (%.10f, %.10f), PROJ (%.10f, %.10f)", lon, lat, c.Probe.Lon, c.Probe.Lat)
 			}
-			// And back: the WGS84 point must land in pixel (7, 5).
+			// And back: the WGS 84 point must land in pixel (7, 5).
 			s, err := ds.SampleLonLat(bg, c.Probe.Lon, c.Probe.Lat)
 			if err != nil {
 				t.Fatal(err)
@@ -373,5 +373,29 @@ func TestStripChopping(t *testing.T) {
 	}
 	if s.Values[0] != r.At(123, 250, 0) {
 		t.Fatalf("chopped sample %v, window %v", s.Values[0], r.At(123, 250, 0))
+	}
+}
+
+func TestCacheLargeBlocks(t *testing.T) {
+	// A 1 MiB cache has 48 KiB shards; the 120 KB single strip of this file
+	// goes to the large-block shard and must still be served from cache.
+	c := NewCache(1 << 20)
+	ds := openTest(t, "single_strip_uncompressed.tif", WithCache(c))
+	if _, err := ds.SamplePixel(bg, 10, 10); err != nil {
+		t.Fatal(err)
+	}
+	ds2 := openTest(t, "single_strip.tif", WithCache(c))
+	for i := 0; i < 3; i++ {
+		if _, err := ds2.SamplePixel(bg, 5, 5); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := c.Stats()
+	if st.Hits < 2 || st.Entries < 2 {
+		t.Fatalf("stats %+v", st)
+	}
+	ds2.Close()
+	if after := c.Stats(); after.Entries >= st.Entries {
+		t.Fatalf("Close did not purge: %+v", after)
 	}
 }

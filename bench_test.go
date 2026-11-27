@@ -58,7 +58,7 @@ func BenchmarkSampleCachedParallel(b *testing.B) {
 	})
 }
 
-// BenchmarkSampleLonLat adds the WGS84 to UTM projection.
+// BenchmarkSampleLonLat adds the WGS 84 to UTM projection.
 func BenchmarkSampleLonLat(b *testing.B) {
 	ds := openTest(b, "cog_uint16_deflate.tif")
 	pts := benchPoints(b, ds, 1024)

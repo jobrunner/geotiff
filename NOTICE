@@ -49,12 +49,13 @@ the Swiss oblique Mercator follows PROJ's somerc.cpp, translated to Go.
 License: LICENSES/PROJ.txt (MIT).
 
 -------------------------------------------------------------------------------
-GDAL (datatype.go, lerc/testdata/gdal)
+GDAL (datatype.go, lerc/testdata/gdal*)
 -------------------------------------------------------------------------------
 The conversion of 24-bit floating point samples in datatype.go follows GDAL's
 port/cpl_float.cpp, Copyright (c) 2002, Industrial Light & Magic, a division
 of Lucas Digital Ltd. LLC (BSD-3-Clause). The TIFF files in
-lerc/testdata/gdal are copied unmodified from GDAL's autotest suite (MIT).
+lerc/testdata/gdal and lerc/testdata/gdal-zstd are copied unmodified from
+GDAL's autotest suite (MIT).
 License: LICENSES/GDAL.txt.
 
 -------------------------------------------------------------------------------

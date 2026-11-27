@@ -42,7 +42,7 @@ func main() {
 	var lonlat, xy points
 	tags := flag.Bool("tags", false, "list the TIFF tags of every image")
 	keys := flag.Bool("geokeys", false, "list the GeoKeys")
-	flag.Var(&lonlat, "lonlat", "query a WGS84 `lon,lat` (repeatable)")
+	flag.Var(&lonlat, "lonlat", "query a WGS 84 `lon,lat` (repeatable)")
 	flag.Var(&xy, "xy", "query a coordinate `x,y` in the raster CRS (repeatable)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: geotiffinfo [flags] file-or-url")
