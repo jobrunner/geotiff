@@ -17,8 +17,8 @@ import (
 var nextFileID atomic.Uint64
 
 // Dataset is an opened GeoTIFF (or plain TIFF) file. Its methods are safe for
-// concurrent use; a single Dataset is meant to be shared by all requests of
-// a server.
+// concurrent use; open a file once and share the Dataset between all
+// goroutines that read it.
 type Dataset struct {
 	f      *tiffFile
 	id     uint64
@@ -74,7 +74,7 @@ func WithoutMask() Option { return func(o *options) { o.noMask = true } }
 
 // WithMaxBlockSize bounds the size in bytes of a single strip or tile, both
 // compressed and decoded (default 256 MiB). Blocks above the limit fail with
-// ErrUnsupported instead of allocating, which protects servers from
+// ErrUnsupported instead of allocating, which protects applications from
 // pathological files.
 func WithMaxBlockSize(n int) Option { return func(o *options) { o.maxBlockBytes = n } }
 

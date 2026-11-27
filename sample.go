@@ -36,8 +36,8 @@ func (s Status) String() string {
 	return "unknown"
 }
 
-// Sample is the result of a point query.
-type Sample struct {
+// PixelValue is the result of a point query.
+type PixelValue struct {
 	// Col and Row are the pixel containing the location. They are set even
 	// for locations outside the raster.
 	Col, Row int
@@ -49,15 +49,15 @@ type Sample struct {
 
 // SamplePixel returns the band values of pixel (col, row) of the full
 // resolution image.
-func (ds *Dataset) SamplePixel(ctx context.Context, col, row int) (Sample, error) {
-	s := Sample{Col: col, Row: row}
+func (ds *Dataset) SamplePixel(ctx context.Context, col, row int) (PixelValue, error) {
+	s := PixelValue{Col: col, Row: row}
 	if col < 0 || row < 0 || col >= ds.main.width || row >= ds.main.height {
 		return s, nil
 	}
 	s.Values = make([]float64, ds.main.spp)
 	st, err := ds.pixelInto(ctx, ds.main, col, row, s.Values)
 	if err != nil {
-		return Sample{}, err
+		return PixelValue{}, err
 	}
 	s.Status = st
 	return s, nil
@@ -66,10 +66,10 @@ func (ds *Dataset) SamplePixel(ctx context.Context, col, row int) (Sample, error
 // Sample returns the band values of the pixel containing the map
 // coordinate (x, y), given in the raster's CRS. Nearest neighbour: the pixel
 // whose area contains the point is returned.
-func (ds *Dataset) Sample(ctx context.Context, x, y float64) (Sample, error) {
+func (ds *Dataset) Sample(ctx context.Context, x, y float64) (PixelValue, error) {
 	col, row, err := ds.pixelOf(x, y)
 	if err != nil {
-		return Sample{}, err
+		return PixelValue{}, err
 	}
 	return ds.SamplePixel(ctx, col, row)
 }
@@ -177,17 +177,17 @@ func (ds *Dataset) classify(ctx context.Context, img *Image, col, row int, vals 
 // Pixels are grouped by block so every block is fetched and decoded at most
 // once, and distinct blocks are loaded in parallel, which matters for remote
 // files.
-func (ds *Dataset) SampleBatch(ctx context.Context, pts []Point) ([]Sample, error) {
+func (ds *Dataset) SampleBatch(ctx context.Context, pts []Point) ([]PixelValue, error) {
 	if !ds.geo.ok {
 		return nil, ErrNoGeoreference
 	}
-	out := make([]Sample, len(pts))
+	out := make([]PixelValue, len(pts))
 	need := map[int]struct{}{}
 	img := ds.main
 	per := img.across * img.down
 	for i, p := range pts {
 		col, row, _ := ds.pixelOf(p.X, p.Y)
-		out[i] = Sample{Col: col, Row: row}
+		out[i] = PixelValue{Col: col, Row: row}
 		if col < 0 || row < 0 || col >= img.width || row >= img.height {
 			continue
 		}

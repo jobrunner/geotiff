@@ -22,7 +22,7 @@ production use.
   file size and against limits before memory is allocated.
 - `WithMaxBlockSize` bounds the size of a single strip or tile (default
   256 MiB); window reads and polygon queries have their own limits.
-- Every read accepts a `context.Context`, so servers can bound the time spent
-  on a request.
+- Every read accepts a `context.Context`, so callers can bound the time spent
+  on it.
 - The decoding pipeline and the individual codecs are covered by fuzz tests
   (`go test -fuzz`).

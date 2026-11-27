@@ -1,6 +1,6 @@
-// Command pointserver is an example REST service that answers "what is at
-// this coordinate?" for a set of GeoTIFF layers, the typical use of this
-// package in a point-in-polygon style query server.
+// Command pointserver is an example web service that answers "what is at
+// this coordinate?" for a set of GeoTIFF layers and renders them as map
+// tiles.
 //
 // Layers are local files or remote (Cloud Optimized) GeoTIFFs read with HTTP
 // range requests. Categorical layers can map pixel values to properties with
@@ -277,7 +277,7 @@ func (l *layer) query(ctx context.Context, lon, lat float64) result {
 	return l.describe(s)
 }
 
-func (l *layer) describe(s geotiff.Sample) result {
+func (l *layer) describe(s geotiff.PixelValue) result {
 	res := result{Layer: l.Name, Status: s.Status.String()}
 	if s.Status == geotiff.Outside {
 		return res
@@ -355,7 +355,7 @@ func (s *server) handleBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		for i, sm := range samples {
 			if bad[i] {
-				sm = geotiff.Sample{Status: geotiff.Outside}
+				sm = geotiff.PixelValue{Status: geotiff.Outside}
 			}
 			out[i][li] = l.describe(sm)
 		}

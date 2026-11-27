@@ -1,11 +1,14 @@
 // Package geotiff reads TIFF, BigTIFF, GeoTIFF and Cloud Optimized GeoTIFF
 // files in pure Go, without cgo or bindings to C, C++ or Rust libraries.
 //
-// It is built for servers that answer "what is at this coordinate?" queries:
-// a Dataset is safe for concurrent use, decoded blocks are kept in a shared
-// size-bounded cache, remote files are read with HTTP range requests that
-// fetch only the header and the blocks a query touches, and a point query on
-// a cached block takes a few tens of nanoseconds without allocating.
+// The library is meant to be embedded in any kind of application that reads
+// raster data. It understands all common TIFF layouts, sample types and
+// compressions, reads single pixels, windows, polygons and map tiles from
+// local files or, with HTTP range requests, from remote Cloud Optimized
+// GeoTIFFs, and converts between WGS 84 and the common projected coordinate
+// systems. A Dataset is safe for concurrent use, decoded blocks are kept in
+// a shared size-bounded cache, and a lookup in a cached block takes a few
+// tens of nanoseconds without allocating.
 //
 // # Opening files
 //
@@ -23,7 +26,7 @@
 // longitude/latitude and projects them with package crs, SamplePixel takes
 // pixel indices and SampleBatch answers many points at once, loading every
 // needed block once and in parallel. Results carry a Status that separates
-// three cases a consumer usually must not conflate:
+// three cases callers usually must not conflate:
 //
 //   - Outside: the location is not covered by the raster.
 //   - NoData: covered, but the pixel holds no data (nodata value on all
@@ -77,7 +80,7 @@
 //
 // All offsets and sizes read from a file are validated before memory is
 // allocated, and WithMaxBlockSize, the window size limit and
-// PolygonOptions.MaxPixels bound the cost of a single request. Every read
+// PolygonOptions.MaxPixels bound the cost of a single call. Every read
 // takes a context.Context.
 //
 // # Related packages

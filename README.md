@@ -1,20 +1,29 @@
 # geotiff
 
-A pure Go reader for TIFF, BigTIFF, GeoTIFF and Cloud Optimized GeoTIFF (COG)
-files — no cgo, no GDAL, no bindings to C, C++ or Rust.
+A pure Go library for reading TIFF, BigTIFF, GeoTIFF and Cloud Optimized
+GeoTIFF (COG) files.
 
-geotiff is built for services that answer *"what is at this coordinate?"*:
+geotiff has no cgo and no bindings to C, C++ or Rust libraries such as GDAL,
+libtiff or PROJ. It builds into static binaries, cross-compiles without a C
+toolchain (including to WebAssembly) and is small enough to embed wherever
+raster data has to be read: in command line tools, batch jobs, services or
+desktop applications. The quick start program below compiles to 4.5 MB.
 
-- **Fast, concurrent point queries.** A query on a cached block takes about
-  25 ns and does not allocate. A `Dataset` is safe for concurrent use and
-  decoded blocks are kept in a shared, size-bounded cache.
-- **Remote files.** `OpenURL` reads COGs with HTTP range requests: one request
-  for the header, then only the blocks a query touches.
-- **Explicit results.** Every query reports whether the location is outside
-  the raster, inside but without data (nodata value, internal mask or alpha),
-  or valid.
+- **Broad format support.** Classic TIFF and BigTIFF, strips and tiles,
+  integer, floating point and complex samples of any bit depth, and all
+  common compressions: LZW, Deflate, ZSTD, LZMA, PackBits, LERC, JPEG, WebP
+  and CCITT fax.
+- **Georeferencing included.** GeoKeys, affine and rotated transforms,
+  nodata values, masks and conversions between WGS 84 and the common
+  projected coordinate systems.
+- **Read what you need.** Single pixels, windows from the best matching
+  overview, the pixels inside a polygon, or map tiles — from local files or
+  remote COGs over HTTP range requests, fetching only the blocks involved.
+- **Efficient when shared.** A `Dataset` is safe for concurrent use, decoded
+  blocks live in a size-bounded cache, and a lookup in a cached block takes
+  about 25 ns without allocating.
 - **GDAL compatible.** Lossless data decodes bit-identically to GDAL, and
-  coordinate transformations agree with PROJ to better than 1 mm.
+  the supported projections agree with PROJ to better than 1 mm.
 
 ## Status
 
@@ -87,7 +96,8 @@ as `Authorization`, block size, cache size, retries).
 
 Open each file once and share the `Dataset` between all goroutines. Decoded
 blocks are kept in a `Cache`; by default all datasets share one 256 MiB
-cache. A server should create one cache sized for its memory budget:
+cache. Applications that open many files can create one cache sized for
+their memory budget:
 
 ```go
 cache := geotiff.NewCache(1 << 30)
@@ -108,7 +118,8 @@ additionally keeps up to 32 MiB of raw file blocks (`HTTPOptions.CacheSize`).
 | `SampleInto(ctx, x, y, dst)` | raster CRS, without allocating |
 | `SampleBatch(ctx, points)` | many points; each block is loaded once, blocks in parallel |
 
-`Sample.Values` holds the raw value of every band. GDAL scale and offset are
+`PixelValue.Values` holds the raw value of every band, `PixelValue.Status`
+tells whether the location is outside the raster, has no data or is valid. GDAL scale and offset are
 available through `ds.Band(i)`. A point exactly on the right or bottom edge
 belongs to the raster.
 
@@ -134,18 +145,21 @@ st, err := ds.PolygonStats(ctx, polygon, &geotiff.PolygonOptions{Histogram: true
 `PolygonPixels` visits and `PolygonStats` summarises the pixels whose centre
 lies inside a polygon (even-odd rule, rings after the first are holes). The
 histogram counts class values of categorical rasters. `MaxPixels` limits the
-cost of a single request.
+cost of a single call.
 
 ### Coordinate reference systems
 
 `ds.EPSG()`, `ds.Projection()`, `ds.FromLonLat` and `ds.ToLonLat` connect the
-raster to WGS 84. Package [`crs`](crs) implements geographic CRSs, Web
-Mercator, UTM, Transverse Mercator (Gauss-Krüger), Mercator, Lambert
-Conformal Conic, Lambert Azimuthal Equal Area, Albers, polar and oblique
-stereographic, equirectangular and Swiss oblique Mercator, for the EPSG codes
-listed by `crs.SupportedEPSG()` and for user-defined GeoTIFF projections.
-Datum shifts use 7-parameter Helmert transformations; grid based shifts
-(NTv2 and similar) are not supported.
+raster to WGS 84 through package [`crs`](crs). It is deliberately small and
+not a replacement for PROJ: it covers the projection methods most rasters
+use — Transverse Mercator (UTM, Gauss-Krüger), Mercator and Web Mercator,
+Lambert Conformal Conic, Lambert Azimuthal Equal Area, Albers, polar and
+oblique stereographic, equirectangular and Swiss oblique Mercator — for 187
+EPSG codes (`crs.SupportedEPSG()`) and for user-defined GeoTIFF projections
+of these methods. Datum shifts use 7-parameter Helmert transformations; grid
+based shifts (NTv2 and similar), vertical datums and time-dependent
+transformations are not supported. Rasters in other coordinate systems can
+still be read; only the WGS 84 conversions report `ErrUnsupported`.
 
 ### Map tiles
 
@@ -177,10 +191,9 @@ go run ./cmd/geotiffinfo -geokeys -lonlat 9.18,48.78 file-or-url.tif
 
 ## Examples
 
-- [`examples/pointserver`](examples/pointserver): a REST service for point,
-  batch and polygon queries over several local or remote layers, with XYZ map
-  tiles and a Leaflet map. The demo serves the Thünen *Dominant Tree Species
-  for Germany (2022/2023)* map.
+- [`examples/pointserver`](examples/pointserver): a small web service with
+  point, batch and polygon queries, XYZ map tiles and a Leaflet map, shown
+  with the Thünen *Dominant Tree Species for Germany (2022/2023)* map.
 - [`example_test.go`](example_test.go): runnable examples, also shown in the
   package documentation.
 

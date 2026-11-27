@@ -1,6 +1,6 @@
 # pointserver
 
-An example REST service built on geotiff. It answers "what is at this
+An example web service built on geotiff. It answers "what is at this
 coordinate?" for a set of raster layers, renders them as XYZ map tiles and
 shows them on a Leaflet map.
 

@@ -9,8 +9,9 @@ import (
 )
 
 // Cache is a size-bounded LRU cache of decoded blocks. One cache can be
-// shared by many datasets; a server typically creates a single cache sized
-// for its memory budget and passes it to every Open call with WithCache.
+// shared by many datasets; an application that opens many files typically
+// creates a single cache sized for its memory budget and passes it to every
+// Open call with WithCache.
 // A Cache is safe for concurrent use.
 //
 // The cache is split into independently locked shards so that concurrent

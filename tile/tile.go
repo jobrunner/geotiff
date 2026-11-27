@@ -80,7 +80,7 @@ type Renderer struct {
 const gridStep = 16
 
 // Render renders tile (z, x, y). empty reports a fully transparent tile, for
-// example outside the raster, which servers can answer with a cached
+// example outside the raster, which callers can answer with a cached
 // transparent image.
 func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, empty bool, err error) {
 	if !Valid(z, x, y) {

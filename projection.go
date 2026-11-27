@@ -57,13 +57,13 @@ func (ds *Dataset) ToLonLat(x, y float64) (lon, lat float64, err error) {
 
 // SampleLonLat is Sample for a WGS 84 longitude/latitude. Locations the
 // projection cannot represent are reported as Outside.
-func (ds *Dataset) SampleLonLat(ctx context.Context, lon, lat float64) (Sample, error) {
+func (ds *Dataset) SampleLonLat(ctx context.Context, lon, lat float64) (PixelValue, error) {
 	x, y, err := ds.FromLonLat(lon, lat)
 	if err != nil {
 		if _, perr := ds.Projection(); perr != nil {
-			return Sample{}, perr
+			return PixelValue{}, perr
 		}
-		return Sample{Col: -1, Row: -1}, nil // out of the projection's domain
+		return PixelValue{Col: -1, Row: -1}, nil // out of the projection's domain
 	}
 	s, err := ds.Sample(ctx, x, y)
 	if err == nil && s.Status == Outside && ds.geographicWrap() {

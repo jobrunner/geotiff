@@ -22,7 +22,7 @@ type PolygonOptions struct {
 	// Bands selects bands (zero based); nil means all bands.
 	Bands []int
 	// MaxPixels bounds the number of pixels of the polygon's bounding box,
-	// protecting servers from expensive requests. 0 means 50 million.
+	// bounding the cost of a single call. 0 means 50 million.
 	MaxPixels int64
 	// Histogram collects a value histogram per band, useful for categorical
 	// rasters (land cover classes etc.).
