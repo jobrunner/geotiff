@@ -11,12 +11,22 @@ should decode to. Security issues are reported privately, see
 
 ## Changes
 
-- Run `gofmt`, `go vet ./...` and `go test ./...` before submitting; changes
-  to the decoding pipeline should also pass `go test -race ./...`.
+- Run `make test lint vuln` before submitting; changes to the decoding
+  pipeline should also pass `make race` and `make fuzz`. `make mutation`
+  runs the mutation tests that CI runs weekly.
 - New features need tests. Decoding changes are verified against GDAL: add a
   case to `testdata/gen.py` and regenerate the corpus with
   `python3 -I testdata/gen.py` (requires GDAL 3.11 or later).
 - Write code, comments and documentation in English.
+
+## Commit messages
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org):
+`<type>(<optional scope>): <description>`, for example
+`fix(codec): handle truncated LZW strips`. Allowed types are `build`,
+`chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`
+and `test`; a `!` after the type marks a breaking change. CI checks every
+commit with commitlint (`.commitlintrc.yml`).
 
 ## Code derived from other projects
 

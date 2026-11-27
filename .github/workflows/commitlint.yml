@@ -1,0 +1,33 @@
+# Checks that commit messages follow Conventional Commits
+# (https://www.conventionalcommits.org). The rules live in .commitlintrc.yml.
+#
+# Pull requests: every commit of the pull request. Pushes: the commits of the
+# push. Only commit messages are read; no code from the change is executed.
+name: Commit Lint
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: commitlint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  commitlint:
+    name: commitlint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history so the action can lint every commit in the range.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Lint commit messages
+        uses: wagoid/commitlint-github-action@b948419dd99f3fd78a6548d48f94e3df7f6bf3ed # v6.2.1
+        with:
+          configFile: .commitlintrc.yml
