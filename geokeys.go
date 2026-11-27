@@ -2,6 +2,7 @@ package geotiff
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 )
@@ -140,26 +141,36 @@ func parseGeoKeys(d *ifd) (*GeoKeys, error) {
 	if dirTag == nil {
 		return nil, nil
 	}
-	dir, err := dirTag.Uints()
+	raw, err := dirTag.Uints()
 	if err != nil {
 		return nil, err
 	}
-	if len(dir) < 4 {
+	if len(raw) < 4 {
 		return nil, fmt.Errorf("%w: GeoKeyDirectory too short", ErrFormat)
+	}
+	// The directory consists of SHORT values. A hostile file may store it
+	// with another (for example signed) type; reject values outside the
+	// SHORT range so that offsets and counts below are never negative.
+	dir := make([]int, len(raw))
+	for i, v := range raw {
+		if v > math.MaxUint16 {
+			return nil, fmt.Errorf("%w: GeoKeyDirectory value %d out of range", ErrFormat, int64(v))
+		}
+		dir[i] = int(v)
 	}
 	doubles, _ := d.floats(TagGeoDoubleParams)
 	var ascii string
 	if t := d.tag(TagGeoASCIIParams); t != nil {
 		ascii = string(t.Bytes())
 	}
-	gk := &GeoKeys{Version: int(dir[0]), Revision: int(dir[1]), MinorRevision: int(dir[2]), keys: map[uint16]GeoKey{}}
-	n := int(dir[3])
+	gk := &GeoKeys{Version: dir[0], Revision: dir[1], MinorRevision: dir[2], keys: map[uint16]GeoKey{}}
+	n := dir[3]
 	for i := 0; i < n; i++ {
 		e := 4 + 4*i
 		if e+3 >= len(dir) {
 			break // tolerate a NumberOfKeys that overstates the directory
 		}
-		id, loc, count, val := uint16(dir[e]), uint16(dir[e+1]), int(dir[e+2]), int(dir[e+3])
+		id, loc, count, val := uint16(dir[e]), uint16(dir[e+1]), dir[e+2], dir[e+3]
 		k := GeoKey{ID: id}
 		switch loc {
 		case 0:

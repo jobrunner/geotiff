@@ -2,7 +2,6 @@ package geotiff
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -103,18 +102,18 @@ func Open(ctx context.Context, r io.ReaderAt, size int64, opts ...Option) (*Data
 
 // OpenFile opens a local file. Close releases the file handle.
 func OpenFile(path string, opts ...Option) (*Dataset, error) {
-	fh, err := os.Open(path)
+	fh, err := os.Open(path) //nolint:gosec // G304: opening the caller's path is the purpose of OpenFile
 	if err != nil {
 		return nil, err
 	}
 	st, err := fh.Stat()
 	if err != nil {
-		fh.Close()
+		_ = fh.Close()
 		return nil, err
 	}
 	ds, err := Open(context.Background(), fh, st.Size(), opts...)
 	if err != nil {
-		fh.Close()
+		_ = fh.Close()
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	ds.closer = fh
@@ -187,9 +186,9 @@ func newDataset(ctx context.Context, f *tiffFile, o *options) (*Dataset, error) 
 	}
 
 	var err error
-	if ds.keys, err = parseGeoKeys(m.d); err != nil {
-		return nil, err
-	}
+	// A malformed GeoKey directory leaves the dataset without a CRS, but
+	// its pixels stay readable.
+	ds.keys, _ = parseGeoKeys(m.d)
 	if ds.geo, err = readGeoref(m.d, ds.keys, o.ignorePixelIsPoint); err != nil {
 		return nil, err
 	}
@@ -379,5 +378,3 @@ func (ds *Dataset) isNoData(v float64) bool {
 // IsNoData reports whether a raw sample value equals the dataset nodata
 // value. NaN nodata matches NaN samples.
 func (ds *Dataset) IsNoData(v float64) bool { return ds.isNoData(v) }
-
-var errOutside = errors.New("outside raster")

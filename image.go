@@ -54,35 +54,40 @@ type Image struct {
 func newImage(ctx context.Context, f *tiffFile, d *ifd, index int) (*Image, error) {
 	img := &Image{f: f, d: d, index: index}
 	var err error
-	get := func(id uint16, def uint64) uint64 {
+	// get reads an integer tag and rejects values above limit, so that the
+	// conversions to the narrower field types below cannot wrap around.
+	get := func(id uint16, def, limit uint64) uint64 {
 		if err != nil {
 			return 0
 		}
 		var v uint64
-		v, err = d.uint(id, def)
+		if v, err = d.uint(id, def); err == nil && v > limit {
+			err = fmt.Errorf("%w: value %d of tag %d out of range", ErrFormat, v, id)
+		}
 		return v
 	}
-	w := get(TagImageWidth, 0)
-	h := get(TagImageLength, 0)
-	img.spp = int(get(TagSamplesPerPixel, 1))
-	img.compression = uint16(get(TagCompression, uint64(CompressionNone)))
-	img.photometric = uint16(get(TagPhotometricInterpretation, math.MaxUint16))
-	img.planar = uint16(get(TagPlanarConfiguration, 1))
-	img.predictor = uint16(get(TagPredictor, 1))
-	img.fillOrder = uint16(get(TagFillOrder, 1))
-	img.subfileType = uint32(get(TagNewSubfileType, 0))
-	img.t4 = uint32(get(TagT4Options, 0))
-	img.t6 = uint32(get(TagT6Options, 0))
+	w := get(TagImageWidth, 0, math.MaxInt32)
+	h := get(TagImageLength, 0, math.MaxInt32)
+	spp := get(TagSamplesPerPixel, 1, 1<<15)
+	img.compression = uint16(get(TagCompression, uint64(CompressionNone), math.MaxUint16))
+	img.photometric = uint16(get(TagPhotometricInterpretation, math.MaxUint16, math.MaxUint16))
+	img.planar = uint16(get(TagPlanarConfiguration, 1, math.MaxUint16))
+	img.predictor = uint16(get(TagPredictor, 1, math.MaxUint16))
+	img.fillOrder = uint16(get(TagFillOrder, 1, math.MaxUint16))
+	img.subfileType = uint32(get(TagNewSubfileType, 0, math.MaxUint32))
+	img.t4 = uint32(get(TagT4Options, 0, math.MaxUint32))
+	img.t6 = uint32(get(TagT6Options, 0, math.MaxUint32))
 	if err != nil {
 		return nil, err
 	}
-	if w == 0 || h == 0 || w > math.MaxInt32 || h > math.MaxInt32 {
+	if w == 0 || h == 0 {
 		return nil, fmt.Errorf("%w: invalid image size %dx%d", ErrFormat, w, h)
 	}
 	img.width, img.height = int(w), int(h)
-	if img.spp < 1 || img.spp > 1<<15 {
-		return nil, fmt.Errorf("%w: invalid SamplesPerPixel %d", ErrFormat, img.spp)
+	if spp < 1 {
+		return nil, fmt.Errorf("%w: invalid SamplesPerPixel %d", ErrFormat, spp)
 	}
+	img.spp = int(spp)
 	if img.planar != 1 && img.planar != 2 {
 		img.planar = 1
 	}
@@ -112,6 +117,9 @@ func newImage(ctx context.Context, f *tiffFile, d *ifd, index int) (*Image, erro
 	}
 	img.sampleFormat = SampleFormatUint
 	if len(sf) > 0 {
+		if sf[0] > math.MaxUint16 {
+			return nil, fmt.Errorf("%w: invalid SampleFormat %d", ErrFormat, sf[0])
+		}
 		img.sampleFormat = uint16(sf[0])
 	}
 	img.dataType = dataTypeFor(img.sampleFormat, img.bits)
@@ -131,8 +139,8 @@ func newImage(ctx context.Context, f *tiffFile, d *ifd, index int) (*Image, erro
 	// Block layout.
 	if tw := d.tag(TagTileWidth); tw != nil {
 		img.tiled = true
-		bw := get(TagTileWidth, 0)
-		bh := get(TagTileLength, 0)
+		bw := get(TagTileWidth, 0, math.MaxUint64)
+		bh := get(TagTileLength, 0, math.MaxUint64)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +150,7 @@ func newImage(ctx context.Context, f *tiffFile, d *ifd, index int) (*Image, erro
 		img.blockW, img.blockH = int(bw), int(bh)
 		img.offsets, img.counts, err = img.blockArrays(TagTileOffsets, TagTileByteCounts)
 	} else {
-		rps := get(TagRowsPerStrip, math.MaxUint32)
+		rps := get(TagRowsPerStrip, math.MaxUint32, math.MaxUint64)
 		if err != nil {
 			return nil, err
 		}
@@ -259,7 +267,7 @@ func (img *Image) setupOJPEG(ctx context.Context) error {
 	}
 	if off, _ := img.d.uint(TagJPEGInterchangeFormat, 0); off > 0 {
 		n, _ := img.d.uint(TagJPEGInterchangeFormatLen, 0)
-		if n == 0 && img.f.size > int64(off) {
+		if n == 0 && img.f.size > 0 && uint64(img.f.size) > off {
 			n = uint64(img.f.size) - off
 		}
 		t.Interchange = true
