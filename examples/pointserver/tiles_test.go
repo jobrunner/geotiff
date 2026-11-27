@@ -58,10 +58,21 @@ func TestTiles(t *testing.T) {
 		t.Fatalf("tile has %d opaque pixels", opaque)
 	}
 
-	// Outside the layer: a transparent tile without rendering.
+	// Outside the layer: a fully transparent tile.
 	resp, body = getBody(t, hs.URL+"/v1/tiles/classes/14/0/0.png")
-	if resp.StatusCode != 200 || len(body) > 1000 {
-		t.Fatalf("empty tile: %d, %d bytes", resp.StatusCode, len(body))
+	if resp.StatusCode != 200 {
+		t.Fatalf("empty tile: status %d", resp.StatusCode)
+	}
+	empty, err := png.Decode(bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for py := 0; py < 256; py++ {
+		for px := 0; px < 256; px++ {
+			if _, _, _, a := empty.At(px, py).RGBA(); a != 0 {
+				t.Fatalf("empty tile has an opaque pixel at %d,%d", px, py)
+			}
+		}
 	}
 	for _, bad := range []string{"/v1/tiles/classes/2/9/0.png", "/v1/tiles/classes/x/0/0.png", "/v1/tiles/classes/-1/0/0.png"} {
 		if resp, _ := getBody(t, hs.URL+bad); resp.StatusCode != 400 {

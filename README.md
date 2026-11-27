@@ -37,7 +37,7 @@ API may still change.
 go get github.com/jobrunner/geotiff
 ```
 
-Requires Go 1.24 or later. All dependencies are pure Go:
+Requires Go 1.26 or later. All dependencies are pure Go:
 `github.com/klauspost/compress` (Deflate, ZSTD), `github.com/ulikunitz/xz`
 (LZMA2) and `golang.org/x/image` (WebP).
 
