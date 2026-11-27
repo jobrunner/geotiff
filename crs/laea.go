@@ -25,11 +25,11 @@ func newLaea(el Ellipsoid, lat0, fe, fn float64) (*laea, error) {
 	l := &laea{e: e, a: el.A, fe: fe, fn: fn}
 	l.qp = qsfn(1, e)
 	l.rq = el.A * math.Sqrt(l.qp/2)
-	switch {
-	case lat0 == 90:
+	switch lat0 {
+	case 90:
 		l.mode = 1
 		return l, nil
-	case lat0 == -90:
+	case -90:
 		l.mode = -1
 		return l, nil
 	}

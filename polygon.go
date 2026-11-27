@@ -124,7 +124,7 @@ func (ds *Dataset) PolygonPixels(ctx context.Context, poly Polygon, opt *Polygon
 					for b := 0; b < ds.main.spp; b++ {
 						all[b] = ras.At(x, y, b)
 					}
-					st := Valid
+					var st Status
 					if ras.Mask != nil && ras.Mask[y*ras.Width+x] == 0 {
 						st = NoData
 					} else if s, err := ds.classifyValues(all); err != nil {

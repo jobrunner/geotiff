@@ -1,0 +1,11 @@
+# Conventional Commits (https://www.conventionalcommits.org), checked in CI by
+# .github/workflows/commitlint.yml. Types follow @commitlint/config-conventional.
+extends:
+  - '@commitlint/config-conventional'
+rules:
+  type-enum:
+    - 2
+    - always
+    - [build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test]
+  # Warning only: Dependabot writes long release-note lines into its bodies.
+  body-max-line-length: [1, always, 100]

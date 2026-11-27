@@ -393,7 +393,7 @@ func (h *HTTP) do(ctx context.Context, start, end int64, first bool) (body []byt
 	if err != nil {
 		return nil, 0, ctx.Err() == nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	switch {
 	case resp.StatusCode == http.StatusPartialContent:

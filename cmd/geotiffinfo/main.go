@@ -78,7 +78,7 @@ func run(name string, tags, keys bool, lonlat, xy points) error {
 	if err != nil {
 		return err
 	}
-	defer ds.Close()
+	defer func() { _ = ds.Close() }()
 
 	img := ds.Image()
 	format := "TIFF"

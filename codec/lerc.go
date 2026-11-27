@@ -103,7 +103,7 @@ func unwrapLERC(src []byte, kind uint32) ([]byte, error) {
 		if err != nil {
 			return nil, corrupt("lerc", "deflate: %v", err)
 		}
-		defer zr.Close()
+		defer func() { _ = zr.Close() }()
 		out, err := io.ReadAll(io.LimitReader(zr, maxLercBytes))
 		if err != nil {
 			return nil, corrupt("lerc", "deflate: %v", err)

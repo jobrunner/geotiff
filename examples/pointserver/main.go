@@ -60,25 +60,34 @@ func main() {
 		os.Exit(2)
 	}
 
+	if err := run(*addr, *cacheMB, layers); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(addr string, cacheMB int64, layers []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	srv, err := newServer(ctx, layers, geotiff.NewCache(*cacheMB<<20))
+	srv, err := newServer(ctx, layers, geotiff.NewCache(cacheMB<<20))
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer srv.Close()
 
-	hs := &http.Server{Addr: *addr, Handler: srv.routes(), ReadHeaderTimeout: 5 * time.Second}
+	hs := &http.Server{Addr: addr, Handler: srv.routes(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		hs.Shutdown(shutdown)
+		if err := hs.Shutdown(shutdown); err != nil {
+			log.Printf("shutdown: %v", err)
+		}
 	}()
-	log.Printf("serving %d layer(s) on %s", len(srv.layers), *addr)
+	log.Printf("serving %d layer(s) on %s", len(srv.layers), addr)
 	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Fatal(err)
+		return err
 	}
+	return nil
 }
 
 // layer is one queryable raster.
@@ -140,13 +149,13 @@ func newServer(ctx context.Context, specs []string, cache *geotiff.Cache) (*serv
 
 func (s *server) Close() {
 	for _, l := range s.layers {
-		l.ds.Close()
+		_ = l.ds.Close()
 	}
 }
 
 func (s *server) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /v1/layers", s.handleLayers)
 	mux.HandleFunc("GET /v1/query", s.handleQuery)
 	mux.HandleFunc("POST /v1/query", s.handleBatch)
@@ -461,5 +470,5 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.WriteHeader(code)
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	enc.Encode(v)
+	_ = enc.Encode(v) // the client may have gone away; nothing to report
 }

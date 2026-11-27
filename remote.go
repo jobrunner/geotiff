@@ -26,7 +26,7 @@ func OpenURL(ctx context.Context, url string, opts ...Option) (*Dataset, error) 
 	}
 	ds, err := Open(ctx, src, src.Size(), opts...)
 	if err != nil {
-		src.Close()
+		_ = src.Close()
 		return nil, fmt.Errorf("%s: %w", url, err)
 	}
 	ds.closer = src

@@ -274,13 +274,13 @@ func float24ToFloat32(v uint32) float32 {
 	sign := (v >> 23) & 1
 	exp := (v >> 16) & 0x7f
 	mant := v & 0xffff
-	switch {
-	case exp == 0x7f:
+	switch exp {
+	case 0x7f:
 		if mant == 0 {
 			return math.Float32frombits(sign<<31 | 0x7f800000)
 		}
 		return math.Float32frombits(sign<<31 | 0x7f800000 | mant<<7)
-	case exp == 0:
+	case 0:
 		if mant == 0 {
 			return math.Float32frombits(sign << 31)
 		}

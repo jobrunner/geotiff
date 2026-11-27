@@ -30,7 +30,8 @@ func ExampleDataset_SampleLonLat() {
 	defer ds.Close()
 	s, err := ds.SampleLonLat(context.Background(), 9.9111873, 48.7507951)
 	if err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		return
 	}
 	fmt.Println(s.Status, s.Col, s.Row, len(s.Values))
 
@@ -52,7 +53,8 @@ func ExampleDataset_SamplePixel() {
 	for _, col := range []int{5, 50, 500} {
 		s, err := ds.SamplePixel(context.Background(), col, 5)
 		if err != nil {
-			log.Fatal(err)
+			log.Print(err)
+			return
 		}
 		fmt.Println(col, s.Status)
 	}
@@ -73,7 +75,8 @@ func ExampleDataset_ReadWindow() {
 		geotiff.Window{Width: ds.Width(), Height: ds.Height()},
 		geotiff.OutputSize(64, 50))
 	if err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		return
 	}
 	fmt.Println(r.Width, r.Height, r.GeoTransform[1])
 	// Output:
@@ -93,7 +96,8 @@ func ExampleDataset_PolygonStats() {
 	}}
 	st, err := ds.PolygonStats(context.Background(), poly, nil)
 	if err != nil {
-		log.Fatal(err)
+		log.Print(err)
+		return
 	}
 	fmt.Println(st[0].Count, "pixels")
 	// Output:

@@ -28,7 +28,7 @@ func decodePackBits(dst, src []byte, _ *Params) error {
 			if i >= len(src) {
 				return nil
 			}
-			b := src[i]
+			b := src[i] //nolint:gosec // G602: i < len(src) is checked just above
 			i++
 			for k := 0; k < 1-n && out < len(dst); k++ {
 				dst[out] = b
@@ -73,7 +73,7 @@ func decodeDeflate(dst, src []byte, _ *Params) error {
 	}
 	// Raw deflate stream without zlib wrapper.
 	fr := flate.NewReader(br)
-	defer fr.Close()
+	defer func() { _ = fr.Close() }()
 	return readFull(fr, dst, "deflate")
 }
 

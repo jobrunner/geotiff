@@ -34,7 +34,7 @@ type legendFile struct {
 }
 
 func (l *layer) loadLegend(path string) error {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the legend path comes from the operator's command line
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,9 @@ func (l *layer) legend() []legendEntry {
 func (l *layer) setupTiles(ctx context.Context) error {
 	l.bbox = wgs84Bounds(l.ds)
 	var colors tile.Colorizer
-	if entries := l.legend(); len(entries) > 0 {
+	entries := l.legend()
+	switch {
+	case len(entries) > 0:
 		cls := tile.Classes{}
 		for _, e := range entries {
 			c, err := tile.ParseHexColor(e.Color)
@@ -96,15 +98,15 @@ func (l *layer) setupTiles(ctx context.Context) error {
 			cls[e.Value] = c
 		}
 		colors = cls
-	} else if l.ds.Image().Photometric() == geotiff.PhotometricPalette {
+	case l.ds.Image().Photometric() == geotiff.PhotometricPalette:
 		cls, err := tile.FromColorMap(l.ds)
 		if err != nil {
 			return err
 		}
 		colors = cls
-	} else if l.ds.BandCount() >= 3 && l.ds.DataType() == geotiff.Uint8 {
+	case l.ds.BandCount() >= 3 && l.ds.DataType() == geotiff.Uint8:
 		colors = tile.RGB{}
-	} else {
+	default:
 		ramp, err := tile.AutoRamp(ctx, l.ds)
 		if err != nil {
 			return fmt.Errorf("colour ramp: %w", err)
@@ -133,7 +135,7 @@ func (s *server) handleTile(w http.ResponseWriter, r *http.Request) {
 	// Tiles that do not touch the layer's extent need no rendering.
 	west, south, east, north := tile.LonLatBounds(z, x, y)
 	if east < l.bbox[0] || west > l.bbox[2] || north < l.bbox[1] || south > l.bbox[3] {
-		w.Write(tile.EmptyPNG())
+		_, _ = w.Write(tile.EmptyPNG())
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -145,7 +147,7 @@ func (s *server) handleTile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if empty {
-		w.Write(tile.EmptyPNG())
+		_, _ = w.Write(tile.EmptyPNG())
 		return
 	}
 	b, err := tile.EncodePNG(img)
@@ -153,5 +155,5 @@ func (s *server) handleTile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.Write(b)
+	_, _ = w.Write(b)
 }

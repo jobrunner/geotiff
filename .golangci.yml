@@ -1,0 +1,53 @@
+# golangci-lint configuration, run in CI (.github/workflows/ci.yml) and by
+# `make lint`. Documentation: https://golangci-lint.run/docs/configuration/
+version: "2"
+
+run:
+  timeout: 5m
+  modules-download-mode: readonly
+
+issues:
+  # Report every finding, not the first 50 per linter.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+
+linters:
+  enable:
+    - bodyclose
+    - errcheck
+    - gocritic
+    - gosec
+    - govet
+    - ineffassign
+    - misspell
+    - nilerr
+    - noctx
+    - staticcheck
+    - unconvert
+    - unused
+  settings:
+    gosec:
+      excludes:
+        # G115 (integer conversion may overflow) flags every conversion
+        # between integer widths. Decoding binary formats consists of such
+        # conversions: reinterpreting bits as signed values, packing bytes,
+        # narrowing values that were range-checked before. All conversions of
+        # values read from a file were reviewed; values are validated where
+        # they are read (image.go, geokeys.go, tiff.go) and the decoding paths
+        # are fuzz tested.
+        - G115
+  exclusions:
+    rules:
+      # Tests open fixture files, run GDAL as a reference, use math/rand for
+      # reproducible test data and ignore Close errors of read-only fixtures.
+      - path: _test\.go
+        linters:
+          - bodyclose
+          - errcheck
+          - gosec
+          - noctx

@@ -440,7 +440,7 @@ func (f *tiffFile) readIFD(ctx context.Context, off uint64) (*ifd, error) {
 			} else {
 				t.offset = uint64(f.bo.Uint32(field))
 			}
-			if !(isLazyTag(t.ID) && nbytes > lazyArrayThreshold) {
+			if !isLazyTag(t.ID) || nbytes <= lazyArrayThreshold {
 				if nbytes > maxTagBytes {
 					continue
 				}

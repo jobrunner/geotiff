@@ -54,8 +54,6 @@ type genCase struct {
 	Ref         refInfo  `json:"ref"`
 }
 
-var dtNames = []string{"int8", "uint8", "int16", "uint16", "int32", "uint32", "float32", "float64"}
-
 func loadCases(t testing.TB) []genCase {
 	t.Helper()
 	b, err := os.ReadFile("testdata/gen/cases.json")
@@ -426,7 +424,7 @@ func TestTruncated(t *testing.T) {
 		}
 		for n := 0; n < len(buf); n++ {
 			blobs, err := Decode(buf[:n])
-			if err == nil && !(boundary[n] && len(blobs) < c.Bands) {
+			if err == nil && (!boundary[n] || len(blobs) >= c.Bands) {
 				t.Fatalf("%s: prefix of %d bytes decoded without error", c.Name, n)
 			}
 		}
