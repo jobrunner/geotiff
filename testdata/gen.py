@@ -288,6 +288,24 @@ def main():
     ):
         add(name, bases[("Byte", 1)], "-a_srs", srs, "-a_ullr", ul[0], ul[1],
             str(float(ul[0]) + W * 30), str(float(ul[1]) - H * 30))
+    # Non-Greenwich prime meridian (Paris) and angular units (grads). The
+    # geographic files carry no datum shift, so PROJ applies none either;
+    # the projected one is EPSG:27572 without its EPSG code (user-defined
+    # LCC 1SP with parameters in grads) and an explicit TOWGS84.
+    add("ntf_paris_geographic_deg", bases[("Byte", 1)], "-a_srs", "+proj=longlat +ellps=clrk80ign +pm=paris +no_defs",
+        "-a_ullr", "0", "49", str(W * 0.02), str(49 - H * 0.02))
+    add("ntf_paris_geographic_grad", bases[("Byte", 1)], "-a_srs", "EPSG:4807",
+        "-a_ullr", "0", "54.5", str(W * 0.02), str(54.5 - H * 0.02))
+    lambert2 = ('PROJCS["NTF (Paris) / Lambert zone II",GEOGCS["NTF (Paris)",'
+                'DATUM["Nouvelle_Triangulation_Francaise_Paris",SPHEROID["Clarke 1880 (IGN)",6378249.2,293.466021293627,'
+                'AUTHORITY["EPSG","7011"]],TOWGS84[-168,-60,320,0,0,0,0],AUTHORITY["EPSG","6807"]],'
+                'PRIMEM["Paris",2.33722917,AUTHORITY["EPSG","8903"]],UNIT["grad",0.0157079632679489,AUTHORITY["EPSG","9105"]],'
+                'AUTHORITY["EPSG","4807"]],PROJECTION["Lambert_Conformal_Conic_1SP"],PARAMETER["latitude_of_origin",52],'
+                'PARAMETER["central_meridian",0],PARAMETER["scale_factor",0.99987742],PARAMETER["false_easting",600000],'
+                'PARAMETER["false_northing",2200000],UNIT["metre",1,AUTHORITY["EPSG","9001"]],'
+                'AXIS["Easting",EAST],AXIS["Northing",NORTH]]')
+    add("ntf_lambert2_userdefined", bases[("Byte", 1)], "-a_srs", lambert2,
+        "-a_ullr", "600000", "2430000", str(600000 + W * 30), str(2430000 - H * 30))
     add("nodata_int16", bases[("Int16", 1)], *GEO, "-a_nodata", "-30000")
     add("nodata_nan", bases[("Float32", 1)], *GEO, "-a_nodata", "nan")
     add("scale_offset", bases[("UInt16", 1)], *GEO, "-a_scale", "0.01", "-a_offset", "-100")

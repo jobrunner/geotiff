@@ -123,6 +123,7 @@ func (p *projected) ToWGS84(x, y float64) (lon, lat float64, err error) {
 type geographic struct {
 	name  string
 	shift datumShift
+	pm    float64 // prime meridian, degrees east of Greenwich
 	err   error
 }
 
@@ -152,10 +153,10 @@ func (g *geographic) FromWGS84(lon, lat float64) (x, y float64, err error) {
 		return 0, 0, ErrOutOfDomain
 	}
 	if !g.shift.active {
-		return lon, lat, nil
+		return lon - g.pm, lat, nil
 	}
 	lam, phi := g.shift.fromWGS84(lon*deg2rad, lat*deg2rad)
-	return lam * rad2deg, phi * rad2deg, nil
+	return lam*rad2deg - g.pm, phi * rad2deg, nil
 }
 
 func (g *geographic) ToWGS84(x, y float64) (lon, lat float64, err error) {
@@ -165,6 +166,7 @@ func (g *geographic) ToWGS84(x, y float64) (lon, lat float64, err error) {
 	if !finite(x) || !(y >= -90 && y <= 90) {
 		return 0, 0, ErrOutOfDomain
 	}
+	x += g.pm
 	if !g.shift.active {
 		return x, y, nil
 	}
