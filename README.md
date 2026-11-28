@@ -257,13 +257,15 @@ make test      # all tests
 make race      # with the race detector
 make lint      # golangci-lint, including gosec
 make vuln      # govulncheck
+make licenses  # dependency licenses compatible with Apache-2.0
 make fuzz      # every fuzz target (FUZZTIME=1m)
 make mutation  # mutation testing per package (gremlins)
 make sbom      # CycloneDX SBOM in sbom.cdx.json
 sh testdata/fetch.sh && go test -run TestExternalCorpus -v .
 ```
 
-CI runs the tests on the maintained Go releases, golangci-lint, govulncheck,
+CI runs the tests on the maintained Go releases, golangci-lint, a license
+check of the dependencies and of code derived from other projects, govulncheck,
 gitleaks, zizmor, short fuzz runs, mutation testing of changed packages and
 commit message checks, and attaches the SBOM to every release.
 

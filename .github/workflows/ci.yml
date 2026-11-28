@@ -2,8 +2,9 @@
 #
 # The library supports the Go releases that are still maintained, so tests run
 # on both; lint runs on the oldest supported release (the go directive in
-# go.mod). Security scans live in security.yml, mutation testing in
-# mutation.yml and commit message checks in commitlint.yml.
+# go.mod). The licenses job rejects dependencies whose license is not
+# compatible with Apache-2.0. Security scans live in security.yml, mutation
+# testing in mutation.yml and commit message checks in commitlint.yml.
 name: CI
 
 on:
@@ -73,6 +74,26 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+
+  licenses:
+    name: licenses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      # Dependencies: every license must be compatible with Apache-2.0
+      # (Makefile ALLOWED_LICENSES). Code derived from other projects inside
+      # this repository is checked by licensing_test.go in the test job.
+      - name: Check dependency licenses
+        run: make licenses
 
   fuzz:
     name: fuzz (smoke)

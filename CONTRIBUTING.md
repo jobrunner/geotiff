@@ -33,8 +33,14 @@ commit with commitlint (`.commitlintrc.yml`).
 The library must stay free of cgo and bindings to C, C++ or Rust. Code that
 is translated from or closely follows another project's source must keep that
 project's license: add a header comment naming the origin, copyright and
-license (see `crs/sterea.go` for an example), list it in [NOTICE](NOTICE)
-and add the license text to [LICENSES](LICENSES).
+license (see `crs/sterea.go` for an example), list it in [NOTICE](NOTICE),
+add the license text to [LICENSES](LICENSES) and register the file in
+`derivedFiles` in `licensing_test.go`; the test fails when one of these is
+missing.
+
+New dependencies must use a license compatible with the Apache License 2.0;
+`make licenses` (and CI) rejects everything outside the list in the
+Makefile, in particular GPL, LGPL and AGPL.
 
 ## License
 

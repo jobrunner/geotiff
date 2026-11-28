@@ -5,11 +5,15 @@ GOLANGCI_LINT_VERSION ?= v2.15.0
 GOVULNCHECK_VERSION   ?= v1.10.0
 GREMLINS_VERSION      ?= v0.6.0
 CYCLONEDX_VERSION     ?= v1.12.0
+GO_LICENSES_VERSION   ?= v2.0.1
+# Licenses dependencies may use: compatible with distributing the module under
+# the Apache License 2.0 (no GPL, LGPL, AGPL, SSPL or unknown licenses).
+ALLOWED_LICENSES      ?= Apache-2.0,MIT,BSD-2-Clause,BSD-3-Clause,ISC,Zlib,CC0-1.0,Unlicense,MPL-2.0
 FUZZTIME              ?= 1m
 
-.PHONY: all test race lint vuln fuzz mutation sbom
+.PHONY: all test race lint vuln licenses fuzz mutation sbom
 
-all: test lint vuln
+all: test lint vuln licenses
 
 test: ## Run all tests
 	go test -count=1 ./...
@@ -22,6 +26,9 @@ lint: ## Run golangci-lint (includes gosec)
 
 vuln: ## Report known vulnerabilities reachable from the code
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+
+licenses: ## Fail if a dependency has a license outside ALLOWED_LICENSES
+	go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION) check ./... --allowed_licenses=$(ALLOWED_LICENSES)
 
 fuzz: ## Run every fuzz target for FUZZTIME
 	go test -run=^$$ -fuzz=^FuzzOpen$$ -fuzztime=$(FUZZTIME) .
