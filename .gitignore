@@ -13,3 +13,4 @@
 /mutation*.json
 /mutation*.log
 /mutation*.yaml
+/node_modules/

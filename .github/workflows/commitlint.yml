@@ -1,8 +1,10 @@
 # Checks that commit messages follow Conventional Commits
 # (https://www.conventionalcommits.org). The rules live in .commitlintrc.yml.
 #
-# Pull requests: every commit of the pull request. Pushes: the commits of the
-# push. Only commit messages are read; no code from the change is executed.
+# Pull requests: every commit of the pull request. Pushes: the pushed commits,
+# or the whole history when the previous head is not an ancestor (a new branch
+# or a force push after rewriting history). Only commit messages are read; no
+# code from the change is executed.
 name: Commit Lint
 
 on:
@@ -23,11 +25,34 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history so the action can lint every commit in the range.
+          # Full history so every commit in the range can be linted.
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Lint commit messages
+      - name: Lint pull request commits
+        if: github.event_name == 'pull_request'
         uses: wagoid/commitlint-github-action@b948419dd99f3fd78a6548d48f94e3df7f6bf3ed # v6.2.1
         with:
           configFile: .commitlintrc.yml
+
+      - name: Lint pushed commits
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          npm install --no-save --no-audit --no-fund \
+            @commitlint/cli@19.8.1 @commitlint/config-conventional@19.8.1
+          if git merge-base --is-ancestor "$BEFORE" "$AFTER" 2>/dev/null; then
+            range="$BEFORE..$AFTER"
+          else
+            range="$AFTER"
+          fi
+          fail=0
+          for c in $(git rev-list "$range"); do
+            if ! git log -1 --format=%B "$c" | npx --no-install commitlint --config .commitlintrc.yml; then
+              echo "::error::commit $c does not follow Conventional Commits"
+              fail=1
+            fi
+          done
+          exit "$fail"
