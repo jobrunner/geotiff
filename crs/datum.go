@@ -85,6 +85,13 @@ var (
 	// EPSG:1676 "CH1903+ to ETRS89 (1)" used as WGS 84 (1 m).
 	DatumCH1903Plus = Datum{Ellipsoid: Bessel1841, ToWGS84: &Helmert{
 		Tx: 674.374, Ty: 15.056, Tz: 405.346}}
+	// DatumNTF is the Nouvelle Triangulation Francaise (EPSG:6275, and
+	// EPSG:6807 for NTF (Paris), which differs only in the prime meridian)
+	// with EPSG:1193 "NTF to WGS 84 (1)" (2 m). PROJ applies the same
+	// Helmert for NTF (Paris), as part of EPSG:8094; it prefers the
+	// ntf_r93 grid when available.
+	DatumNTF = Datum{Ellipsoid: Clarke1880IGN, ToWGS84: &Helmert{
+		Tx: -168, Ty: -60, Tz: 320}}
 )
 
 // DatumByEPSG returns a predefined datum for an EPSG geodetic datum code (as
@@ -110,6 +117,10 @@ func DatumByEPSG(code int) (d Datum, ok bool) {
 		return DatumAmersfoort, true
 	case 6150:
 		return DatumCH1903Plus, true
+	case 6275, 6807:
+		// The prime meridian of 6807 (Paris) is not part of Datum; it
+		// comes from the CRS, see WithPrimeMeridian.
+		return DatumNTF, true
 	}
 	return Datum{}, false
 }

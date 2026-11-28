@@ -4,6 +4,8 @@ import (
 	"errors"
 	"math"
 	"testing"
+
+	"github.com/jobrunner/geotiff/crs"
 )
 
 const parisDeg = 2.33722917 // EPSG:8903 Paris prime meridian, 2.5969213 grad
@@ -20,41 +22,87 @@ func keysOf(shorts map[uint16]int, doubles map[uint16]float64) *GeoKeys {
 	return k
 }
 
-// TestPrimeMeridianParis checks geographic NTF (Paris) files: native
-// longitudes count from the Paris meridian, in degrees or in grads.
+// TestPrimeMeridianParis checks a user-defined geographic CRS on the Paris
+// meridian without datum shift: native longitudes count from Paris.
 func TestPrimeMeridianParis(t *testing.T) {
-	for _, c := range []struct {
-		file string
-		unit float64 // degrees per native unit
-	}{
-		{"ntf_paris_geographic_deg.tif", 1},    // user-defined, PrimeMeridianLongitudeGeoKey
-		{"ntf_paris_geographic_grad.tif", 0.9}, // EPSG:4807, angular unit grad
-	} {
-		t.Run(c.file, func(t *testing.T) {
-			ds := openTest(t, c.file)
-			x, y, err := ds.FromLonLat(parisDeg, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if math.Abs(x) > 1e-9 || math.Abs(y) > 1e-9 {
-				t.Fatalf("FromLonLat(Paris, 0) = (%.9f, %.9f), want (0, 0)", x, y)
-			}
-			// One native unit east of Paris at 45 degrees north.
-			x, y, err = ds.FromLonLat(parisDeg+c.unit, 45)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if math.Abs(x-1) > 1e-9 || math.Abs(y-45/c.unit) > 1e-9 {
-				t.Fatalf("FromLonLat = (%.9f, %.9f), want (1, %.9f)", x, y, 45/c.unit)
-			}
-			lon, lat, err := ds.ToLonLat(x, y)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if math.Abs(lon-(parisDeg+c.unit)) > 1e-9 || math.Abs(lat-45) > 1e-9 {
-				t.Fatalf("ToLonLat round trip (%.9f, %.9f), want (%.9f, 45)", lon, lat, parisDeg+c.unit)
-			}
-		})
+	ds := openTest(t, "ntf_paris_geographic_deg.tif")
+	x, y, err := ds.FromLonLat(parisDeg, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(x) > 1e-9 || math.Abs(y) > 1e-9 {
+		t.Fatalf("FromLonLat(Paris, 0) = (%.9f, %.9f), want (0, 0)", x, y)
+	}
+	x, y, err = ds.FromLonLat(parisDeg+1, 45)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(x-1) > 1e-9 || math.Abs(y-45) > 1e-9 {
+		t.Fatalf("FromLonLat = (%.9f, %.9f), want (1, 45)", x, y)
+	}
+	lon, lat, err := ds.ToLonLat(x, y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(lon-(parisDeg+1)) > 1e-9 || math.Abs(lat-45) > 1e-9 {
+		t.Fatalf("ToLonLat round trip (%.9f, %.9f), want (%.9f, 45)", lon, lat, parisDeg+1)
+	}
+}
+
+// TestPrimeMeridianGrad checks EPSG:4807 NTF (Paris): native coordinates in
+// grads from the Paris meridian, NTF datum shift. Reference:
+//
+//	echo "7.5 5.5" | gdaltransform -t_srs EPSG:4326 -output_xy \
+//	  testdata/gdal/ntf_paris_geographic_grad.tif
+//
+// (GDAL 3.13.2, PROJ 9.8.1, EPSG:8094 = Paris rotation + EPSG:1193 Helmert),
+// the centre of pixel (7, 5) at (0.15, 54.39) grad.
+func TestPrimeMeridianGrad(t *testing.T) {
+	const nx, ny, lon, lat = 0.15, 54.39, 2.4715096900078, 48.9509309467174
+	// About 1 mm, as in TestProjectionProbe. Measured residual: 3.3e-9
+	// degrees in longitude (0.25 mm), below 1e-12 in latitude.
+	const tol = 1e-8
+	ds := openTest(t, "ntf_paris_geographic_grad.tif")
+	gotLon, gotLat, err := ds.ToLonLat(nx, ny)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(gotLon-lon) > tol || math.Abs(gotLat-lat) > tol {
+		t.Fatalf("ToLonLat = (%.12f, %.12f), gdaltransform (%v, %v)", gotLon, gotLat, lon, lat)
+	}
+	x, y, err := ds.FromLonLat(lon, lat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(x-nx) > tol/0.9 || math.Abs(y-ny) > tol/0.9 {
+		t.Fatalf("FromLonLat = (%.12f, %.12f), want (%v, %v) grad", x, y, nx, ny)
+	}
+}
+
+// TestAngularUnitFromCRSCode checks a geographic GeoKey set with only
+// GeodeticCRSGeoKey=4807: the unit (grad), prime meridian (Paris) and
+// datum (NTF) all follow from the EPSG code.
+func TestAngularUnitFromCRSCode(t *testing.T) {
+	p, err := projectionFromKeys(keysOf(map[uint16]int{
+		GTModelTypeGeoKey: ModelTypeGeographic,
+		GeodeticCRSGeoKey: 4807,
+	}, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := crs.WithPrimeMeridian(crs.NewGeographic(crs.DatumNTF), parisDeg)
+	wlon, wlat, err := want.ToWGS84(0.9, 45) // degrees from Paris
+	if err != nil {
+		t.Fatal(err)
+	}
+	lon, lat, err := p.ToWGS84(1, 50) // grads from Paris
+	if err != nil || math.Abs(lon-wlon) > 1e-12 || math.Abs(lat-wlat) > 1e-12 {
+		t.Fatalf("ToWGS84(1, 50 grad) = (%v, %v, %v), want (%v, %v)", lon, lat, err, wlon, wlat)
+	}
+	// The inverse Helmert is approximate (about 5e-9 grad here).
+	x, y, err := p.FromWGS84(wlon, wlat)
+	if err != nil || math.Abs(x-1) > 1e-7 || math.Abs(y-50) > 1e-7 {
+		t.Fatalf("FromWGS84 = (%v, %v, %v), want (1, 50) grad", x, y, err)
 	}
 }
 
@@ -117,6 +165,11 @@ func TestAngularUnitDegrees(t *testing.T) {
 		{"unknown", map[uint16]int{GeogAngularUnitsGeoKey: 9999}, 0, 0, true},
 		{"user-defined without size", map[uint16]int{GeogAngularUnitsGeoKey: UserDefined}, 0, 0, true},
 		{"packed DMS", map[uint16]int{GeogAngularUnitsGeoKey: 9110}, 0, 0, true},
+		{"from EPSG:4807", map[uint16]int{GeodeticCRSGeoKey: 4807}, 0, 0.9, false},
+		{"from EPSG:4901", map[uint16]int{GeodeticCRSGeoKey: 4901}, 0, 0.9, false},
+		{"EPSG:4275 is in degrees", map[uint16]int{GeodeticCRSGeoKey: 4275}, 0, 1, false},
+		{"unit key wins over EPSG:4807", map[uint16]int{GeodeticCRSGeoKey: 4807, GeogAngularUnitsGeoKey: 9102}, 0, 1, false},
+		{"size wins over EPSG:4807", map[uint16]int{GeodeticCRSGeoKey: 4807}, math.Pi / 180, 1, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var d map[uint16]float64

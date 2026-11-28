@@ -49,10 +49,6 @@ func TestProjectionProbe(t *testing.T) {
 				// PROJ may pick a different (grid based) datum
 				// transformation than the Helmert this package applies.
 				tol = 1e-4
-			case "ntf_paris_geographic_grad.tif":
-				// EPSG:4807 without TOWGS84: package crs has no NTF
-				// datum shift, PROJ applies EPSG:8094 (about 55 m).
-				tol = 1e-3
 			case "userdefined_lcc_usft.tif":
 				// NAD83 is treated as WGS 84; PROJ applies a sub-metre shift.
 				tol = 2e-5
