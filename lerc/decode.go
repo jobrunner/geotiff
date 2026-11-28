@@ -416,7 +416,11 @@ func (d *decoder[T]) readTile(r []byte, i0, i1, j0, j1, iDepth int) ([]byte, err
 			if idx >= len(vals) {
 				return nil, corrupt("too few values in tile")
 			}
-			z := offset + float64(vals[idx])*invScale
+			// The explicit conversion rounds the product and so prevents a
+			// fused multiply-add, which Go (like C++ compilers) may emit on
+			// arm64 but not on amd64. Results are thereby identical on all
+			// platforms and match libLerc/GDAL on amd64.
+			z := offset + float64(float64(vals[idx])*invScale)
 			idx++
 			if diff {
 				z += toFloat(data[m-1])

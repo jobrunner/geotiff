@@ -259,7 +259,12 @@ func checkBand(t *testing.T, c *genCase, bi int, b *Blob) {
 	if got := sha(mask); got != ref.MaskSha256 {
 		t.Errorf("band %d: mask differs from reference decoder", bi)
 	}
-	if got := sha(b.Data); got != ref.DataSha256 {
+	// Lossy floating point data depends in the last bit on whether the
+	// dequantization uses a fused multiply-add, which differs between
+	// platforms even for the reference decoder. Such data is checked against
+	// the original image within maxZError below instead.
+	lossyFloat := c.MaxZError > 0 && (c.DataType == "float32" || c.DataType == "float64")
+	if got := sha(b.Data); got != ref.DataSha256 && !lossyFloat {
 		t.Errorf("band %d: data differs from reference decoder", bi)
 	}
 	if b.HasNoData != ref.UsesNoData || (ref.UsesNoData && b.NoData != ref.NoData) {
