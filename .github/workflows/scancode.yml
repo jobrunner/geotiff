@@ -41,10 +41,11 @@ jobs:
 
       - name: Install ScanCode Toolkit
         # pluggy 1.6 and newer break ScanCode's plugin loader ("did not find
-        # any 'pre_scan' hooks").
+        # any 'pre_scan' hooks"); --force replaces the version pipx installed.
+        # Python 3.12 is the runner's system Python, which ScanCode supports.
         run: |
-          pipx install scancode-toolkit==32.5.0
-          pipx inject scancode-toolkit pluggy==1.5.0
+          pipx install --python python3.12 scancode-toolkit==32.5.0
+          pipx inject --force scancode-toolkit pluggy==1.5.0
 
       # Binary test fixtures carry no license text; skipping them keeps the
       # run short.
