@@ -6,6 +6,13 @@
 #     code change.
 #   - gitleaks: secrets committed anywhere in the history.
 #   - zizmor: security problems in the GitHub Actions workflows themselves.
+#     Findings are also uploaded to code scanning (Security tab).
+#   - dependency-review: pull requests that add a dependency with a known
+#     vulnerability or with a license outside the allowlist (the same list
+#     as ALLOWED_LICENSES in the Makefile).
+#
+# CodeQL runs through GitHub's code scanning default setup (repository
+# settings), not through a workflow file.
 #
 # Static analysis of the Go code (gosec) runs as part of golangci-lint in
 # ci.yml.
@@ -70,6 +77,9 @@ jobs:
   zizmor:
     name: zizmor
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # upload the SARIF report to code scanning
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,3 +92,34 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: zizmor --config .github/zizmor.yml --min-severity=medium .github/workflows
+
+      # The SARIF report lists every finding; the gate above decides.
+      - name: Write SARIF report
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: zizmor --config .github/zizmor.yml --format=sarif .github/workflows > zizmor.sarif || true
+
+      # Pull requests from forks get a read-only token and cannot upload.
+      - name: Upload SARIF report
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: zizmor.sarif
+          category: zizmor
+
+  dependency-review:
+    name: dependency-review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Dependency review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+          # Keep in sync with ALLOWED_LICENSES in the Makefile.
+          allow-licenses: Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, CC0-1.0, Unlicense, MPL-2.0
