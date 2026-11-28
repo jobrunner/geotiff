@@ -1,0 +1,104 @@
+# Mutation testing with gremlins: a test suite that executes a line is not
+# necessarily one that would notice a bug in it. scripts/mutation.sh holds the
+# per-package thresholds; a package below its threshold fails the job.
+#
+#   - Pull requests: the packages whose non-test Go files changed.
+#   - Manual runs and the weekly schedule: every package, in parallel. The
+#     schedule is skipped while the repository is private, because a full run
+#     takes a few hours of runner time.
+name: Mutation Testing
+
+on:
+  pull_request:
+  schedule:
+    - cron: '0 3 * * 1' # Monday 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changed:
+    name: gremlins (changed packages)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Run mutation testing
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          pkgs=$(git diff --name-only "$BASE"...HEAD -- '*.go' ':!*_test.go' \
+            | xargs -r -n1 dirname | sort -u \
+            | grep -xE '\.|codec|crs|lerc|internal/ccitt|source|tile' || true)
+          if [ -z "$pkgs" ]; then
+            echo "No library package changed."
+            exit 0
+          fi
+          # shellcheck disable=SC2086 # one argument per package
+          scripts/mutation.sh $pkgs
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-reports
+          path: mutation-*
+          if-no-files-found: ignore
+
+  full:
+    name: gremlins (${{ matrix.package }})
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' && !github.event.repository.private)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ['.', codec, crs, lerc, internal/ccitt, source, tile]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Run mutation testing
+        env:
+          PKG: ${{ matrix.package }}
+        run: scripts/mutation.sh "$PKG"
+
+      - name: Report name
+        id: name
+        if: always()
+        env:
+          PKG: ${{ matrix.package }}
+        run: echo "name=$(echo "$PKG" | tr './' 'r-')" >> "$GITHUB_OUTPUT"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-${{ steps.name.outputs.name }}
+          path: mutation-*
+          if-no-files-found: ignore

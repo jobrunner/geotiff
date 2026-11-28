@@ -12,3 +12,4 @@
 /sbom.cdx.json
 /mutation*.json
 /mutation*.log
+/mutation*.yaml

@@ -253,11 +253,19 @@ every codec. Please report vulnerabilities as described in
 ## Testing
 
 ```sh
-go test ./...
-go test -race ./...
+make test      # all tests
+make race      # with the race detector
+make lint      # golangci-lint, including gosec
+make vuln      # govulncheck
+make fuzz      # every fuzz target (FUZZTIME=1m)
+make mutation  # mutation testing per package (gremlins)
+make sbom      # CycloneDX SBOM in sbom.cdx.json
 sh testdata/fetch.sh && go test -run TestExternalCorpus -v .
-go test -fuzz FuzzOpen .
 ```
+
+CI runs the tests on the maintained Go releases, golangci-lint, govulncheck,
+gitleaks, zizmor, short fuzz runs, mutation testing of changed packages and
+commit message checks, and attaches the SBOM to every release.
 
 - `testdata/gdal` holds 288 files written by GDAL 3.13 that cover every
   combination of compression, data type, predictor, layout, byte order and

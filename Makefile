@@ -31,3 +31,6 @@ fuzz: ## Run every fuzz target for FUZZTIME
 
 sbom: ## Write the CycloneDX SBOM of the module to sbom.cdx.json
 	go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@$(CYCLONEDX_VERSION) mod -licenses -json -output sbom.cdx.json .
+
+mutation: ## Mutation testing per package with the thresholds in scripts/mutation.sh
+	bash scripts/mutation.sh
