@@ -39,12 +39,21 @@ jobs:
         with:
           persist-credentials: false
 
+      # ScanCode 32.5 supports Python up to 3.13; the runner's default may be
+      # newer.
+      - name: Set up Python
+        id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
       - name: Install ScanCode Toolkit
         # pluggy 1.6 and newer break ScanCode's plugin loader ("did not find
         # any 'pre_scan' hooks"); --force replaces the version pipx installed.
-        # Python 3.12 is the runner's system Python, which ScanCode supports.
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
         run: |
-          pipx install --python python3.12 scancode-toolkit==32.5.0
+          pipx install --python "$PYTHON" scancode-toolkit==32.5.0
           pipx inject --force scancode-toolkit pluggy==1.5.0
 
       # Binary test fixtures carry no license text; skipping them keeps the
