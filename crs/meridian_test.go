@@ -9,9 +9,30 @@ import (
 
 const parisDeg = 2.33722917 // EPSG:8903, 2.5969213 grad
 
-// datumNTF is NTF on Clarke 1880 (IGN) with the EPSG:8094 Helmert that PROJ
-// applies for NTF (Paris) to WGS 84.
-var datumNTF = Datum{Ellipsoid: Clarke1880IGN, ToWGS84: &Helmert{Tx: -168, Ty: -60, Tz: 320}}
+var datumNTF = DatumNTF
+
+// TestDatumNTF compares the NTF datum with PROJ 9.8:
+//
+//	echo "2.35 48.85" | cs2cs -f %.12f +proj=longlat +datum=WGS84 \
+//	  +to +proj=longlat +ellps=clrk80ign +towgs84=-168,-60,320,0,0,0,0
+func TestDatumNTF(t *testing.T) {
+	for _, code := range []int{6275, 6807} {
+		d, ok := DatumByEPSG(code)
+		if !ok || d.Ellipsoid != Clarke1880IGN || d.ToWGS84 == nil || *d.ToWGS84 != (Helmert{Tx: -168, Ty: -60, Tz: 320}) {
+			t.Fatalf("DatumByEPSG(%d) = %+v, %v", code, d, ok)
+		}
+	}
+	g := NewGeographic(DatumNTF)
+	for _, c := range [][4]float64{
+		{2.35, 48.85, 2.350722957397, 48.850069235991},
+		{-1.5, 43.5, -1.499204036852, 43.500020962945},
+	} {
+		x, y, err := g.FromWGS84(c[0], c[1])
+		if err != nil || math.Abs(x-c[2]) > 1e-8 || math.Abs(y-c[3]) > 1e-8 {
+			t.Fatalf("FromWGS84(%v, %v) = (%.12f, %.12f, %v), PROJ (%v, %v)", c[0], c[1], x, y, err, c[2], c[3])
+		}
+	}
+}
 
 func TestWithPrimeMeridianGeographic(t *testing.T) {
 	g := NewGeographic(DatumWGS84)

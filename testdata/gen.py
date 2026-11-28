@@ -288,10 +288,16 @@ def main():
     ):
         add(name, bases[("Byte", 1)], "-a_srs", srs, "-a_ullr", ul[0], ul[1],
             str(float(ul[0]) + W * 30), str(float(ul[1]) - H * 30))
-    # Non-Greenwich prime meridian (Paris) and angular units (grads). The
-    # geographic files carry no datum shift, so PROJ applies none either;
-    # the projected one is EPSG:27572 without its EPSG code (user-defined
-    # LCC 1SP with parameters in grads) and an explicit TOWGS84.
+    # Non-Greenwich prime meridian (Paris) and angular units (grads):
+    # - ntf_paris_geographic_deg: user-defined datum on Clarke 1880 (IGN),
+    #   no TOWGS84 key; PROJ applies no datum shift.
+    # - ntf_paris_geographic_grad: EPSG:4807 (GeographicTypeGeoKey only, no
+    #   TOWGS84 key); PROJ applies EPSG:8094 (Paris rotation + the EPSG:1193
+    #   Helmert -168,-60,320).
+    # - ntf_lambert2_userdefined: EPSG:27572 without its EPSG code, a
+    #   user-defined LCC 1SP with parameters in grads on GeographicTypeGeoKey
+    #   4807, plus an explicit TOWGS84 (GeogTOWGS84GeoKey -168,-60,320, the
+    #   same Helmert), which PROJ applies.
     add("ntf_paris_geographic_deg", bases[("Byte", 1)], "-a_srs", "+proj=longlat +ellps=clrk80ign +pm=paris +no_defs",
         "-a_ullr", "0", "49", str(W * 0.02), str(49 - H * 0.02))
     add("ntf_paris_geographic_grad", bases[("Byte", 1)], "-a_srs", "EPSG:4807",

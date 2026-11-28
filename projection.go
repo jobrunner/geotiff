@@ -139,7 +139,8 @@ func projectionFromKeys(k *GeoKeys) (crs.Projection, error) {
 
 // angularUnitDegrees returns the size of the geographic angular unit in
 // degrees: GeogAngularUnitsGeoKey, else GeogAngularUnitSizeGeoKey (radians),
-// else degrees if neither key is present. An unknown unit code without a
+// else the unit of the EPSG geographic CRS (grads for the Paris-based CRSs
+// such as 4807), else degrees. An unknown unit code without a
 // size is an error wrapping ErrUnsupported.
 func angularUnitDegrees(k *GeoKeys) (float64, error) {
 	code, hasCode := k.Short(GeogAngularUnitsGeoKey)
@@ -159,9 +160,19 @@ func angularUnitDegrees(k *GeoKeys) (float64, error) {
 		return size * 180 / math.Pi, nil
 	}
 	if !hasCode {
+		// Writers may store only the CRS code; EPSG defines the unit.
+		if gcs, ok := k.Short(GeodeticCRSGeoKey); ok && gradGeographicCRS[gcs] {
+			return 0.9, nil
+		}
 		return 1, nil
 	}
 	return 0, fmt.Errorf("%w: angular unit %d", ErrUnsupported, code)
+}
+
+// gradGeographicCRS lists the EPSG geographic CRSs whose coordinates are in
+// grads.
+var gradGeographicCRS = map[int]bool{
+	4807: true, 4810: true, 4811: true, 4816: true, 4819: true, 4821: true, 4901: true, 4902: true,
 }
 
 // primeMeridians holds the EPSG prime meridians in degrees east of
