@@ -13,7 +13,7 @@ import json
 import re
 import sys
 
-EXPECTED = re.compile(r"^(LICENSES/|NOTICE$|lerc/|sbom\.cdx\.json$|go\.sum$)")
+EXPECTED = re.compile(r"^(LICENSES/[^/]+|NOTICE|lerc/NOTICE|sbom\.cdx\.json|go\.sum)$")
 
 
 def registered_derived():
@@ -28,8 +28,10 @@ def registered_derived():
 
 
 def matches(path, pattern):
+    """Match like filepath.Glob in licensing_test.go: "*" stays in one directory."""
     if pattern.endswith("*.go"):
-        return path.startswith(pattern[: -len("*.go")]) and path.endswith(".go")
+        rest = path[len(pattern) - len("*.go"):]
+        return path.startswith(pattern[: -len("*.go")]) and "/" not in rest and rest.endswith(".go")
     return path == pattern
 
 
