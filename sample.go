@@ -131,6 +131,7 @@ func (ds *Dataset) pixelFrom(get blockGetter, img *Image, col, row int, dst []fl
 	// the conversion to float64, which is not exact beyond 2^53.
 	exact := img.dataType == Int64 || img.dataType == Uint64
 	exactND := ds.nodata != nil
+	compared := false // a non-alpha sample took part in exactND
 	var codecValid bool
 	if img.planar == 2 {
 		per := img.across * img.down
@@ -142,6 +143,7 @@ func (ds *Dataset) pixelFrom(get blockGetter, img *Image, col, row int, dst []fl
 			dst[s] = b.at(ix, iy, 0)
 			if exact && s != ds.alpha {
 				exactND = exactND && ds.noDataSample(b.data, b.dt, (iy*b.w+ix)*b.spp)
+				compared = true
 			}
 			codecValid = codecValid || b.isValid(ix, iy)
 		}
@@ -166,6 +168,7 @@ func (ds *Dataset) pixelFrom(get blockGetter, img *Image, col, row int, dst []fl
 			dst[s] = sampleFloat64(b.data, b.dt, base+s)
 			if exact && s != ds.alpha {
 				exactND = exactND && ds.noDataSample(b.data, b.dt, base+s)
+				compared = true
 			}
 		}
 		codecValid = b.isValid(ix, iy)
@@ -174,7 +177,7 @@ func (ds *Dataset) pixelFrom(get blockGetter, img *Image, col, row int, dst []fl
 		return NoData, nil
 	}
 	vals := dst[:min(len(dst), img.spp)]
-	nodata := len(vals) > 0 && exactND
+	nodata := compared && exactND
 	if !exact {
 		nodata = ds.NoDataPixel(vals)
 	}
@@ -234,7 +237,7 @@ func (ds *Dataset) classify(get blockGetter, img *Image, col, row int, vals []fl
 // NoDataPixel reports whether every band value in vals equals the dataset's
 // nodata value. The alpha band is skipped (it never takes part in the
 // comparison), and it is false when the dataset has no nodata value or vals
-// is empty. Only the values are examined: the codec validity bitmap, the
+// holds no band besides the alpha band. Only the values are examined: the codec validity bitmap, the
 // internal mask and alpha == 0 are not, they are handled by Raster.Mask and
 // SamplePixel, which apply them before this comparison.
 //
@@ -242,15 +245,20 @@ func (ds *Dataset) classify(get blockGetter, img *Image, col, row int, vals []fl
 // result can differ from SamplePixel for such rasters. [Dataset.NoDataAt]
 // applies the same rule to the stored samples of a [Raster] exactly.
 func (ds *Dataset) NoDataPixel(vals []float64) bool {
-	if ds.nodata == nil || len(vals) == 0 {
+	if ds.nodata == nil {
 		return false
 	}
+	compared := false
 	for i, v := range vals {
-		if i != ds.alpha && !ds.isNoData(v) {
+		if i == ds.alpha {
+			continue
+		}
+		if !ds.isNoData(v) {
 			return false
 		}
+		compared = true
 	}
-	return true
+	return compared
 }
 
 // NoDataAt reports whether pixel (x, y) of r, a raster returned by
@@ -258,23 +266,29 @@ func (ds *Dataset) NoDataPixel(vals []float64) bool {
 // nodata value: the rule of [Dataset.NoDataPixel] applied to the stored
 // samples. Int64 and Uint64 samples are compared as integers, which is
 // exact where NoDataPixel is not. Band k of r is the band ReadWindow
-// selected for it; the alpha band is skipped. For a Raster built by the
+// selected for it; the alpha band is skipped, and a raster holding only the
+// alpha band is never nodata (it is false). For a Raster built by the
 // caller, band k of r is band k of the dataset. r.Mask is not examined.
 func (ds *Dataset) NoDataAt(r *Raster, x, y int) bool {
-	if ds.nodata == nil || r.Bands == 0 {
+	if ds.nodata == nil {
 		return false
 	}
 	base := (y*r.Width + x) * r.Bands
+	compared := false
 	for k := 0; k < r.Bands; k++ {
 		band := k
 		if r.bands != nil {
 			band = r.bands[k]
 		}
-		if band != ds.alpha && !ds.noDataSample(r.Data, r.DataType, base+k) {
+		if band == ds.alpha {
+			continue
+		}
+		if !ds.noDataSample(r.Data, r.DataType, base+k) {
 			return false
 		}
+		compared = true
 	}
-	return true
+	return compared
 }
 
 // SampleBatch queries many map coordinates (in the raster's CRS) at once.

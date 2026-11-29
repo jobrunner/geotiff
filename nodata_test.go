@@ -201,3 +201,72 @@ func deref[T any](p *T) any {
 	}
 	return *p
 }
+
+// TestNoDataAlphaOnly checks that the alpha band never decides nodata on
+// its own: a pixel whose only compared band would be the alpha band is not
+// nodata, in point queries, NoDataPixel, NoDataAt and PolygonStats.
+func TestNoDataAlphaOnly(t *testing.T) {
+	t.Run("alpha only image", func(t *testing.T) {
+		// One sample, declared as unassociated alpha, holding the nodata
+		// value 7.
+		data := buildTiled(t, tiledSpec{w: 16, h: 16, tw: 16, th: 16, spp: 1, planar: 1, extraSamples: []uint16{2},
+			pix: func(_, _, _ int) byte { return 7 }})
+		ds := openBuilt(t, data, WithNoData(7))
+		if ds.AlphaBand() != 0 {
+			t.Fatalf("alpha band %d, want 0", ds.AlphaBand())
+		}
+		if ds.NoDataPixel([]float64{7}) {
+			t.Error("NoDataPixel([7]) of an alpha-only image is true")
+		}
+		s, err := ds.SamplePixel(bg, 3, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Status != Valid {
+			t.Errorf("SamplePixel: %v, want valid", s.Status)
+		}
+		r, err := ds.ReadWindow(bg, Window{Width: 1, Height: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ds.NoDataAt(r, 0, 0) {
+			t.Error("NoDataAt of an alpha-only raster is true")
+		}
+	})
+
+	t.Run("alpha band selected", func(t *testing.T) {
+		// Grey and alpha both hold the nodata value 7: the pixel is nodata,
+		// but a window of the alpha band alone is not, and the alpha band
+		// counts in PolygonStats like any valid value.
+		data := buildTiled(t, tiledSpec{w: 16, h: 16, tw: 16, th: 16, spp: 2, planar: 1, extraSamples: []uint16{2},
+			pix: func(x, _, s int) byte {
+				if s == 0 && x > 0 {
+					return 9
+				}
+				return 7
+			}})
+		ds := openBuilt(t, data, WithNoData(7))
+		ds.geo = georef{gt: GeoTransform{0, 1, 0, 0, 0, 1}, ok: true}
+		ds.inv, _ = ds.geo.gt.Invert()
+		if !ds.NoDataPixel([]float64{7, 7}) {
+			t.Error("NoDataPixel([7 7]) is false")
+		}
+		r, err := ds.ReadWindow(bg, Window{Width: 1, Height: 1}, Bands(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ds.NoDataAt(r, 0, 0) {
+			t.Error("NoDataAt of the alpha band alone is true")
+		}
+		// Pixel (1, 0): grey 9, alpha 7.
+		st, err := ds.PolygonStats(bg, Polygon{{{1.25, 0.25}, {1.75, 0.25}, {1.75, 0.75}, {1.25, 0.75}}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for b, s := range st {
+			if s.Count != 1 || s.NoDataCount != 0 {
+				t.Errorf("PolygonStats band %d: Count %d NoDataCount %d, want 1 and 0", b, s.Count, s.NoDataCount)
+			}
+		}
+	})
+}
