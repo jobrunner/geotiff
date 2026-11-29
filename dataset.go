@@ -58,6 +58,8 @@ type Dataset struct {
 	strict bool
 	diagMu sync.Mutex
 	diags  []string // recoveries in tolerant mode, at most maxDiagnostics
+	// diagsDropped counts the recoveries beyond maxDiagnostics.
+	diagsDropped int
 }
 
 // maxDiagnostics bounds the number of entries Diagnostics keeps.
@@ -165,10 +167,16 @@ func WithMaxOperationBytes(n int64) Option { return func(o *options) { o.maxOpBy
 // mode) the library decodes what it can, like libtiff and GDAL: a stream
 // that ends before the block is full leaves the rest of the block zero, a
 // block whose byte count reaches beyond the end of the file is decoded from
-// the bytes that exist, and CCITT fax data with damaged or missing rows is
-// decoded as far as possible. Tolerant mode records each such recovery in
-// [Dataset.Diagnostics]. In strict mode the read of the block fails with an
-// error matching ErrFormat instead, and the block is not cached.
+// the bytes that exist, a JPEG or WebP image with fewer columns or rows than
+// the block leaves the rest zero, and CCITT fax data with damaged or missing
+// rows is decoded as far as possible. Tolerant mode records each such
+// recovery in [Dataset.Diagnostics]. In strict mode the read of the block
+// fails with an error matching ErrFormat instead, and the block is not
+// cached.
+//
+// Strict mode is stricter than libtiff in one case: CCITT Group 3 data
+// without EOL codes, which libtiff 4.7.1 and later decodes with a warning
+// only, is an error, as are all other CCITT diagnostics.
 func WithStrictDecoding() Option { return func(o *options) { o.strict = true } }
 
 // sizer is implemented by sources that know their size.
@@ -399,26 +407,36 @@ func (ds *Dataset) Close() error {
 // have made so far in tolerant mode (see [WithStrictDecoding]), oldest
 // first. Each entry names the image (its index in [Dataset.Images]), the
 // block and what was recovered, for example "image 0, block 12: deflate
-// stream ended after 3000 of 4096 bytes, rest filled with zeros". A block
-// is reported once when it is decoded, not on later reads from the cache.
-// Only the first 32 recoveries are kept. The result is a copy; it is nil
-// when nothing was recovered. Diagnostics is safe for concurrent use.
+// stream ended after 3000 of 4096 bytes, rest filled with zeros". A
+// recovery is reported each time the block is decoded: once while the
+// block stays in the cache, again after it was evicted, and on every read
+// without a cache (NewCache(0)). The first 32 recoveries are listed; when
+// more occurred, a final entry "N more recoveries not listed" counts the
+// rest, so the result has at most 33 entries. The result is a copy; it is
+// nil when nothing was recovered. Diagnostics is safe for concurrent use.
 func (ds *Dataset) Diagnostics() []string {
 	ds.diagMu.Lock()
 	defer ds.diagMu.Unlock()
 	if len(ds.diags) == 0 {
 		return nil
 	}
-	return append([]string(nil), ds.diags...)
+	out := append([]string(nil), ds.diags...)
+	if ds.diagsDropped > 0 {
+		out = append(out, fmt.Sprintf("%d more recoveries not listed", ds.diagsDropped))
+	}
+	return out
 }
 
-// addDiagnostic records one recovery, up to maxDiagnostics.
+// addDiagnostic records one recovery, up to maxDiagnostics, and counts
+// the recoveries beyond.
 func (ds *Dataset) addDiagnostic(s string) {
 	ds.diagMu.Lock()
 	defer ds.diagMu.Unlock()
 	if len(ds.diags) < maxDiagnostics {
 		ds.diags = append(ds.diags, s)
+		return
 	}
+	ds.diagsDropped++
 }
 
 // Width returns the raster width in pixels.
