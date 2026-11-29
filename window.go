@@ -18,8 +18,10 @@ type Raster struct {
 	// sample (x, y, band) starts at ((y*Width+x)*Bands+band)*DataType.Size().
 	Data []byte
 	// Mask holds one byte per pixel, 0 for pixels invalid according to the
-	// internal mask or alpha band, 255 otherwise. It is nil when the dataset
-	// has neither.
+	// codec's validity mask (LERC), the internal mask or the alpha band,
+	// 255 otherwise. It is nil when the dataset has neither an internal
+	// mask nor an alpha band and no block read for the window carries a
+	// codec validity mask with invalid pixels.
 	Mask []byte
 	// GeoTransform georeferences the raster (zero if the dataset has none).
 	GeoTransform GeoTransform
@@ -242,8 +244,24 @@ func (ds *Dataset) ReadWindow(ctx context.Context, win Window, opts ...ReadOptio
 	if img.cmykPlanar {
 		cmykToRGBA(r.Data)
 	}
+	// Blocks with a codec validity bitmap (LERC masks) make the mask
+	// necessary even without an internal mask or alpha band.
+	codecMask := false
+	for _, b := range local {
+		if b.valid != nil {
+			codecMask = true
+			break
+		}
+	}
+	if codecMask && r.Mask == nil {
+		r.Mask = make([]byte, o.outW*o.outH)
+	}
 	if r.Mask != nil {
-		if err := ds.fillMask(ctx, img, mask, r, rows, cols, o.bands); err != nil {
+		var get func(int) (*block, error)
+		if codecMask {
+			get = getBlock
+		}
+		if err := ds.fillMask(ctx, img, mask, r, rows, cols, o.bands, get); err != nil {
 			return nil, err
 		}
 	}
@@ -270,9 +288,11 @@ func (ds *Dataset) OverviewSize(level int) (w, h int) {
 	return ds.overviews[level-1].width, ds.overviews[level-1].height
 }
 
-// fillMask computes the validity mask of a window from the internal mask
-// and the alpha band.
-func (ds *Dataset) fillMask(ctx context.Context, img, mask *Image, r *Raster, rows, cols, bands []int) error {
+// fillMask computes the validity mask of a window from the codec validity
+// bitmaps, the internal mask and the alpha band. getBlock, when not nil,
+// returns block idx of img and enables the check of the codec bitmaps.
+func (ds *Dataset) fillMask(ctx context.Context, img, mask *Image, r *Raster, rows, cols, bands []int,
+	getBlock func(idx int) (*block, error)) error {
 	alphaIdx := -1
 	for k, b := range bands {
 		if b == ds.alpha {
@@ -286,7 +306,14 @@ func (ds *Dataset) fillMask(ctx context.Context, img, mask *Image, r *Raster, ro
 				continue
 			}
 			valid := true
-			if mask != nil {
+			if getBlock != nil {
+				inv, err := ds.codecInvalid(img, c, rr, getBlock)
+				if err != nil {
+					return err
+				}
+				valid = !inv
+			}
+			if valid && mask != nil {
 				mc := c * mask.width / img.width
 				mr := rr * mask.height / img.height
 				b, err := ds.block(ctx, mask, (mr/mask.blockH)*mask.across+mc/mask.blockW)

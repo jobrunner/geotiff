@@ -112,6 +112,7 @@ func (ds *Dataset) pixelInto(ctx context.Context, img *Image, col, row int, dst 
 	bx, by := col/img.blockW, row/img.blockH
 	ix, iy := col%img.blockW, row%img.blockH
 	bi := by*img.across + bx
+	var codecValid bool
 	if img.planar == 2 {
 		per := img.across * img.down
 		for s := 0; s < img.spp && s < len(dst); s++ {
@@ -120,9 +121,18 @@ func (ds *Dataset) pixelInto(ctx context.Context, img *Image, col, row int, dst 
 				return Outside, err
 			}
 			dst[s] = b.at(ix, iy, 0)
+			codecValid = codecValid || b.isValid(ix, iy)
 		}
 		if img.cmykPlanar && len(dst) >= 4 {
 			cmykToRGBAFloat(dst)
+		}
+		if !codecValid && len(dst) < img.spp {
+			// Planes beyond dst were not read; any of them may be valid.
+			inv, err := ds.codecInvalid(img, col, row, func(idx int) (*block, error) { return ds.block(ctx, img, idx) })
+			if err != nil {
+				return Outside, err
+			}
+			codecValid = !inv
 		}
 	} else {
 		b, err := ds.block(ctx, img, bi)
@@ -133,8 +143,36 @@ func (ds *Dataset) pixelInto(ctx context.Context, img *Image, col, row int, dst 
 		for s := 0; s < b.spp && s < len(dst); s++ {
 			dst[s] = sampleFloat64(b.data, b.dt, base+s)
 		}
+		codecValid = b.isValid(ix, iy)
+	}
+	if !codecValid {
+		return NoData, nil
 	}
 	return ds.classify(ctx, img, col, row, dst[:min(len(dst), img.spp)])
+}
+
+// codecInvalid reports whether the codec validity bitmaps (LERC masks) of
+// the blocks holding pixel (col, row) of img mark it invalid. With separate
+// planes the pixel is invalid only when every plane marks it invalid, the
+// rule the LERC decoder applies to one blob per sample (see
+// codec.Params.Valid). get returns block idx of img.
+func (ds *Dataset) codecInvalid(img *Image, col, row int, get func(idx int) (*block, error)) (bool, error) {
+	bi := (row/img.blockH)*img.across + col/img.blockW
+	ix, iy := col%img.blockW, row%img.blockH
+	planes, per := 1, 0
+	if img.planar == 2 {
+		planes, per = img.spp, img.across*img.down
+	}
+	for s := 0; s < planes; s++ {
+		b, err := get(s*per + bi)
+		if err != nil {
+			return false, err
+		}
+		if b.isValid(ix, iy) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // classify decides between Valid and NoData for a decoded pixel.
