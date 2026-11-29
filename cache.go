@@ -62,8 +62,10 @@ func (s *cacheShard) init(max int) {
 }
 
 // NewCache returns a cache that holds at most maxBytes of decoded block data.
-// A maxBytes <= 0 disables caching (concurrent requests for the same block
-// are still coalesced).
+// The cache also holds offset chunks (parts of the StripOffsets and
+// TileOffsets arrays), which count towards maxBytes. A maxBytes <= 0
+// disables caching (concurrent requests for the same block are still
+// coalesced); the offset chunks are then re-read on every lookup.
 func NewCache(maxBytes int64) *Cache {
 	c := &Cache{}
 	total := int(min(max(maxBytes, 0), math.MaxInt))

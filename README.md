@@ -89,8 +89,9 @@ ds, err := geotiff.Open(ctx, readerAt, size)           // any io.ReaderAt
 ```
 
 Options: `WithCache`, `WithNoData`, `WithIgnorePixelIsPoint`, `WithoutMask`,
-`WithMaxBlockSize`, `WithMaxOperationBytes` and `WithHTTPOptions` (HTTP client, request headers such
-as `Authorization`, block size, cache size, retries).
+`WithMaxBlockSize`, `WithMaxOperationBytes` and `WithHTTPOptions` (HTTP
+client, request headers such as `Authorization`, block size, cache size,
+retries).
 
 ### Concurrency and memory
 
@@ -107,6 +108,14 @@ clc, err := geotiff.OpenFile("clc.tif", geotiff.WithCache(cache))
 
 Concurrent requests for the same block decode it only once. A remote dataset
 additionally keeps up to 32 MiB of raw file blocks (`HTTPOptions.CacheSize`).
+
+`WithMaxOperationBytes` sets the memory budget of one read operation
+(default 512 MiB; earlier versions limited the output to 2 GiB). Operations,
+blocks and decoder scratch above it fail with `ErrTooLarge`. Parallel
+prefetch decodes up to max(4, GOMAXPROCS) blocks at once; the scratch of
+those decodes is bounded per block and not part of the budget. The cache
+also holds the offset chunks of strip and tile offsets; `NewCache(0)`
+re-reads them on every lookup.
 
 ### Point queries
 
@@ -130,7 +139,7 @@ belongs to the raster.
 // most suitable overview.
 r, err := ds.ReadWindow(ctx, geotiff.Window{Width: ds.Width(), Height: ds.Height()},
 	geotiff.OutputSize(512, 512))
-v := r.At(x, y, band) // r.Mask marks pixels hidden by the mask or alpha band
+v := r.At(x, y, band) // r.Mask marks pixels hidden by the mask, alpha band or LERC validity mask
 ```
 
 `ReadOverviewWindow(ctx, level, win)` reads pixels of one overview level in
@@ -211,7 +220,9 @@ go run ./cmd/geotiffinfo -geokeys -lonlat 9.18,48.78 file-or-url.tif
 Not supported; such files fail with `ErrUnsupported`: JPEG XL (a decoder can
 be registered with `codec.Register(codec.JPEGXL, …)`), 12-bit and
 4-component JPEG, NeXT, ThunderScan, SGILog, conversion of CIELab to RGB, and
-SubIFD trees.
+nested SubIFD trees. One level of SubIFDs is read. Overviews and masks are
+taken only from the chain of the main page or from its SubIFDs; those of
+other pages are ignored.
 
 ## Accuracy
 
@@ -247,8 +258,10 @@ Raster files are often untrusted input. The reader validates all offsets and
 sizes, never trusts byte counts beyond the end of the file, limits the size
 of a single block (`WithMaxBlockSize`, default 256 MiB), the memory of a
 read operation (`WithMaxOperationBytes`, default 512 MiB: a window read
-holds its output plus one block row at a time) and the size of a polygon
-query, and is fuzz tested from the TIFF header down to
+holds its output plus as many blocks as the budget allows), the tag values
+`Open` reads from the directories (`ErrTooLarge` above min(256 MiB,
+max(16 MiB, 2 x file size))) and the size of a polygon query, and is fuzz
+tested from the TIFF header down to
 every codec. Please report vulnerabilities as described in
 [SECURITY.md](SECURITY.md).
 

@@ -74,7 +74,8 @@ func WithNoData(v float64) Option { return func(o *options) { o.nodata = &v } }
 func WithIgnorePixelIsPoint() Option { return func(o *options) { o.ignorePixelIsPoint = true } }
 
 // WithoutMask disables the use of internal transparency masks and alpha
-// bands when deciding whether a sample is valid.
+// bands when deciding whether a sample is valid. LERC validity masks still
+// apply.
 func WithoutMask() Option { return func(o *options) { o.noMask = true } }
 
 // WithMaxBlockSize bounds the size in bytes of a single strip or tile, both
@@ -85,12 +86,22 @@ func WithoutMask() Option { return func(o *options) { o.noMask = true } }
 func WithMaxBlockSize(n int) Option { return func(o *options) { o.maxBlockBytes = n } }
 
 // WithMaxOperationBytes sets the memory budget of one read operation in
-// bytes (default 512 MiB; n <= 0 keeps the default). For ReadWindow it
-// covers the output (samples and mask) plus the decoded blocks the call
-// holds at the same time; it also caps the size of a single block and its
-// decoder scratch, like WithMaxBlockSize. Operations that cannot stay
-// within the budget fail with ErrTooLarge before allocating. The block
+// bytes (default 512 MiB; n <= 0 keeps the default; before this option the
+// output of a read was limited to 2 GiB). For ReadWindow it covers the
+// output (samples and mask) plus the decoded blocks the call holds at the
+// same time; it also caps the size of a single block and its decoder
+// scratch, like WithMaxBlockSize. Operations that cannot stay within the
+// budget fail with ErrTooLarge before allocating, and so do blocks whose
+// size or decoder scratch exceeds the cap.
+//
+// Parallel prefetch decodes up to max(4, GOMAXPROCS) blocks at once. The
+// scratch of each decode is bounded by the block cap, and the scratch of
+// concurrent decodes is not counted in the operation budget. The block
 // cache is bounded separately (see NewCache).
+//
+// Open fails with ErrTooLarge when the tag values it reads from the
+// directories of a file exceed min(256 MiB, max(16 MiB, 2 x file size))
+// bytes in total; WithMaxOperationBytes does not change that budget.
 func WithMaxOperationBytes(n int64) Option { return func(o *options) { o.maxOpBytes = n } }
 
 // sizer is implemented by sources that know their size.

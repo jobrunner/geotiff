@@ -74,10 +74,11 @@ func FromOverview(i int) ReadOption { return func(o *readOpts) { o.overview = i 
 // ReadWindow reads a rectangle of the raster. Parts of the window outside
 // the raster are filled with the nodata value (or zero) and masked.
 //
-// The call works block row by block row and holds only the blocks of the
-// current row (or of a part of it) at a time. The output and the blocks
-// held must fit the operation budget (see WithMaxOperationBytes);
-// otherwise the call fails with ErrTooLarge before reading anything.
+// The call decodes blocks in batches of block rows and holds the output plus
+// as many blocks as the operation budget allows (all of them with the
+// default budget). The output and one batch must fit the operation budget
+// (see WithMaxOperationBytes); otherwise the call fails with ErrTooLarge
+// before reading anything.
 func (ds *Dataset) ReadWindow(ctx context.Context, win Window, opts ...ReadOption) (*Raster, error) {
 	o := readOpts{overview: -1}
 	for _, fn := range opts {
