@@ -165,9 +165,26 @@ func TestDiagnosticsBounded(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+	// 32 recoveries and a final entry counting the 8 that are not listed.
 	d := ds.Diagnostics()
-	if len(d) != maxDiagnostics || maxDiagnostics != 32 {
-		t.Fatalf("%d diagnostics (limit %d), want 32", len(d), maxDiagnostics)
+	if len(d) != maxDiagnostics+1 || maxDiagnostics != 32 {
+		t.Fatalf("%d diagnostics (limit %d), want 33", len(d), maxDiagnostics)
+	}
+	if d[32] != "8 more recoveries not listed" {
+		t.Errorf("last entry %q, want %q", d[32], "8 more recoveries not listed")
+	}
+	for _, e := range d[:32] {
+		if !strings.HasPrefix(e, "entry ") {
+			t.Errorf("entry %q is not a recovery", e)
+		}
+	}
+	// At the limit itself nothing is dropped and no marker is added.
+	full := openBuilt(t, buildTIFF(t, testIFD{w: 4, h: 4, spp: 1, bits: 8, photometric: 1}))
+	for i := 0; i < maxDiagnostics; i++ {
+		full.addDiagnostic("entry")
+	}
+	if d := full.Diagnostics(); len(d) != 32 || d[31] != "entry" {
+		t.Errorf("32 recoveries: %d entries, last %q", len(d), d[len(d)-1])
 	}
 	d[0] = "changed"
 	if ds.Diagnostics()[0] == "changed" {
