@@ -145,3 +145,19 @@ func (s synth) open(t testing.TB) *geotiff.Dataset {
 	t.Cleanup(func() { ds.Close() })
 	return ds
 }
+
+// TestAutoRampExactNoData checks that AutoRamp compares UInt64 samples with
+// the nodata value as integers: MaxUint64 is valid next to the nodata value
+// MaxUint64-1, although both are 2^64 as float64.
+func TestAutoRampExactNoData(t *testing.T) {
+	px := binary.LittleEndian.AppendUint64(nil, math.MaxUint64)
+	ds := synth{w: 4, h: 4, bits: 64, format: 1, pixel: px, nodata: "18446744073709551614",
+		west: 10, north: 50, res: 0.01, geographic: true}.open(t)
+	r, err := AutoRamp(bg, ds)
+	if err != nil {
+		t.Fatalf("AutoRamp: %v", err)
+	}
+	if r.Min != math.MaxUint64 || r.Max != math.MaxUint64 {
+		t.Errorf("ramp %g..%g, want %g", r.Min, r.Max, float64(math.MaxUint64))
+	}
+}
