@@ -26,7 +26,7 @@ var (
 	// a file too large to download completely.
 	ErrRangeUnsupported = errors.New("source: server does not support range requests")
 	// ErrChanged reports that the remote file changed while it was read
-	// (its ETag or Last-Modified header differs from the first response).
+	// (its total size, ETag or Last-Modified header differs from the first response).
 	ErrChanged = errors.New("source: remote file changed")
 )
 
@@ -418,6 +418,9 @@ func (h *HTTP) do(ctx context.Context, start, end int64, first bool) (body []byt
 		if err := h.checkValidators(resp); err != nil {
 			return nil, 0, false, err
 		}
+		if int64(len(data)) != h.size {
+			return nil, 0, false, fmt.Errorf("%w: %s (size %d, was %d)", ErrChanged, h.url, len(data), h.size)
+		}
 		if start >= int64(len(data)) {
 			return nil, 0, false, io.ErrUnexpectedEOF
 		}
@@ -431,19 +434,29 @@ func (h *HTTP) do(ctx context.Context, start, end int64, first bool) (body []byt
 	}
 
 	rs, re, tot, ok := parseContentRange(resp.Header.Get("Content-Range"))
-	if !ok || rs != start {
+	if !ok || rs != start || tot < 0 || re >= tot {
 		return nil, 0, false, fmt.Errorf("source: %s: unexpected Content-Range %q", h.url, resp.Header.Get("Content-Range"))
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, re-rs+1))
+	if !first && tot != h.size {
+		return nil, 0, false, fmt.Errorf("%w: %s (size %d, was %d)", ErrChanged, h.url, tot, h.size)
+	}
+	// The server may answer fewer bytes than requested only at the end of
+	// the file, and more bytes than requested (rounding up) is tolerated:
+	// only the requested bytes are used.
+	if re < end && re != tot-1 {
+		return nil, 0, false, fmt.Errorf("source: %s: Content-Range %q ends before the requested byte %d", h.url, resp.Header.Get("Content-Range"), end)
+	}
+	want := min(re, end) - rs + 1
+	data, err := io.ReadAll(io.LimitReader(resp.Body, want))
 	if err != nil {
 		return nil, 0, true, err
 	}
 	h.fetched.Add(uint64(len(data)))
+	if int64(len(data)) != want {
+		return nil, 0, false, fmt.Errorf("source: %s: short response body (%d of %d bytes): %w", h.url, len(data), want, io.ErrUnexpectedEOF)
+	}
 	if first {
 		h.etag, h.lastMod = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
-		if tot < 0 {
-			return nil, 0, false, fmt.Errorf("source: %s: unknown file size", h.url)
-		}
 	} else if err := h.checkValidators(resp); err != nil {
 		return nil, 0, false, err
 	}
