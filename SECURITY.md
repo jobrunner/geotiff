@@ -20,8 +20,10 @@ production use.
 
 - All offsets, counts and sizes read from a file are validated against the
   file size and against limits before memory is allocated.
-- `WithMaxBlockSize` bounds the size of a single strip or tile (default
-  256 MiB); window reads and polygon queries have their own limits.
+- `WithMaxBlockBytes` bounds the size of a single strip or tile (default
+  256 MiB) and `WithMaxOperationBytes` the memory of one read operation
+  (default 512 MiB). Both take bytes as `int64` and fail with `ErrTooLarge`
+  above the limit; polygon queries have their own limit.
 - Every read accepts a `context.Context`, so callers can bound the time spent
   on it.
 - The decoding pipeline and the individual codecs are covered by fuzz tests

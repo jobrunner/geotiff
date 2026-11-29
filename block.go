@@ -22,7 +22,7 @@ import (
 
 const (
 	// defaultMaxBlockBytes bounds the compressed and decoded size of a
-	// single block unless WithMaxBlockSize says otherwise.
+	// single block unless WithMaxBlockBytes says otherwise.
 	defaultMaxBlockBytes = 256 << 20
 	// defaultMaxOperationBytes is the memory budget of one read operation
 	// unless WithMaxOperationBytes says otherwise.
@@ -75,7 +75,7 @@ func (img *Image) decodeBlock(ctx context.Context, idx int, nodata *float64, max
 	dt := img.dataType
 	outSize := img.blockW * rows * spp * dt.Size()
 	if outSize <= 0 || outSize > maxBytes || img.rawBlockBytes(rows) > maxBytes {
-		return nil, fmt.Errorf("%w (%w): block of %d bytes exceeds the limit of %d (see WithMaxBlockSize and WithMaxOperationBytes)", ErrTooLarge, ErrUnsupported, outSize, maxBytes)
+		return nil, fmt.Errorf("%w (%w): block of %d bytes exceeds the limit of %d (see WithMaxBlockBytes and WithMaxOperationBytes)", ErrTooLarge, ErrUnsupported, outSize, maxBytes)
 	}
 	out := &block{w: img.blockW, h: rows, spp: spp, dt: dt, data: make([]byte, outSize)}
 

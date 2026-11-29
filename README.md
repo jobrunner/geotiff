@@ -89,7 +89,7 @@ ds, err := geotiff.Open(ctx, readerAt, size)           // any io.ReaderAt
 ```
 
 Options: `WithCache`, `WithNoData`, `WithIgnorePixelIsPoint`, `WithoutMask`,
-`WithMaxBlockSize`, `WithMaxOperationBytes` and `WithHTTPOptions` (HTTP
+`WithMaxBlockBytes`, `WithMaxOperationBytes` and `WithHTTPOptions` (HTTP
 client, request headers such as `Authorization`, block size, cache size,
 retries).
 
@@ -109,9 +109,17 @@ clc, err := geotiff.OpenFile("clc.tif", geotiff.WithCache(cache))
 Concurrent requests for the same block decode it only once. A remote dataset
 additionally keeps up to 32 MiB of raw file blocks (`HTTPOptions.CacheSize`).
 
-`WithMaxOperationBytes` sets the memory budget of one read operation
-(default 512 MiB; earlier versions limited the output to 2 GiB). Operations,
-blocks and decoder scratch above it fail with `ErrTooLarge`. Parallel
+Two options bound memory, both in bytes as `int64`; a value <= 0 keeps the
+default:
+
+| Option | Bounds | Default |
+|---|---|---|
+| `WithMaxBlockBytes` | one strip or tile, compressed and decoded | 256 MiB |
+| `WithMaxOperationBytes` | one read operation: output plus the blocks it holds | 512 MiB |
+
+The effective block limit is the smaller of the two values. Earlier
+versions limited the output of a read to 2 GiB. Operations, blocks and
+decoder scratch above a limit fail with `ErrTooLarge`. Parallel
 prefetch decodes up to max(4, GOMAXPROCS) blocks at once; the scratch of
 those decodes is bounded per block and not part of the budget. The cache
 also holds the offset chunks of strip and tile offsets; `NewCache(0)`
@@ -256,7 +264,7 @@ Measured with `go test -bench .` on an Apple M5, Go 1.24.4:
 
 Raster files are often untrusted input. The reader validates all offsets and
 sizes, never trusts byte counts beyond the end of the file, limits the size
-of a single block (`WithMaxBlockSize`, default 256 MiB), the memory of a
+of a single block (`WithMaxBlockBytes`, default 256 MiB), the memory of a
 read operation (`WithMaxOperationBytes`, default 512 MiB: a window read
 holds its output plus as many blocks as the budget allows), the tag values
 `Open` reads from the directories (`ErrTooLarge` above min(256 MiB,

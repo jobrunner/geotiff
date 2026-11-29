@@ -81,7 +81,7 @@
 // # Untrusted input
 //
 // All offsets and sizes read from a file are validated before memory is
-// allocated, and WithMaxBlockSize, the operation budget of
+// allocated, and WithMaxBlockBytes, the operation budget of
 // WithMaxOperationBytes (output plus the blocks a call holds, default
 // 512 MiB) and PolygonOptions.MaxPixels bound the cost of a single call.
 // Open fails with ErrTooLarge when the directories of a file need more than
