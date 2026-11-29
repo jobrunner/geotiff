@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"strings"
 	"sync"
 	"testing"
@@ -88,6 +90,24 @@ func TestStrictTruncatedDeflate(t *testing.T) {
 func TestStrictShortUncompressed(t *testing.T) {
 	data := buildTIFF(t, testIFD{w: 64, h: 64, spp: 1, bits: 8, photometric: 1, strip: bytes.Repeat([]byte{5}, 100)})
 	checkRecovery(t, data, 63, 63, 0, "block 0", "100 of 4096 bytes")
+}
+
+func TestStrictShortJPEG(t *testing.T) {
+	// A 64x40 JPEG of grey 200 in a 64x64 strip: rows 40..63 stay zero.
+	img := image.NewGray(image.Rect(0, 0, 64, 40))
+	for i := range img.Pix {
+		img.Pix[i] = 200
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 100}); err != nil {
+		t.Fatal(err)
+	}
+	data := buildTIFF(t, testIFD{w: 64, h: 64, spp: 1, bits: 8, photometric: 1, compression: 7, strip: buf.Bytes()})
+	checkRecovery(t, data, 63, 63, 0, "block 0", "jpeg image of 64x40 pixels is smaller than the 64x64 block")
+	ds := openBuilt(t, data)
+	if s, err := ds.SamplePixel(bg, 0, 0); err != nil || s.Values[0] != 200 {
+		t.Errorf("pixel (0, 0) of the JPEG: %v, %v", s.Values, err)
+	}
 }
 
 func TestStrictShortPackBits(t *testing.T) {
