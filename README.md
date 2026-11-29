@@ -187,9 +187,7 @@ Point queries (`SamplePixel`, `Sample`, `SampleLonLat`, `SampleInto`,
 rules. Windows and tiles read from an overview level use the mask of that
 level. `TestSamePixelAllAPIs`
 checks that every API returns the same value and classification for the
-same pixel. `ds.NoDataPixel(values)` applies rule 4 to a slice of float64
-band values; it is not exact for Int64 and Uint64 values beyond 2^53,
-where `ds.NoDataAt` is.
+same pixel.
 
 ### Windows and overviews
 

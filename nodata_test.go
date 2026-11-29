@@ -204,7 +204,7 @@ func deref[T any](p *T) any {
 
 // TestNoDataAlphaOnly checks that the alpha band never decides nodata on
 // its own: a pixel whose only compared band would be the alpha band is not
-// nodata, in point queries, NoDataPixel, NoDataAt and PolygonStats.
+// nodata, in point queries, noDataPixel, NoDataAt and PolygonStats.
 func TestNoDataAlphaOnly(t *testing.T) {
 	t.Run("alpha only image", func(t *testing.T) {
 		// One sample, declared as unassociated alpha, holding the nodata
@@ -215,8 +215,8 @@ func TestNoDataAlphaOnly(t *testing.T) {
 		if ds.AlphaBand() != 0 {
 			t.Fatalf("alpha band %d, want 0", ds.AlphaBand())
 		}
-		if ds.NoDataPixel([]float64{7}) {
-			t.Error("NoDataPixel([7]) of an alpha-only image is true")
+		if ds.noDataPixel([]float64{7}) {
+			t.Error("noDataPixel([7]) of an alpha-only image is true")
 		}
 		s, err := ds.SamplePixel(bg, 3, 3)
 		if err != nil {
@@ -248,8 +248,8 @@ func TestNoDataAlphaOnly(t *testing.T) {
 		ds := openBuilt(t, data, WithNoData(7))
 		ds.geo = georef{gt: GeoTransform{0, 1, 0, 0, 0, 1}, ok: true}
 		ds.inv, _ = ds.geo.gt.Invert()
-		if !ds.NoDataPixel([]float64{7, 7}) {
-			t.Error("NoDataPixel([7 7]) is false")
+		if !ds.noDataPixel([]float64{7, 7}) {
+			t.Error("noDataPixel([7 7]) is false")
 		}
 		r, err := ds.ReadWindow(bg, Window{Width: 1, Height: 1}, Bands(1))
 		if err != nil {
