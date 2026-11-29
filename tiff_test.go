@@ -225,3 +225,30 @@ func TestOpenDuplicateTagNotRead(t *testing.T) {
 		t.Errorf("Open read %d bytes, want the 1 MiB duplicate value skipped", cr.bytes)
 	}
 }
+
+// TestOpenTagBeyondEOF adds a tag that claims 32 MiB at an offset beyond
+// the end of a small file. Open ignores the tag, as it did before the
+// directory budget, without reading the value and without charging the
+// budget (which would fail with ErrTooLarge).
+func TestOpenTagBeyondEOF(t *testing.T) {
+	le := binary.LittleEndian
+	data := buildTIFF(t, mainByte(4, 4, 10))
+	ifdOff := int(le.Uint32(data[4:]))
+	cnt := int(le.Uint16(data[ifdOff:]))
+	newOff := len(data)
+	data = le.AppendUint16(data, uint16(cnt+1))
+	data = append(data, data[ifdOff+2:ifdOff+2+12*cnt]...)
+	data = le.AppendUint16(data, 65001)
+	data = le.AppendUint16(data, uint16(TypeUndefined))
+	data = le.AppendUint32(data, 32<<20)
+	data = le.AppendUint32(data, uint32(len(data)+1000))
+	data = le.AppendUint32(data, 0)
+	le.PutUint32(data[4:], uint32(newOff))
+	ds, cr := openCounting(t, data)
+	if got := ds.Image().Tag(65001); got != nil && got.Count != 0 {
+		t.Errorf("tag 65001 was kept: %+v", got)
+	}
+	if cr.bytes > 4<<10 {
+		t.Errorf("Open read %d bytes, want the out-of-file value skipped", cr.bytes)
+	}
+}
