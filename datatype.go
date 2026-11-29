@@ -199,6 +199,10 @@ func sampleComplex(buf []byte, dt DataType, i int) complex128 {
 }
 
 // putSampleFloat64 stores v as sample i, converting to the data type.
+// Int64 and Uint64 are not handled and leave buf unchanged: float64 does
+// not hold every 64-bit integer, and the conversion of a float64 beyond the
+// integer range is platform dependent in Go. noDataFill.fill writes those
+// types from the exact integer nodata value.
 func putSampleFloat64(buf []byte, dt DataType, i int, v float64) {
 	switch dt {
 	case Uint8:
@@ -213,10 +217,6 @@ func putSampleFloat64(buf []byte, dt DataType, i int, v float64) {
 		le.PutUint32(buf[4*i:], uint32(clampRound(v, 0, math.MaxUint32)))
 	case Int32:
 		le.PutUint32(buf[4*i:], uint32(int32(clampRound(v, math.MinInt32, math.MaxInt32))))
-	case Uint64:
-		le.PutUint64(buf[8*i:], uint64(clampRound(v, 0, math.MaxUint64)))
-	case Int64:
-		le.PutUint64(buf[8*i:], uint64(int64(clampRound(v, math.MinInt64, math.MaxInt64))))
 	case Float32:
 		le.PutUint32(buf[4*i:], math.Float32bits(float32(v)))
 	case Float64:
