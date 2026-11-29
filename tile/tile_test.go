@@ -228,6 +228,15 @@ func TestRenderAlphaNoData(t *testing.T) {
 	if !empty {
 		t.Fatalf("NoData pixels were painted (centre alpha %d)", img.NRGBAAt(128, 128).A)
 	}
+
+	// Positive control: the same fixture without nodata is painted, so the
+	// tile does cover the raster.
+	ds2 := synth{w: 16, h: 16, pixel: []byte{0, 0, 0, 255}, alpha: true,
+		west: 10, north: 51, res: 1.0 / 16, geographic: true, photometric: 2}.open(t)
+	img, empty, err = (&Renderer{DS: ds2, Colors: opaque{}}).Render(bg, z, x, y)
+	if err != nil || empty || img.NRGBAAt(128, 128).A == 0 {
+		t.Fatalf("control: empty=%v err=%v", empty, err)
+	}
 }
 
 func TestRenderNoCRS(t *testing.T) {

@@ -193,22 +193,28 @@ func (ds *Dataset) classify(ctx context.Context, img *Image, col, row int, vals 
 			return NoData, nil
 		}
 	}
-	if ds.nodata != nil && len(vals) > 0 {
-		all := true
-		for i, v := range vals {
-			if i == ds.alpha {
-				continue
-			}
-			if !ds.isNoData(v) {
-				all = false
-				break
-			}
-		}
-		if all {
-			return NoData, nil
-		}
+	if ds.NoDataPixel(vals) {
+		return NoData, nil
 	}
 	return Valid, nil
+}
+
+// NoDataPixel reports whether every band value in vals equals the dataset's
+// nodata value. The alpha band is skipped (it never takes part in the
+// comparison), and it is false when the dataset has no nodata value or vals
+// is empty. Only the values are examined: the codec validity bitmap, the
+// internal mask and alpha == 0 are not, they are handled by Raster.Mask and
+// SamplePixel, which apply them before this comparison.
+func (ds *Dataset) NoDataPixel(vals []float64) bool {
+	if ds.nodata == nil || len(vals) == 0 {
+		return false
+	}
+	for i, v := range vals {
+		if i != ds.alpha && !ds.isNoData(v) {
+			return false
+		}
+	}
+	return true
 }
 
 // SampleBatch queries many map coordinates (in the raster's CRS) at once.
