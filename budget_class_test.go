@@ -83,12 +83,12 @@ func TestBudgetScratchErrTooLarge(t *testing.T) {
 }
 
 // TestBlockOverLimitClassification checks that a block above
-// WithMaxBlockSize or the operation budget matches ErrTooLarge and keeps
+// WithMaxBlockBytes or the operation budget matches ErrTooLarge and keeps
 // matching ErrUnsupported.
 func TestBlockOverLimitClassification(t *testing.T) {
 	data := buildTIFF(t, testIFD{w: 16, h: 16, spp: 1, bits: 8})
 	for name, opt := range map[string]Option{
-		"WithMaxBlockSize":      WithMaxBlockSize(100),
+		"WithMaxBlockBytes":     WithMaxBlockBytes(100),
 		"WithMaxOperationBytes": WithMaxOperationBytes(100),
 	} {
 		ds := openBuilt(t, data, opt, WithCache(NewCache(0)))

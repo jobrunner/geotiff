@@ -16,7 +16,7 @@ var (
 	// ErrTooLarge reports an operation whose memory need exceeds its budget
 	// (see WithMaxOperationBytes), including sizes whose computation would
 	// overflow, blocks and decoder scratch above the block limit (see
-	// WithMaxBlockSize), and files whose directories exceed the read budget
+	// WithMaxBlockBytes), and files whose directories exceed the read budget
 	// of Open.
 	ErrTooLarge = errors.New("geotiff: operation exceeds memory budget")
 )

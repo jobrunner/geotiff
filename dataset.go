@@ -57,7 +57,7 @@ type options struct {
 	ignorePixelIsPoint bool
 	nodata             *float64
 	noMask             bool
-	maxBlockBytes      int
+	maxBlockBytes      int64
 	maxOpBytes         int64
 	httpOpts           *source.HTTPOptions
 }
@@ -78,19 +78,20 @@ func WithIgnorePixelIsPoint() Option { return func(o *options) { o.ignorePixelIs
 // apply.
 func WithoutMask() Option { return func(o *options) { o.noMask = true } }
 
-// WithMaxBlockSize bounds the size in bytes of a single strip or tile, both
-// compressed and decoded (default 256 MiB). Blocks above the limit fail with
-// an error that matches both ErrTooLarge and ErrUnsupported (ErrFormat for a
-// compressed size) instead of allocating, which protects applications from
-// pathological files.
-func WithMaxBlockSize(n int) Option { return func(o *options) { o.maxBlockBytes = n } }
+// WithMaxBlockBytes bounds the size in bytes of a single strip or tile, both
+// compressed and decoded (default 256 MiB; n <= 0 keeps the default). Blocks
+// above the limit fail with an error that matches both ErrTooLarge and
+// ErrUnsupported (ErrFormat for a compressed size) instead of allocating,
+// which protects applications from pathological files. The effective limit
+// is the smaller of n and the operation budget (see WithMaxOperationBytes).
+func WithMaxBlockBytes(n int64) Option { return func(o *options) { o.maxBlockBytes = n } }
 
 // WithMaxOperationBytes sets the memory budget of one read operation in
 // bytes (default 512 MiB; n <= 0 keeps the default; before this option the
 // output of a read was limited to 2 GiB). For ReadWindow it covers the
 // output (samples and mask) plus the decoded blocks the call holds at the
 // same time; it also caps the size of a single block and its decoder
-// scratch, like WithMaxBlockSize. Operations that cannot stay within the
+// scratch, like WithMaxBlockBytes. Operations that cannot stay within the
 // budget fail with ErrTooLarge before allocating, and so do blocks whose
 // size or decoder scratch exceeds the cap.
 //
@@ -148,16 +149,17 @@ func OpenFile(path string, opts ...Option) (*Dataset, error) {
 }
 
 func newDataset(ctx context.Context, f *tiffFile, o *options) (*Dataset, error) {
-	ds := &Dataset{f: f, id: nextFileID.Add(1), cache: o.cache, alpha: -1, maskOvr: map[*Image]*Image{}, maxBlk: o.maxBlockBytes}
-	if ds.maxBlk <= 0 {
-		ds.maxBlk = defaultMaxBlockBytes
+	ds := &Dataset{f: f, id: nextFileID.Add(1), cache: o.cache, alpha: -1, maskOvr: map[*Image]*Image{}}
+	maxBlk := o.maxBlockBytes
+	if maxBlk <= 0 {
+		maxBlk = defaultMaxBlockBytes
 	}
 	ds.maxOp = o.maxOpBytes
 	if ds.maxOp <= 0 {
 		ds.maxOp = defaultMaxOperationBytes
 	}
 	// A block and its decoder scratch must fit the operation budget too.
-	ds.maxBlk = int(min(int64(ds.maxBlk), ds.maxOp, math.MaxInt))
+	ds.maxBlk = int(min(maxBlk, ds.maxOp, math.MaxInt))
 	if ds.cache == nil {
 		ds.cache = defaultCache
 	}
