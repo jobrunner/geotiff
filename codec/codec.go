@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 // TIFF compression tag values handled by the built-in decoders.
@@ -116,6 +118,10 @@ func Lookup(compression uint16) (Decoder, bool) {
 var (
 	// ErrCorrupt reports compressed data that cannot be decoded.
 	ErrCorrupt = errors.New("codec: corrupt data")
+	// ErrTooLarge reports valid data whose decoding needs more scratch
+	// memory than Params.MaxBytes allows (decoded image buffers, unwrapped
+	// LERC streams, zstd windows). The data is not corrupt.
+	ErrTooLarge = errors.New("codec: exceeds memory limit")
 	// ErrUnsupported reports valid data using a codec feature that is not
 	// implemented (for example 12-bit JPEG).
 	ErrUnsupported = errors.New("codec: unsupported feature")
@@ -123,6 +129,19 @@ var (
 
 func unsupported(name string, format string, args ...any) error {
 	return fmt.Errorf("%w: %s: %s", ErrUnsupported, name, fmt.Sprintf(format, args...))
+}
+
+func tooLarge(name string, format string, args ...any) error {
+	return fmt.Errorf("%w: %s: %s", ErrTooLarge, name, fmt.Sprintf(format, args...))
+}
+
+// zstdFailure classifies an error of the zstd decoder: a window or output
+// above the configured limit is ErrTooLarge, anything else is corrupt data.
+func zstdFailure(name string, err error) error {
+	if errors.Is(err, zstd.ErrWindowSizeExceeded) || errors.Is(err, zstd.ErrDecoderSizeExceeded) {
+		return tooLarge(name, "%v", err)
+	}
+	return corrupt(name, "%v", err)
 }
 
 func corrupt(name string, format string, args ...any) error {

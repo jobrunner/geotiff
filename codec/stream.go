@@ -49,6 +49,9 @@ func readFull(r io.Reader, dst []byte, name string) error {
 	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil
 	}
+	if name == "zstd" {
+		return zstdFailure(name, err)
+	}
 	return corrupt(name, "%v", err)
 }
 

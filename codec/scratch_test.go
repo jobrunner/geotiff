@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"image"
 	"image/jpeg"
 	"runtime"
@@ -114,8 +115,8 @@ func TestJPEGDimensionsBounded(t *testing.T) {
 	p := &Params{Width: 16, Height: 16, SamplesPerPixel: 1, BitsPerSample: 8, MaxBytes: 16 << 20}
 	decodeErr := error(nil)
 	n := allocated(func() { decodeErr = decodeJPEG(make([]byte, 256), src, p) })
-	if decodeErr == nil {
-		t.Fatal("no error")
+	if !errors.Is(decodeErr, ErrCorrupt) {
+		t.Fatalf("error %v, want ErrCorrupt (image larger than its block)", decodeErr)
 	}
 	if n > 16<<20 {
 		t.Errorf("rejecting the image allocated %d bytes, want at most 16 MiB", n)
@@ -142,8 +143,8 @@ func TestLERCUnwrapBounded(t *testing.T) {
 	for kind, src := range map[uint32][]byte{1: def.Bytes(), 2: zenc.EncodeAll(big, nil)} {
 		var unwrapErr error
 		n := allocated(func() { _, unwrapErr = unwrapLERC(src, kind, &Params{MaxBytes: 1 << 20}) })
-		if unwrapErr == nil {
-			t.Errorf("kind %d: no error", kind)
+		if !errors.Is(unwrapErr, ErrTooLarge) || errors.Is(unwrapErr, ErrCorrupt) {
+			t.Errorf("kind %d: error %v, want ErrTooLarge", kind, unwrapErr)
 		}
 		if n > 6<<20 {
 			t.Errorf("kind %d: allocated %d bytes, want at most 6 MiB", kind, n)
@@ -217,8 +218,8 @@ func TestJPEGProgressiveBounded(t *testing.T) {
 	dst := make([]byte, 1024*1024*3)
 	decodeErr := error(nil)
 	n := allocated(func() { decodeErr = decodeJPEG(dst, src, p) })
-	if decodeErr == nil {
-		t.Fatal("no error")
+	if !errors.Is(decodeErr, ErrTooLarge) || errors.Is(decodeErr, ErrCorrupt) {
+		t.Fatalf("error %v, want ErrTooLarge", decodeErr)
 	}
 	if n > 4<<20 {
 		t.Errorf("rejecting the frame allocated %d bytes, want at most 4 MiB", n)
@@ -240,11 +241,37 @@ func TestLERCUnwrapZSTDFrames(t *testing.T) {
 		t.Fatalf("one frame: %d bytes, error %v", len(out), err)
 	}
 	two := append(append([]byte(nil), one...), one...)
-	if _, err := unwrapLERC(two, 2, &Params{MaxBytes: 768 << 10}); err == nil {
-		t.Fatal("two frames above the limit: no error")
+	if _, err := unwrapLERC(two, 2, &Params{MaxBytes: 768 << 10}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("two frames above the limit: error %v, want ErrTooLarge", err)
 	}
 	out, err = unwrapLERC(two, 2, &Params{MaxBytes: 2 << 20})
 	if err != nil || len(out) != 2*len(half) {
 		t.Fatalf("two frames: %d bytes, error %v", len(out), err)
+	}
+}
+
+// TestZSTDWindowErrTooLarge decodes a stream that needs a 8 MiB window
+// into a block with a 1 MiB limit: valid data, reported as ErrTooLarge.
+func TestZSTDWindowErrTooLarge(t *testing.T) {
+	var buf bytes.Buffer
+	zw, err := zstd.NewWriter(&buf, zstd.WithWindowSize(8<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := make([]byte, 1<<20)
+	for i := range chunk {
+		chunk[i] = byte(i * 7 % 253)
+	}
+	for i := 0; i < 16; i++ {
+		if _, err := zw.Write(chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err = decodeZSTD(make([]byte, 4096), buf.Bytes(), &Params{MaxBytes: 1 << 20})
+	if !errors.Is(err, ErrTooLarge) || errors.Is(err, ErrCorrupt) {
+		t.Fatalf("error %v, want ErrTooLarge", err)
 	}
 }

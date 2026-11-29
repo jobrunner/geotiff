@@ -192,10 +192,13 @@ func unwrapLERC(src []byte, kind uint32, p *Params) ([]byte, error) {
 	}
 	out, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
-		return nil, corrupt("lerc", "%s: %v", map[uint32]string{1: "deflate", 2: "zstd"}[kind], err)
+		if kind == 2 {
+			return nil, zstdFailure("lerc", err)
+		}
+		return nil, corrupt("lerc", "deflate: %v", err)
 	}
 	if int64(len(out)) > limit {
-		return nil, corrupt("lerc", "unwrapped stream exceeds %d bytes", limit)
+		return nil, tooLarge("lerc", "unwrapped stream exceeds %d bytes", limit)
 	}
 	return out, nil
 }
