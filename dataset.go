@@ -413,8 +413,8 @@ func (ds *Dataset) Close() error {
 // recovery is reported each time the block is decoded: once while the
 // block stays in the cache, again after it was evicted, and on every read
 // without a cache (NewCache(0)). The first 32 recoveries are listed; when
-// more occurred, a final entry "N more recoveries not listed" counts the
-// rest, so the result has at most 33 entries. The result is a copy; it is
+// more occurred, a final entry "N more recoveries not listed" ("1 more
+// recovery not listed" for one) counts the rest, so the result has at most 33 entries. The result is a copy; it is
 // nil when nothing was recovered. Diagnostics is safe for concurrent use.
 func (ds *Dataset) Diagnostics() []string {
 	ds.diagMu.Lock()
@@ -424,7 +424,11 @@ func (ds *Dataset) Diagnostics() []string {
 	}
 	out := append([]string(nil), ds.diags...)
 	if ds.diagsDropped > 0 {
-		out = append(out, fmt.Sprintf("%d more recoveries not listed", ds.diagsDropped))
+		noun := "recoveries"
+		if ds.diagsDropped == 1 {
+			noun = "recovery"
+		}
+		out = append(out, fmt.Sprintf("%d more %s not listed", ds.diagsDropped, noun))
 	}
 	return out
 }

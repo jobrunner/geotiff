@@ -156,6 +156,13 @@ func TestStrictCCITTDiagnostic(t *testing.T) {
 
 func TestDiagnosticsBounded(t *testing.T) {
 	ds := openBuilt(t, buildTIFF(t, testIFD{w: 4, h: 4, spp: 1, bits: 8, photometric: 1}))
+	for i := 0; i < maxDiagnostics+1; i++ {
+		ds.addDiagnostic(fmt.Sprintf("entry %d", i))
+	}
+	if d := ds.Diagnostics(); len(d) != maxDiagnostics+1 || d[maxDiagnostics] != "1 more recovery not listed" {
+		t.Fatalf("one recovery beyond the limit: last entry %q, want %q", d[len(d)-1], "1 more recovery not listed")
+	}
+	ds = openBuilt(t, buildTIFF(t, testIFD{w: 4, h: 4, spp: 1, bits: 8, photometric: 1}))
 	var wg sync.WaitGroup
 	for i := 0; i < 40; i++ {
 		wg.Add(1)

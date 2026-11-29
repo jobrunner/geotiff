@@ -103,7 +103,7 @@ bytes that exist; CCITT fax data is decoded as far as possible.
 was recovered. A recovery is listed each time its block is decoded, so a
 block that was evicted from the cache and decoded again is listed again.
 The first 32 recoveries are listed; a final entry "N more recoveries not
-listed" counts the rest. With `WithStrictDecoding` the read of the block
+listed" ("1 more recovery not listed" for one) counts the rest. With `WithStrictDecoding` the read of the block
 fails with an error matching `ErrFormat` instead. Strict mode also rejects
 CCITT Group 3 data without EOL codes, which libtiff 4.7.1 and later decodes
 with a warning.
