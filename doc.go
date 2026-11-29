@@ -37,9 +37,10 @@
 // transparency mask is 0, the alpha band is 0, or every band except the
 // alpha band equals the nodata value. The LERC validity mask also applies to
 // integer data, where GDAL ignores it. The alpha band is never compared with
-// the nodata value. A NaN nodata value matches every NaN; Int64 and Uint64
-// samples are compared as integers with the exact nodata value (see
-// WithNoDataInt64 and WithNoDataUint64). Point queries, windows, polygon
+// the nodata value, except under WithoutMask, where no band is treated as
+// alpha and every band is compared. A NaN nodata value matches every NaN;
+// Int64 and Uint64 samples are compared as integers with the exact nodata
+// value (see WithNoDataInt64 and WithNoDataUint64). Point queries, windows, polygon
 // queries and package tile apply the same rules to the same pixel.
 //
 // Values are the raw band samples as float64. GDAL scale and offset are

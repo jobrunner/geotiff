@@ -133,7 +133,9 @@ func WithIgnorePixelIsPoint() Option { return func(o *options) { o.ignorePixelIs
 
 // WithoutMask disables the use of internal transparency masks and alpha
 // bands when deciding whether a sample is valid. LERC validity masks still
-// apply.
+// apply. The alpha band then counts as an ordinary band, also for the
+// nodata rule: it is compared with the nodata value like every other band,
+// and AlphaBand returns -1.
 func WithoutMask() Option { return func(o *options) { o.noMask = true } }
 
 // WithMaxBlockBytes bounds the size in bytes of a single strip or tile, both
