@@ -7,7 +7,9 @@
 // tile covers, and resamples it with nearest neighbour into the tile. The
 // mapping from tile pixels to raster pixels is computed exactly on a coarse
 // grid and interpolated in between (like GDAL's approximate transformer),
-// with an exact per-pixel fallback near the edge of a projection's domain.
+// with an exact per-pixel fallback near the edge of a projection's domain
+// and, for rasters in 0..360 longitudes, in grid cells whose nodes use
+// longitudes shifted by 360 degrees differently.
 package tile
 
 import (
@@ -21,6 +23,7 @@ import (
 	"sync"
 
 	"github.com/jobrunner/geotiff"
+	"github.com/jobrunner/geotiff/crs"
 )
 
 // earthRadius is the radius of the Web Mercator sphere (EPSG:3857).
@@ -104,29 +107,66 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 		return nil, false, fmt.Errorf("tile: size %d is below the minimum of %d", size, MinSize)
 	}
 	ds := r.DS
-	if _, err := ds.Projection(); err != nil {
+	proj, err := ds.Projection()
+	if err != nil {
 		return nil, false, fmt.Errorf("tile: dataset cannot be projected: %w", err)
 	}
 	minX, minY, maxX, _ := Bounds(z, x, y)
 	res := (maxX - minX) / float64(size)
+	west, _, east, _ := LonLatBounds(z, x, y)
+	m := newMapper(ds, proj, west, east)
+	W, H := m.w, m.h
 
-	// Raster pixel coordinates (full resolution) of the grid nodes.
+	// Raster pixel coordinates (full resolution) of the grid nodes and the
+	// longitude branch each node used.
 	n := size/gridStep + 1
 	gc := make([]float64, n*n)
 	gr := make([]float64, n*n)
-	cMin, rMin, cMax, rMax := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
+	gb := make([]int, n*n)
+	nodeLonLat := func(i, j int) (float64, float64) {
+		return mercatorToLonLat(minX+float64(i*gridStep)*res, minY+float64(size-j*gridStep)*res)
+	}
+	var ext [branches]extent
+	for b := range ext {
+		ext[b] = emptyExtent()
+	}
 	for j := 0; j < n; j++ {
 		for i := 0; i < n; i++ {
-			c, rr := r.toPixel(minX+float64(i*gridStep)*res, minY+float64(size-j*gridStep)*res)
-			gc[j*n+i], gr[j*n+i] = c, rr
+			lon, lat := nodeLonLat(i, j)
+			c, rr, b := m.pixel(lon, lat)
+			gc[j*n+i], gr[j*n+i], gb[j*n+i] = c, rr, b
 			if !math.IsNaN(c) {
-				cMin, cMax = math.Min(cMin, c), math.Max(cMax, c)
-				rMin, rMax = math.Min(rMin, rr), math.Max(rMax, rr)
+				ext[b].add(c, rr)
 			}
 		}
 	}
-	W, H := float64(ds.Width()), float64(ds.Height())
-	if math.IsInf(cMin, 1) || cMax < 0 || rMax < 0 || cMin > W || rMin > H {
+	// Cells whose nodes use different branches are mapped per pixel, and
+	// each of their pixels can take either branch: both windows include
+	// the cell's corners in both branches.
+	for j := 0; j+1 < n; j++ {
+		for i := 0; i+1 < n; i++ {
+			if !splitCell(gc, gb, j*n+i, j*n+i+1, (j+1)*n+i, (j+1)*n+i+1) {
+				continue
+			}
+			for _, k := range [4][2]int{{i, j}, {i + 1, j}, {i, j + 1}, {i + 1, j + 1}} {
+				lon, lat := nodeLonLat(k[0], k[1])
+				for b := range ext {
+					if c, rr, ok := m.at(lon, lat, b); ok {
+						ext[b].add(c, rr)
+					}
+				}
+			}
+		}
+	}
+	area := 0.0
+	for b := range ext {
+		if !ext[b].overlaps(W, H) {
+			ext[b] = emptyExtent()
+			continue
+		}
+		area += (ext[b].cMax - ext[b].cMin) * (ext[b].rMax - ext[b].rMin)
+	}
+	if !ext[primary].overlaps(W, H) && !ext[shifted].overlaps(W, H) {
 		return nil, true, nil
 	}
 
@@ -135,6 +175,9 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 	for j := 0; j < n; j++ {
 		for i := 0; i+1 < n; i++ {
 			a, b := j*n+i, j*n+i+1
+			if gb[a] != gb[b] {
+				continue
+			}
 			if d := math.Hypot(gc[b]-gc[a], gr[b]-gr[a]) / gridStep; d > 0 && !math.IsNaN(d) {
 				scale = math.Min(scale, d)
 			}
@@ -144,26 +187,38 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 		scale = 1
 	}
 
-	// Window of the chosen overview covered by the tile. Coordinates are
-	// scaled into the overview's pixel grid, as GDAL's warper does.
-	level := r.overview(scale, cMax-cMin, rMax-rMin)
+	// Windows of the chosen overview covered by the tile, one per
+	// longitude branch. Coordinates are scaled into the overview's pixel
+	// grid, as GDAL's warper does.
+	level := r.overview(scale, area)
 	ow, oh := ds.OverviewSize(level)
 	fx, fy := float64(ow)/W, float64(oh)/H
-	c0 := max(0, int(math.Floor(cMin*fx))-1)
-	r0 := max(0, int(math.Floor(rMin*fy))-1)
-	c1 := min(ow, int(math.Ceil(cMax*fx))+1)
-	r1 := min(oh, int(math.Ceil(rMax*fy))+1)
-	if c0 >= c1 || r0 >= r1 {
-		return nil, true, nil
+	var wins [branches]geotiff.Window
+	var srcs [branches]*geotiff.Raster
+	for b, e := range ext {
+		if !e.overlaps(W, H) {
+			continue
+		}
+		c0 := max(0, int(math.Floor(e.cMin*fx))-1)
+		r0 := max(0, int(math.Floor(e.rMin*fy))-1)
+		c1 := min(ow, int(math.Ceil(e.cMax*fx))+1)
+		r1 := min(oh, int(math.Ceil(e.rMax*fy))+1)
+		if c0 >= c1 || r0 >= r1 {
+			continue
+		}
+		wins[b] = geotiff.Window{Col: c0, Row: r0, Width: c1 - c0, Height: r1 - r0}
+		src, err := ds.ReadOverviewWindow(ctx, level, wins[b])
+		if err != nil {
+			return nil, false, err
+		}
+		srcs[b] = src
 	}
-	win := geotiff.Window{Col: c0, Row: r0, Width: c1 - c0, Height: r1 - r0}
-	src, err := ds.ReadOverviewWindow(ctx, level, win)
-	if err != nil {
-		return nil, false, err
+	if srcs[primary] == nil && srcs[shifted] == nil {
+		return nil, true, nil
 	}
 
 	img = image.NewNRGBA(image.Rect(0, 0, size, size))
-	vals := make([]float64, src.Bands)
+	var vals []float64
 	painted := false
 	for py := 0; py < size; py++ {
 		gj := min((py*2+1)/(2*gridStep), n-2)
@@ -173,8 +228,10 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 			tx := (float64(px)+0.5)/gridStep - float64(gi)
 			a, b, c, d := gj*n+gi, gj*n+gi+1, (gj+1)*n+gi, (gj+1)*n+gi+1
 			var col, row float64
-			if math.IsNaN(gc[a]) || math.IsNaN(gc[b]) || math.IsNaN(gc[c]) || math.IsNaN(gc[d]) {
-				col, row = r.toPixel(minX+(float64(px)+0.5)*res, minY+(float64(size-py)-0.5)*res)
+			br := gb[a]
+			if math.IsNaN(gc[a]) || math.IsNaN(gc[b]) || math.IsNaN(gc[c]) || math.IsNaN(gc[d]) ||
+				splitCell(gc, gb, a, b, c, d) {
+				col, row, br = m.pixel(mercatorToLonLat(minX+(float64(px)+0.5)*res, minY+(float64(size-py)-0.5)*res))
 				if math.IsNaN(col) {
 					continue
 				}
@@ -183,6 +240,10 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 				row = (1-ty)*((1-tx)*gr[a]+tx*gr[b]) + ty*((1-tx)*gr[c]+tx*gr[d])
 			}
 			if col < 0 || row < 0 || col >= W || row >= H {
+				continue
+			}
+			src, win := srcs[br], wins[br]
+			if src == nil {
 				continue
 			}
 			wx := int(math.Floor(col*fx)) - win.Col
@@ -198,6 +259,9 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 			if ds.NoDataAt(src, wx, wy) {
 				continue
 			}
+			if vals == nil {
+				vals = make([]float64, src.Bands)
+			}
 			for k := range vals {
 				vals[k] = src.At(wx, wy, k)
 			}
@@ -210,44 +274,148 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 	return img, !painted, nil
 }
 
-// toPixel maps a Web Mercator coordinate to fractional full resolution
-// raster pixel coordinates, or NaN where the CRS cannot represent it.
-func (r *Renderer) toPixel(mx, my float64) (float64, float64) {
-	lon, lat := mercatorToLonLat(mx, my)
-	c, rr, ok := r.lonLatToPixel(lon, lat)
-	if alt, wrap := r.DS.AlternateLongitude(lon); wrap && !r.inRaster(c, rr, ok) {
-		// Rasters in 0..360 longitudes, as in Dataset.SampleLonLat.
-		if c2, r2, ok2 := r.lonLatToPixel(alt, lat); r.inRaster(c2, r2, ok2) {
-			return c2, r2
+// Longitude branches of a tile point: the longitude itself, or the
+// longitude shifted by 360 degrees for rasters in 0..360 longitudes (see
+// [geotiff.Dataset.AlternateLongitude]).
+const (
+	primary  = 0
+	shifted  = 1
+	branches = 2
+	perPoint = -1 // mapper.fixed: choose the branch for every point
+)
+
+// splitCell reports whether the grid nodes a, b, c, d of one cell that are
+// not NaN use different longitude branches.
+func splitCell(gc []float64, gb []int, a, b, c, d int) bool {
+	first := -1
+	for _, k := range [4]int{a, b, c, d} {
+		if math.IsNaN(gc[k]) {
+			continue
+		}
+		if first < 0 {
+			first = gb[k]
+		} else if gb[k] != first {
+			return true
 		}
 	}
-	if !ok {
-		return math.NaN(), math.NaN()
-	}
-	return c, rr
+	return false
 }
 
-func (r *Renderer) lonLatToPixel(lon, lat float64) (c, rr float64, ok bool) {
-	x, y, err := r.DS.FromLonLat(lon, lat)
+// extent is a bounding box in full resolution raster pixels.
+type extent struct{ cMin, rMin, cMax, rMax float64 }
+
+func emptyExtent() extent {
+	return extent{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+}
+
+func (e *extent) add(c, r float64) {
+	e.cMin, e.cMax = math.Min(e.cMin, c), math.Max(e.cMax, c)
+	e.rMin, e.rMax = math.Min(e.rMin, r), math.Max(e.rMax, r)
+}
+
+// overlaps reports whether e is not empty and touches the raster of w x h
+// pixels.
+func (e extent) overlaps(w, h float64) bool {
+	return !math.IsInf(e.cMin, 1) && e.cMax >= 0 && e.rMax >= 0 && e.cMin <= w && e.rMin <= h
+}
+
+// mapper maps WGS 84 locations of one tile to raster pixels. The dataset's
+// projection, longitude wrap and extent are looked up once per tile.
+type mapper struct {
+	ds   *geotiff.Dataset
+	proj crs.Projection
+	w, h float64
+	// fixed is the branch used for every point of the tile, or perPoint
+	// when the tile covers raster pixels in both branches.
+	fixed int
+}
+
+// newMapper returns the mapper for a tile spanning west..east degrees. For
+// a dataset in 0..360 longitudes it fixes the branch for the whole tile
+// when only one branch overlaps the raster's longitude extent, so that
+// neighbouring grid nodes never use different branches.
+func newMapper(ds *geotiff.Dataset, proj crs.Projection, west, east float64) *mapper {
+	m := &mapper{ds: ds, proj: proj, w: float64(ds.Width()), h: float64(ds.Height()), fixed: primary}
+	if _, wrap := ds.AlternateLongitude(0); !wrap {
+		return m
+	}
+	bb, err := ds.Bounds()
+	if err != nil {
+		return m
+	}
+	overlap := func(a, b float64) bool { return min(b, bb.MaxX)-max(a, bb.MinX) > 0 }
+	p := overlap(west, east)
+	// Shifted: longitudes <= 0 move east by 360, longitudes > 0 west.
+	s := overlap(west+360, min(east, 0)+360) || overlap(max(west, 0)-360, east-360)
+	switch {
+	case p && !s:
+		m.fixed = primary
+	case s && !p:
+		m.fixed = shifted
+	default:
+		m.fixed = perPoint
+	}
+	return m
+}
+
+// at maps (lon, lat) to fractional full resolution raster pixel
+// coordinates using branch b. ok is false where the CRS cannot represent
+// the location.
+func (m *mapper) at(lon, lat float64, b int) (c, r float64, ok bool) {
+	if b == shifted {
+		if lon > 0 {
+			lon -= 360
+		} else {
+			lon += 360
+		}
+	}
+	x, y, err := m.proj.FromWGS84(lon, lat)
 	if err != nil {
 		return 0, 0, false
 	}
-	c, rr, err = r.DS.ToPixel(x, y)
-	if err != nil || math.IsNaN(c) || math.IsNaN(rr) {
+	c, r, err = m.ds.ToPixel(x, y)
+	if err != nil || math.IsNaN(c) || math.IsNaN(r) {
 		return 0, 0, false
 	}
-	return c, rr, true
+	return c, r, true
 }
 
-func (r *Renderer) inRaster(c, rr float64, ok bool) bool {
-	return ok && c >= 0 && rr >= 0 && c < float64(r.DS.Width()) && rr < float64(r.DS.Height())
+// inRaster reports whether pixel coordinates (c, r) lie inside the raster.
+func (m *mapper) inRaster(c, r float64) bool {
+	return c >= 0 && r >= 0 && c < m.w && r < m.h
+}
+
+// pixel maps (lon, lat) to fractional full resolution raster pixel
+// coordinates and returns the branch used. Without a fixed branch it takes
+// the shifted longitude when only that one lies inside the raster, as
+// Dataset.SampleLonLat does. The coordinates are NaN where the CRS cannot
+// represent the location.
+func (m *mapper) pixel(lon, lat float64) (c, r float64, b int) {
+	if m.fixed != perPoint {
+		c, r, ok := m.at(lon, lat, m.fixed)
+		if !ok {
+			return math.NaN(), math.NaN(), m.fixed
+		}
+		return c, r, m.fixed
+	}
+	c, r, ok := m.at(lon, lat, primary)
+	if ok && m.inRaster(c, r) {
+		return c, r, primary
+	}
+	if c2, r2, ok2 := m.at(lon, lat, shifted); ok2 && m.inRaster(c2, r2) {
+		return c2, r2, shifted
+	}
+	if !ok {
+		return math.NaN(), math.NaN(), primary
+	}
+	return c, r, primary
 }
 
 // overview chooses the coarsest overview that is still at least as fine
 // as scale source pixels per tile pixel (GDAL's choice for warping), but
 // never one that would need more than MaxWindow pixels for the tile's
-// extent of spanW x spanH full resolution pixels.
-func (r *Renderer) overview(scale, spanW, spanH float64) int {
+// windows of area full resolution pixels in total.
+func (r *Renderer) overview(scale, area float64) int {
 	maxPix := r.MaxWindow
 	if maxPix <= 0 {
 		maxPix = 4096 * 4096
@@ -264,7 +432,7 @@ func (r *Renderer) overview(scale, spanW, spanH float64) int {
 	for level < n {
 		ow, oh := ds.OverviewSize(level)
 		fx, fy := float64(ow)/float64(ds.Width()), float64(oh)/float64(ds.Height())
-		if spanW*fx*spanH*fy <= float64(maxPix) {
+		if area*fx*fy <= float64(maxPix) {
 			break
 		}
 		level++

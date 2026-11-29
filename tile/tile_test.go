@@ -144,12 +144,12 @@ func TestOverviewChoice(t *testing.T) {
 		scale float64
 		want  int
 	}{{0.5, 0}, {1, 0}, {1.9, 0}, {2, 1}, {3.9, 1}, {4, 2}, {100, 2}} {
-		if got := r.overview(c.scale, 10, 10); got != c.want {
+		if got := r.overview(c.scale, 10*10); got != c.want {
 			t.Errorf("scale %v: level %d, want %d", c.scale, got, c.want)
 		}
 	}
 	r.MaxWindow = 100
-	if got := r.overview(1, 256, 200); got != 2 {
+	if got := r.overview(1, 256*200); got != 2 {
 		t.Errorf("MaxWindow not honoured: level %d", got)
 	}
 }
@@ -317,5 +317,87 @@ func TestRenderUInt64NoDataExact(t *testing.T) {
 		if empty != c.wantEmpty {
 			t.Errorf("pixel %d: empty=%v, want %v", c.v, empty, c.wantEmpty)
 		}
+	}
+}
+
+// columnRaster is a geographic UInt16 raster of 1 degree pixels whose value
+// is the column index, with the upper left corner at (west, 80).
+func columnRaster(t *testing.T, west float64) *geotiff.Dataset {
+	t.Helper()
+	const w, h = 360, 160
+	data := make([]byte, 0, 2*w*h)
+	for range h {
+		for c := range w {
+			data = binary.LittleEndian.AppendUint16(data, uint16(c))
+		}
+	}
+	return synth{w: w, h: h, bits: 16, format: 1, pixel: []byte{0, 0}, data: data,
+		west: west, north: 80, res: 1, geographic: true}.open(t)
+}
+
+// TestRenderLongitudeWrap compares every pixel of tiles near the ends of
+// rasters in 0..360 and -190..170 longitudes, and of a raster in -180..180,
+// with SampleLonLat at the pixel centre. The value of each pixel is its
+// column, so a pixel taken from the wrong longitude has the wrong colour.
+func TestRenderLongitudeWrap(t *testing.T) {
+	type tileID struct{ z, x, y int }
+	cases := []struct {
+		name  string
+		west  float64
+		tiles []tileID
+	}{
+		// Tiles x = 2^(z-1)-1 end at longitude 0, the west edge of the
+		// raster; their pixels lie at 348..360 degrees. Tile 3/2/3 lies
+		// inside 180..360 and z0 covers both ends of the raster.
+		{"0..360", 0, []tileID{{0, 0, 0}, {1, 0, 0}, {3, 3, 3}, {6, 31, 29}, {3, 2, 3}, {3, 4, 3}}},
+		{"-190..170", -190, []tileID{{1, 1, 0}, {3, 7, 3}, {6, 62, 29}, {6, 63, 29}, {3, 0, 3}}},
+		{"-180..180", -180, []tileID{{1, 0, 0}, {3, 0, 3}, {3, 7, 3}, {6, 0, 29}, {6, 63, 29}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ds := columnRaster(t, c.west)
+			r := &Renderer{DS: ds, Colors: greyLevels{}}
+			for _, tl := range c.tiles {
+				img, _, err := r.Render(bg, tl.z, tl.x, tl.y)
+				if err != nil {
+					t.Fatal(err)
+				}
+				minX, _, maxX, maxY := Bounds(tl.z, tl.x, tl.y)
+				res := (maxX - minX) / 256
+				diff, painted := 0, 0
+				for py := 0; py < 256; py++ {
+					for px := 0; px < 256; px++ {
+						lon, lat := mercatorToLonLat(minX+(float64(px)+0.5)*res, maxY-(float64(py)+0.5)*res)
+						s, err := ds.SampleLonLat(bg, lon, lat)
+						if err != nil {
+							t.Fatal(err)
+						}
+						var want color.NRGBA
+						if s.Status == geotiff.Valid {
+							want, _ = greyLevels{}.Color(s.Values)
+						}
+						got := img.NRGBAAt(px, py)
+						if got.A != 0 {
+							painted++
+						}
+						if got != want {
+							if diff == 0 {
+								t.Logf("%d/%d/%d: first difference at pixel (%d, %d), lon %.4f: got %v, want %v",
+									tl.z, tl.x, tl.y, px, py, lon, got, want)
+							}
+							diff++
+						}
+					}
+				}
+				// Columns are linear in longitude, so only pixels at the
+				// raster's north and south edges (interpolated rows) may
+				// differ: at most two tile rows. Before the per-cell branch
+				// choice, 3184 to 4864 pixels differed.
+				if diff > 2*256 || painted == 0 {
+					t.Errorf("%d/%d/%d: %d of 65536 pixels differ from SampleLonLat (%d painted)",
+						tl.z, tl.x, tl.y, diff, painted)
+				}
+			}
+		})
 	}
 }
