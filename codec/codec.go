@@ -91,9 +91,10 @@ type Params struct {
 	// recovery, for example "deflate stream ended after 3000 of 4096
 	// bytes, rest filled with zeros". Reporting does not change what the
 	// decoder writes to dst. A caller that needs intact data treats a
-	// non-empty Recovered as an error. The built-in decoders report output shorter
-	// than dst and the diagnostics of the CCITT decoder; third-party
-	// decoders may leave the field alone.
+	// non-empty Recovered as an error. The built-in decoders report output
+	// shorter than dst (for JPEG and WebP: an image with fewer columns or
+	// rows than the block) and the diagnostics of the CCITT decoder;
+	// third-party decoders may leave the field alone.
 	Recovered []string
 }
 

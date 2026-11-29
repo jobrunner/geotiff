@@ -108,6 +108,9 @@ func decodeWebP(dst, src []byte, p *Params) error {
 }
 
 // copyImage writes a decoded image into dst as interleaved 8-bit samples.
+// An image with fewer columns or rows than the block leaves the rest of
+// dst zero and is reported in p.Recovered (libtiff warns about such JPEG
+// data).
 func copyImage(dst []byte, img image.Image, p *Params, name string) error {
 	spp := p.SamplesPerPixel
 	b := img.Bounds()
@@ -115,6 +118,10 @@ func copyImage(dst []byte, img image.Image, p *Params, name string) error {
 	stride := p.Width * spp
 	if len(dst) < stride*p.Height {
 		return corrupt(name, "destination too small")
+	}
+	if w < p.Width || h < p.Height {
+		p.recovered("%s image of %dx%d pixels is smaller than the %dx%d block, rest filled with zeros",
+			name, b.Dx(), b.Dy(), p.Width, p.Height)
 	}
 	switch m := img.(type) {
 	case *image.Gray:
