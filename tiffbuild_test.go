@@ -17,6 +17,8 @@ type testIFD struct {
 	subIFDs         []testIFD
 	rawSubIFDs      []uint64 // offsets listed in the SubIFDs tag as they are
 	nodata          string   // GDAL_NODATA tag, omitted when empty
+	compression     uint16   // 0: uncompressed
+	strip           []byte   // stored strip bytes instead of the fill pattern
 }
 
 type testEntry struct {
@@ -84,7 +86,14 @@ func writeTestIFD(t testing.TB, buf *bytes.Buffer, d testIFD) int {
 			}
 		}
 	}
+	if d.strip != nil {
+		px, n = d.strip, len(d.strip)
+	}
 	buf.Write(px)
+	compression := uint64(1)
+	if d.compression != 0 {
+		compression = uint64(d.compression)
+	}
 	rep := func(v uint64) []uint64 {
 		out := make([]uint64, d.spp)
 		for i := range out {
@@ -97,7 +106,7 @@ func writeTestIFD(t testing.TB, buf *bytes.Buffer, d testIFD) int {
 		{TagImageWidth, uint16(TypeLong), []uint64{uint64(d.w)}},
 		{TagImageLength, uint16(TypeLong), []uint64{uint64(d.h)}},
 		{TagBitsPerSample, uint16(TypeShort), rep(uint64(d.bits))},
-		{TagCompression, uint16(TypeShort), []uint64{1}},
+		{TagCompression, uint16(TypeShort), []uint64{compression}},
 		{TagPhotometricInterpretation, uint16(TypeShort), []uint64{uint64(d.photometric)}},
 		{TagStripOffsets, uint16(TypeLong), []uint64{uint64(dataOff)}},
 		{TagSamplesPerPixel, uint16(TypeShort), []uint64{uint64(d.spp)}},

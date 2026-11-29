@@ -11,8 +11,9 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-func decodePackBits(dst, src []byte, _ *Params) error {
+func decodePackBits(dst, src []byte, p *Params) error {
 	out, i := 0, 0
+	defer func() { shortStream(p, "packbits", out, dst) }()
 	for i < len(src) && out < len(dst) {
 		n := int(int8(src[i]))
 		i++
@@ -43,10 +44,11 @@ var zlibPool sync.Pool
 
 // readFull fills dst from r. Running out of input early is not an error:
 // writers occasionally store fewer bytes than the block size, and libtiff
-// treats that as zero padding.
-func readFull(r io.Reader, dst []byte, name string) error {
-	_, err := io.ReadFull(r, dst)
+// treats that as zero padding. It is reported in p.Recovered.
+func readFull(r io.Reader, dst []byte, name string, p *Params) error {
+	n, err := io.ReadFull(r, dst)
 	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		shortStream(p, name, n, dst)
 		return nil
 	}
 	if name == "zstd" {
@@ -55,7 +57,7 @@ func readFull(r io.Reader, dst []byte, name string) error {
 	return corrupt(name, "%v", err)
 }
 
-func decodeDeflate(dst, src []byte, _ *Params) error {
+func decodeDeflate(dst, src []byte, p *Params) error {
 	br := bytes.NewReader(src)
 	if len(src) >= 2 && src[0]&0x0f == 8 && (uint16(src[0])<<8|uint16(src[1]))%31 == 0 {
 		var zr io.ReadCloser
@@ -70,14 +72,14 @@ func decodeDeflate(dst, src []byte, _ *Params) error {
 				return corrupt("deflate", "%v", err)
 			}
 		}
-		err := readFull(zr, dst, "deflate")
+		err := readFull(zr, dst, "deflate", p)
 		zlibPool.Put(zr)
 		return err
 	}
 	// Raw deflate stream without zlib wrapper.
 	fr := flate.NewReader(br)
 	defer func() { _ = fr.Close() }()
-	return readFull(fr, dst, "deflate")
+	return readFull(fr, dst, "deflate", p)
 }
 
 var (
@@ -104,19 +106,20 @@ func decodeZSTD(dst, src []byte, p *Params) error {
 	}
 	// With the cap limit DecodeAll writes into dst's array and never
 	// reallocates, so there is nothing to copy back.
-	_, err := zstdDec.DecodeAll(src, dst[:0:len(dst)])
-	if err != nil {
-		// More data than the block holds, or a damaged stream. The cap
-		// limit is reported as ErrDecoderSizeExceeded by the Go sequence
-		// decoder but as an unexported "output bigger than max block size"
-		// error by the amd64 assembly decoder, so the error cannot tell
-		// the cases apart portably. Decode the start like libtiff,
-		// streaming (only the window is allocated, the output stops at
-		// len(dst)); the streaming decoder reports damage and window
-		// overruns with its exported errors on every architecture.
-		return decodeZSTDStream(dst, src, p)
+	out, err := zstdDec.DecodeAll(src, dst[:0:len(dst)])
+	if err == nil {
+		shortStream(p, "zstd", len(out), dst)
+		return nil
 	}
-	return nil
+	// More data than the block holds, or a damaged stream. The cap
+	// limit is reported as ErrDecoderSizeExceeded by the Go sequence
+	// decoder but as an unexported "output bigger than max block size"
+	// error by the amd64 assembly decoder, so the error cannot tell
+	// the cases apart portably. Decode the start like libtiff,
+	// streaming (only the window is allocated, the output stops at
+	// len(dst)); the streaming decoder reports damage and window
+	// overruns with its exported errors on every architecture.
+	return decodeZSTDStream(dst, src, p)
 }
 
 // decodeZSTDStream fills dst with the start of a stream that holds more
@@ -132,5 +135,5 @@ func decodeZSTDStream(dst, src []byte, p *Params) error {
 		return corrupt("zstd", "%v", err)
 	}
 	defer zr.Close()
-	return readFull(zr, dst, "zstd")
+	return readFull(zr, dst, "zstd", p)
 }
