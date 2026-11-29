@@ -75,7 +75,7 @@ func (img *Image) decodeBlock(ctx context.Context, idx int, nodata *float64, max
 	dt := img.dataType
 	outSize := img.blockW * rows * spp * dt.Size()
 	if outSize <= 0 || outSize > maxBytes || img.rawBlockBytes(rows) > maxBytes {
-		return nil, fmt.Errorf("%w: block of %d bytes exceeds the limit of %d (see WithMaxBlockSize and WithMaxOperationBytes)", ErrUnsupported, outSize, maxBytes)
+		return nil, fmt.Errorf("%w (%w): block of %d bytes exceeds the limit of %d (see WithMaxBlockSize and WithMaxOperationBytes)", ErrTooLarge, ErrUnsupported, outSize, maxBytes)
 	}
 	out := &block{w: img.blockW, h: rows, spp: spp, dt: dt, data: make([]byte, outSize)}
 
@@ -97,7 +97,7 @@ func (img *Image) decodeBlock(ctx context.Context, idx int, nodata *float64, max
 		cnt = uint64(img.f.size) - off // truncated file: decode what is there
 	}
 	if cnt > uint64(maxBytes) {
-		return nil, fmt.Errorf("%w: compressed block of %d bytes", ErrFormat, cnt)
+		return nil, fmt.Errorf("%w (%w): compressed block of %d bytes exceeds the limit of %d", ErrTooLarge, ErrFormat, cnt, maxBytes)
 	}
 	src := make([]byte, cnt)
 	if err := img.f.readAt(ctx, src, off); err != nil {
@@ -117,6 +117,9 @@ func (img *Image) decodeBlock(ctx context.Context, idx int, nodata *float64, max
 	params := img.codecParams(rows, nodata)
 	params.MaxBytes = maxBytes
 	if err := dec(raw, src, params); err != nil {
+		if errors.Is(err, codec.ErrTooLarge) {
+			return nil, fmt.Errorf("%w: decoding block %d: %v", ErrTooLarge, idx, err)
+		}
 		if errors.Is(err, codec.ErrUnsupported) {
 			return nil, fmt.Errorf("%w: decoding block %d: %v", ErrUnsupported, idx, err)
 		}

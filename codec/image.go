@@ -90,7 +90,7 @@ func checkImageSize(cfg image.Config, perPixel uint64, p *Params, name string) e
 		return nil
 	}
 	if n := uint64(cfg.Width) * uint64(cfg.Height) * perPixel; n > uint64(p.MaxBytes) {
-		return corrupt(name, "image of %dx%d pixels exceeds the block memory limit of %d bytes", cfg.Width, cfg.Height, p.MaxBytes)
+		return tooLarge(name, "image of %dx%d pixels exceeds the block memory limit of %d bytes", cfg.Width, cfg.Height, p.MaxBytes)
 	}
 	return nil
 }

@@ -79,7 +79,8 @@ func WithoutMask() Option { return func(o *options) { o.noMask = true } }
 
 // WithMaxBlockSize bounds the size in bytes of a single strip or tile, both
 // compressed and decoded (default 256 MiB). Blocks above the limit fail with
-// ErrUnsupported instead of allocating, which protects applications from
+// an error that matches both ErrTooLarge and ErrUnsupported (ErrFormat for a
+// compressed size) instead of allocating, which protects applications from
 // pathological files.
 func WithMaxBlockSize(n int) Option { return func(o *options) { o.maxBlockBytes = n } }
 
