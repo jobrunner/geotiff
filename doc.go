@@ -86,7 +86,9 @@
 // 512 MiB) and PolygonOptions.MaxPixels bound the cost of a single call.
 // Open fails with ErrTooLarge when the directories of a file need more than
 // min(256 MiB, max(16 MiB, 2 x file size)) bytes of tag values.
-// Every read takes a context.Context.
+// Every read takes a context.Context. Damaged block data is decoded as far
+// as possible and reported by Dataset.Diagnostics; WithStrictDecoding makes
+// it an error.
 //
 // # Related packages
 //

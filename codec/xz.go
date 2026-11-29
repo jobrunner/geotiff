@@ -16,7 +16,7 @@ import (
 // reader does not support. The container is therefore parsed here and only
 // the raw LZMA2 data is handed to package lzma; the delta filter is undone
 // afterwards. Integrity checks are not verified.
-func decodeLZMA(dst, src []byte, _ *Params) error {
+func decodeLZMA(dst, src []byte, p *Params) error {
 	if len(src) < 12 || !bytes.Equal(src[:6], []byte{0xFD, '7', 'z', 'X', 'Z', 0}) {
 		return corrupt("lzma", "missing xz stream header")
 	}
@@ -107,6 +107,7 @@ func decodeLZMA(dst, src []byte, _ *Params) error {
 		pos = (pos + 3) &^ 3
 		pos += checkSize
 	}
+	shortStream(p, "lzma", out, dst)
 	return nil
 }
 

@@ -85,13 +85,31 @@ type Params struct {
 	// Decoders without a mask leave the field alone. The caller passes a
 	// fresh Params for every block.
 	Valid []uint64
+
+	// Recovered is an output field. A decoder that tolerates damaged or
+	// incomplete data, as libtiff does, appends one description per
+	// recovery, for example "deflate stream ended after 3000 of 4096
+	// bytes, rest filled with zeros". Reporting does not change what the
+	// decoder writes to dst. A caller that needs intact data treats a
+	// non-empty Recovered as an error. The built-in decoders report output shorter
+	// than dst and the diagnostics of the CCITT decoder; third-party
+	// decoders may leave the field alone.
+	Recovered []string
+}
+
+// recovered appends a description to p.Recovered (p may be nil).
+func (p *Params) recovered(format string, args ...any) {
+	if p != nil {
+		p.Recovered = append(p.Recovered, fmt.Sprintf(format, args...))
+	}
 }
 
 // Decoder decompresses src into dst. len(dst) is the exact size of the
 // uncompressed block as libtiff would hand it to the predictor stage: rows
 // of Width*SamplesPerPixel*BitsPerSample bits, each padded to a byte
 // boundary. Decoders may produce fewer bytes than len(dst); the remainder is
-// left zeroed. A decoder must never write beyond len(dst) or retain dst.
+// left zeroed, and the built-in decoders report it in Params.Recovered. A
+// decoder must never write beyond len(dst) or retain dst.
 type Decoder func(dst, src []byte, p *Params) error
 
 var (
@@ -160,7 +178,17 @@ func init() {
 	Register(WebP, decodeWebP)
 }
 
-func decodeNone(dst, src []byte, _ *Params) error {
-	copy(dst, src)
+func decodeNone(dst, src []byte, p *Params) error {
+	if n := copy(dst, src); n < len(dst) {
+		p.recovered("uncompressed data ended after %d of %d bytes, rest filled with zeros", n, len(dst))
+	}
 	return nil
+}
+
+// shortStream reports a stream that ended after n of the len(dst) bytes of
+// the block.
+func shortStream(p *Params, name string, n int, dst []byte) {
+	if n < len(dst) {
+		p.recovered("%s stream ended after %d of %d bytes, rest filled with zeros", name, n, len(dst))
+	}
 }

@@ -22,7 +22,7 @@ type lzwTable struct {
 	length [lzwMaxCodes]uint16
 }
 
-func decodeLZW(dst, src []byte, _ *Params) error {
+func decodeLZW(dst, src []byte, p *Params) error {
 	oldStyle := len(src) >= 2 && src[0] == 0 && src[1]&1 != 0
 	t := new(lzwTable)
 	for i := 0; i < 256; i++ {
@@ -126,5 +126,6 @@ func decodeLZW(dst, src []byte, _ *Params) error {
 			width++
 		}
 	}
+	shortStream(p, "lzw", out, dst)
 	return nil
 }

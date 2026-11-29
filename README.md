@@ -90,9 +90,15 @@ ds, err := geotiff.Open(ctx, readerAt, size)           // any io.ReaderAt
 
 Options: `WithCache`, `WithNoData` (`WithNoDataInt64` and `WithNoDataUint64`
 for exact 64-bit integers), `WithIgnorePixelIsPoint`, `WithoutMask`,
-`WithMaxBlockBytes`, `WithMaxOperationBytes` and `WithHTTPOptions` (HTTP
-client, request headers such as `Authorization`, block size, cache size,
-retries).
+`WithMaxBlockBytes`, `WithMaxOperationBytes`, `WithStrictDecoding` and
+`WithHTTPOptions` (HTTP client, request headers such as `Authorization`,
+block size, cache size, retries).
+
+Damaged block data is decoded as far as possible by default, like libtiff
+and GDAL do: a compressed stream that ends early leaves the rest of the
+block zero. `Dataset.Diagnostics` lists each such recovery (image, block
+and what was recovered, at most 32 entries). With `WithStrictDecoding` the
+read fails with an error matching `ErrFormat` instead.
 
 ### Concurrency and memory
 

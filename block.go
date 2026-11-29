@@ -66,8 +66,12 @@ func (b *block) at(x, y, s int) float64 {
 
 // decodeBlock reads and decodes block idx of the image. nodata, when set,
 // fills sparse (unwritten) blocks and invalid LERC pixels. The block keeps
-// the validity bitmap the codec reports (codec.Params.Valid).
-func (img *Image) decodeBlock(ctx context.Context, idx int, nodata noDataFill, maxBytes int) (*block, error) {
+// the validity bitmap the codec reports (codec.Params.Valid). recovered
+// describes the damage that was tolerated to produce the block: block data
+// cut off by the end of the file and the codec's own recoveries
+// (codec.Params.Recovered).
+func (img *Image) decodeBlock(ctx context.Context, idx int, nodata noDataFill, maxBytes int) (*block, []string, error) {
+	var recovered []string
 	perPlane := img.across * img.down
 	bi := idx % perPlane
 	rows := img.blockRows(bi / img.across)
@@ -75,28 +79,30 @@ func (img *Image) decodeBlock(ctx context.Context, idx int, nodata noDataFill, m
 	dt := img.dataType
 	outSize := img.blockW * rows * spp * dt.Size()
 	if outSize <= 0 || outSize > maxBytes || img.rawBlockBytes(rows) > maxBytes {
-		return nil, fmt.Errorf("%w (%w): block of %d bytes exceeds the limit of %d (see WithMaxBlockBytes and WithMaxOperationBytes)", ErrTooLarge, ErrUnsupported, outSize, maxBytes)
+		return nil, nil, fmt.Errorf("%w (%w): block of %d bytes exceeds the limit of %d (see WithMaxBlockBytes and WithMaxOperationBytes)", ErrTooLarge, ErrUnsupported, outSize, maxBytes)
 	}
 	out := &block{w: img.blockW, h: rows, spp: spp, dt: dt, data: make([]byte, outSize)}
 
 	off, cnt, err := img.BlockLocation(ctx, idx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if off == 0 || cnt == 0 {
 		// Sparse block: GDAL fills it with the nodata value, or zero.
 		nodata.fill(out.data, dt, outSize/dt.Size())
-		return out, nil
+		return out, nil, nil
 	}
 	if img.f.size >= 0 && off < uint64(img.f.size) && off+cnt > uint64(img.f.size) {
-		cnt = uint64(img.f.size) - off // truncated file: decode what is there
+		// Truncated file: decode what is there.
+		recovered = append(recovered, fmt.Sprintf("block data of %d bytes at offset %d extends beyond the end of the file, %d bytes read", cnt, off, uint64(img.f.size)-off))
+		cnt = uint64(img.f.size) - off
 	}
 	if cnt > uint64(maxBytes) {
-		return nil, fmt.Errorf("%w (%w): compressed block of %d bytes exceeds the limit of %d", ErrTooLarge, ErrFormat, cnt, maxBytes)
+		return nil, nil, fmt.Errorf("%w (%w): compressed block of %d bytes exceeds the limit of %d", ErrTooLarge, ErrFormat, cnt, maxBytes)
 	}
 	src := make([]byte, cnt)
 	if err := img.f.readAt(ctx, src, off); err != nil {
-		return nil, fmt.Errorf("reading block %d: %w", idx, err)
+		return nil, nil, fmt.Errorf("reading block %d: %w", idx, err)
 	}
 	if img.fillOrder == 2 {
 		for i, c := range src {
@@ -107,27 +113,28 @@ func (img *Image) decodeBlock(ctx context.Context, idx int, nodata noDataFill, m
 	raw := make([]byte, img.rawBlockBytes(rows))
 	dec, ok := codec.Lookup(img.compression)
 	if !ok {
-		return nil, fmt.Errorf("%w: compression %d (%s)", ErrUnsupported, img.compression, CompressionName(img.compression))
+		return nil, nil, fmt.Errorf("%w: compression %d (%s)", ErrUnsupported, img.compression, CompressionName(img.compression))
 	}
 	params := img.codecParams(rows, nodata.f)
 	params.MaxBytes = maxBytes
 	if err := dec(raw, src, params); err != nil {
 		if errors.Is(err, codec.ErrTooLarge) {
-			return nil, fmt.Errorf("%w: decoding block %d: %v", ErrTooLarge, idx, err)
+			return nil, nil, fmt.Errorf("%w: decoding block %d: %v", ErrTooLarge, idx, err)
 		}
 		if errors.Is(err, codec.ErrUnsupported) {
-			return nil, fmt.Errorf("%w: decoding block %d: %v", ErrUnsupported, idx, err)
+			return nil, nil, fmt.Errorf("%w: decoding block %d: %v", ErrUnsupported, idx, err)
 		}
-		return nil, fmt.Errorf("decoding block %d: %w", idx, err)
+		return nil, nil, fmt.Errorf("decoding block %d: %w", idx, err)
 	}
+	recovered = append(recovered, params.Recovered...)
 	if params.Valid != nil {
 		if want := (img.blockW*rows + 63) / 64; len(params.Valid) != want {
-			return nil, fmt.Errorf("%w: decoding block %d: validity bitmap of %d words, want %d", ErrFormat, idx, len(params.Valid), want)
+			return nil, nil, fmt.Errorf("%w: decoding block %d: validity bitmap of %d words, want %d", ErrFormat, idx, len(params.Valid), want)
 		}
 		out.valid = params.Valid
 	}
 	if err := img.postProcess(raw, out); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if img.cmykRGBA {
 		cmykToRGBA(out.data)
@@ -139,7 +146,7 @@ func (img *Image) decodeBlock(ctx context.Context, idx int, nodata noDataFill, m
 			d[i], d[i+1], d[i+2] = t.rgb(d[i], d[i+1], d[i+2])
 		}
 	}
-	return out, nil
+	return out, recovered, nil
 }
 
 // postProcess undoes the predictor, normalizes byte order and widens odd bit

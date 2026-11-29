@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -52,7 +53,15 @@ type Dataset struct {
 	projOnce sync.Once
 	proj     projection
 	projErr  error
+
+	// strict turns decoder recoveries into errors (WithStrictDecoding).
+	strict bool
+	diagMu sync.Mutex
+	diags  []string // recoveries in tolerant mode, at most maxDiagnostics
 }
+
+// maxDiagnostics bounds the number of entries Diagnostics keeps.
+const maxDiagnostics = 32
 
 // Option configures Open.
 type Option func(*options)
@@ -66,6 +75,7 @@ type options struct {
 	noMask             bool
 	maxBlockBytes      int64
 	maxOpBytes         int64
+	strict             bool
 	httpOpts           *source.HTTPOptions
 }
 
@@ -151,6 +161,16 @@ func WithMaxBlockBytes(n int64) Option { return func(o *options) { o.maxBlockByt
 // bytes in total; WithMaxOperationBytes does not change that budget.
 func WithMaxOperationBytes(n int64) Option { return func(o *options) { o.maxOpBytes = n } }
 
+// WithStrictDecoding makes damaged block data an error. By default (tolerant
+// mode) the library decodes what it can, like libtiff and GDAL: a stream
+// that ends before the block is full leaves the rest of the block zero, a
+// block whose byte count reaches beyond the end of the file is decoded from
+// the bytes that exist, and CCITT fax data with damaged or missing rows is
+// decoded as far as possible. Tolerant mode records each such recovery in
+// [Dataset.Diagnostics]. In strict mode the read of the block fails with an
+// error matching ErrFormat instead, and the block is not cached.
+func WithStrictDecoding() Option { return func(o *options) { o.strict = true } }
+
 // sizer is implemented by sources that know their size.
 type sizer interface{ Size() int64 }
 
@@ -195,7 +215,7 @@ func OpenFile(path string, opts ...Option) (*Dataset, error) {
 }
 
 func newDataset(ctx context.Context, f *tiffFile, o *options) (*Dataset, error) {
-	ds := &Dataset{f: f, id: nextFileID.Add(1), cache: o.cache, alpha: -1, maskOvr: map[*Image]*Image{}}
+	ds := &Dataset{f: f, id: nextFileID.Add(1), cache: o.cache, alpha: -1, maskOvr: map[*Image]*Image{}, strict: o.strict}
 	maxBlk := o.maxBlockBytes
 	if maxBlk <= 0 {
 		maxBlk = defaultMaxBlockBytes
@@ -375,6 +395,32 @@ func (ds *Dataset) Close() error {
 	return nil
 }
 
+// Diagnostics returns the recoveries from damaged block data that reads
+// have made so far in tolerant mode (see [WithStrictDecoding]), oldest
+// first. Each entry names the image (its index in [Dataset.Images]), the
+// block and what was recovered, for example "image 0, block 12: deflate
+// stream ended after 3000 of 4096 bytes, rest filled with zeros". A block
+// is reported once when it is decoded, not on later reads from the cache.
+// Only the first 32 recoveries are kept. The result is a copy; it is nil
+// when nothing was recovered. Diagnostics is safe for concurrent use.
+func (ds *Dataset) Diagnostics() []string {
+	ds.diagMu.Lock()
+	defer ds.diagMu.Unlock()
+	if len(ds.diags) == 0 {
+		return nil
+	}
+	return append([]string(nil), ds.diags...)
+}
+
+// addDiagnostic records one recovery, up to maxDiagnostics.
+func (ds *Dataset) addDiagnostic(s string) {
+	ds.diagMu.Lock()
+	defer ds.diagMu.Unlock()
+	if len(ds.diags) < maxDiagnostics {
+		ds.diags = append(ds.diags, s)
+	}
+}
+
 // Width returns the raster width in pixels.
 func (ds *Dataset) Width() int { return ds.main.width }
 
@@ -502,7 +548,17 @@ func (ds *Dataset) block(ctx context.Context, img *Image, idx int) (*block, erro
 		return nil, ErrClosed
 	}
 	return ds.cache.get(ctx, cacheKey{file: ds.id, image: img.index, block: idx}, &ds.closed, func() (*block, error) {
-		return img.decodeBlock(ctx, idx, ds.noDataFill(), ds.maxBlk)
+		b, recovered, err := img.decodeBlock(ctx, idx, ds.noDataFill(), ds.maxBlk)
+		if err != nil || len(recovered) == 0 {
+			return b, err
+		}
+		if ds.strict {
+			return nil, fmt.Errorf("%w: image %d, block %d: %s", ErrFormat, img.index, idx, strings.Join(recovered, "; "))
+		}
+		for _, r := range recovered {
+			ds.addDiagnostic(fmt.Sprintf("image %d, block %d: %s", img.index, idx, r))
+		}
+		return b, nil
 	})
 }
 
