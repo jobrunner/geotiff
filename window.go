@@ -95,14 +95,15 @@ func (ds *Dataset) ReadWindow(ctx context.Context, win Window, opts ...ReadOptio
 			return nil, fmt.Errorf("geotiff: band %d out of range (%d bands)", b, main.spp)
 		}
 	}
-	dt := main.dataType
+	img := ds.pickImage(win, o)
+	// Samples are copied as stored in the selected image; overviews are
+	// only accepted with the data type of the full resolution image.
+	dt := img.dataType
 	nb := len(o.bands)
 	size := int64(o.outW) * int64(o.outH) * int64(nb) * int64(dt.Size())
 	if size > maxWindowBytes {
 		return nil, fmt.Errorf("geotiff: window of %d bytes exceeds limit", size)
 	}
-
-	img := ds.pickImage(win, o)
 	if img.cmykPlanar {
 		// CMYK to RGBA needs all four planes: read them, convert, select.
 		if len(o.bands) != 4 || o.bands[0] != 0 || o.bands[1] != 1 || o.bands[2] != 2 || o.bands[3] != 3 {

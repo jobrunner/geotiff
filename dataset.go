@@ -140,7 +140,7 @@ func newDataset(ctx context.Context, f *tiffFile, o *options) (*Dataset, error) 
 		ds.images = append(ds.images, img)
 	}
 	for _, img := range ds.images {
-		if !img.IsMask() && !img.IsOverview() {
+		if img.d.parent == nil && !img.IsMask() && !img.IsOverview() {
 			ds.main = img
 			break
 		}
@@ -152,13 +152,18 @@ func newDataset(ctx context.Context, f *tiffFile, o *options) (*Dataset, error) 
 		return nil, fmt.Errorf("%w: no full resolution image", ErrFormat)
 	}
 	m := ds.main
+	owner := pageOwners(f)
 	var masks []*Image
 	for _, img := range ds.images {
+		if img == m || owner[img.d] != m.d {
+			continue
+		}
 		switch {
-		case img == m:
 		case img.IsMask():
-			masks = append(masks, img)
-		case img.IsOverview() && img.spp == m.spp && img.width < m.width:
+			if img.spp == 1 && (img.bits == 1 || img.bits == 8) {
+				masks = append(masks, img)
+			}
+		case img.IsOverview() && isOverviewOf(img, m):
 			ds.overviews = append(ds.overviews, img)
 		}
 	}
@@ -215,6 +220,60 @@ func newDataset(ctx context.Context, f *tiffFile, o *options) (*Dataset, error) 
 	return ds, nil
 }
 
+// pageOwners maps every directory to the full resolution top-level
+// directory (page) it belongs to: a SubIFD to the directory listing it, a
+// reduced resolution image or mask of the main chain to the nearest
+// preceding full resolution directory (nil if there is none).
+func pageOwners(f *tiffFile) map[*ifd]*ifd {
+	owner := make(map[*ifd]*ifd, len(f.ifds))
+	var page *ifd
+	for _, d := range f.ifds {
+		if d.parent != nil {
+			owner[d] = d.parent
+			continue
+		}
+		st, _ := d.uint(TagNewSubfileType, 0)
+		ph, _ := d.uint(TagPhotometricInterpretation, 0)
+		if st&uint64(SubfileReducedImage|SubfileMask) == 0 && ph != uint64(PhotometricMask) {
+			page = d
+		}
+		owner[d] = page
+	}
+	return owner
+}
+
+// isOverviewOf reports whether ov can serve as a reduced resolution
+// version of m: same band count, data type and sample format, and a size
+// that matches ceil(W/f) x ceil(H/f), with a tolerance of one pixel, for
+// one integer factor f >= 2.
+func isOverviewOf(ov, m *Image) bool {
+	if ov.spp != m.spp || ov.dataType != m.dataType || ov.sampleFormat != m.sampleFormat {
+		return false
+	}
+	if ov.width > m.width || ov.height > m.height || (ov.width == m.width && ov.height == m.height) {
+		return false
+	}
+	lo, hi := 2, math.MaxInt
+	for _, d := range [][2]int{{m.width, ov.width}, {m.height, ov.height}} {
+		l, h := reductionFactors(d[0], d[1])
+		lo, hi = max(lo, l), min(hi, h)
+	}
+	return lo <= hi
+}
+
+// reductionFactors returns the range [lo, hi] of integer factors f for
+// which ceil(full/f) differs from reduced by at most one.
+func reductionFactors(full, reduced int) (lo, hi int) {
+	// ceil(full/f) <= reduced+1  <=>  f >= ceil(full/(reduced+1)).
+	lo = (full + reduced) / (reduced + 1)
+	hi = math.MaxInt
+	if reduced > 2 {
+		// ceil(full/f) >= reduced-1  <=>  f*(reduced-2) < full.
+		hi = (full - 1) / (reduced - 2)
+	}
+	return lo, hi
+}
+
 // Close releases the underlying file (if opened by OpenFile or OpenURL) and
 // drops the dataset's blocks from the cache.
 func (ds *Dataset) Close() error {
@@ -246,8 +305,9 @@ func (ds *Dataset) BigTIFF() bool { return ds.f.big }
 // Image returns the full resolution image.
 func (ds *Dataset) Image() *Image { return ds.main }
 
-// Images returns every image (IFD) of the file in file order, including
-// overviews, masks and additional pages.
+// Images returns every image (IFD) of the file, including overviews, masks
+// and additional pages: the main IFD chain in file order, followed by the
+// SubIFDs of its directories.
 func (ds *Dataset) Images() []*Image { return ds.images }
 
 // Overviews returns the reduced resolution images, largest first.

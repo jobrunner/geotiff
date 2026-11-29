@@ -238,6 +238,9 @@ type ifd struct {
 	offset uint64
 	tags   map[uint16]*Tag
 	next   uint64
+	// parent is the top-level IFD whose SubIFDs tag lists this directory,
+	// nil for directories of the main IFD chain.
+	parent *ifd
 }
 
 func (d *ifd) tag(id uint16) *Tag { return d.tags[id] }
@@ -382,7 +385,42 @@ func parseTIFF(ctx context.Context, r io.ReaderAt, size int64) (*tiffFile, error
 	if len(f.ifds) == 0 {
 		return nil, fmt.Errorf("%w: no image file directory", ErrFormat)
 	}
+	if err := f.readSubIFDs(ctx, seen); err != nil {
+		return nil, err
+	}
 	return f, nil
+}
+
+// readSubIFDs appends the SubIFDs (tag 330) of the top-level directories,
+// one level deep, after the main chain, so that the positions of the
+// top-level directories do not change. Unreadable SubIFDs are skipped.
+func (f *tiffFile) readSubIFDs(ctx context.Context, seen map[uint64]bool) error {
+	top := len(f.ifds)
+	for _, parent := range f.ifds[:top] {
+		offs, err := parent.uints(TagSubIFDs)
+		if err != nil {
+			continue
+		}
+		for _, first := range offs {
+			for off := first; off != 0 && !seen[off]; {
+				if len(f.ifds) >= maxIFDs {
+					return nil
+				}
+				seen[off] = true
+				d, err := f.readIFD(ctx, off)
+				if err != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					break
+				}
+				d.parent = parent
+				f.ifds = append(f.ifds, d)
+				off = d.next
+			}
+		}
+	}
+	return nil
 }
 
 func (f *tiffFile) readIFD(ctx context.Context, off uint64) (*ifd, error) {
