@@ -69,7 +69,9 @@ type Colorizer interface {
 type Renderer struct {
 	DS     *geotiff.Dataset
 	Colors Colorizer
-	// Size is the tile size in pixels (default 256).
+	// Size is the tile size in pixels (default 256). The minimum is
+	// MinSize (2*gridStep); Render returns an error for a smaller positive
+	// Size because the interpolation grid needs two nodes per axis.
 	Size int
 	// MaxWindow bounds the number of source pixels read per tile (default
 	// 4096*4096); coarser overviews are used when a tile would need more.
@@ -79,9 +81,13 @@ type Renderer struct {
 // gridStep is the spacing of exactly transformed points in tile pixels.
 const gridStep = 16
 
+// MinSize is the smallest tile size accepted by Render.
+const MinSize = 2 * gridStep
+
 // Render renders tile (z, x, y). empty reports a fully transparent tile, for
 // example outside the raster, which callers can answer with a cached
-// transparent image.
+// transparent image. A dataset that cannot be projected (no or unsupported
+// CRS) is an error, never an empty tile.
 func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, empty bool, err error) {
 	if !Valid(z, x, y) {
 		return nil, false, fmt.Errorf("tile: invalid tile %d/%d/%d", z, x, y)
@@ -93,7 +99,13 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 	if size <= 0 {
 		size = 256
 	}
+	if size < MinSize {
+		return nil, false, fmt.Errorf("tile: size %d is below the minimum of %d", size, MinSize)
+	}
 	ds := r.DS
+	if _, err := ds.Projection(); err != nil {
+		return nil, false, fmt.Errorf("tile: dataset cannot be projected: %w", err)
+	}
 	minX, minY, maxX, _ := Bounds(z, x, y)
 	res := (maxX - minX) / float64(size)
 
@@ -152,6 +164,7 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 	img = image.NewNRGBA(image.Rect(0, 0, size, size))
 	vals := make([]float64, src.Bands)
 	painted := false
+	alpha := ds.AlphaBand()
 	for py := 0; py < size; py++ {
 		gj := min((py*2+1)/(2*gridStep), n-2)
 		ty := (float64(py)+0.5)/gridStep - float64(gj)
@@ -180,10 +193,12 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 			if src.Mask != nil && src.Mask[wy*win.Width+wx] == 0 {
 				continue
 			}
+			// Same rule as point queries: the alpha band does not take part
+			// in the nodata comparison (alpha == 0 is already in src.Mask).
 			allNoData := true
 			for k := range vals {
 				vals[k] = src.At(wx, wy, k)
-				if !ds.IsNoData(vals[k]) {
+				if k != alpha && !ds.IsNoData(vals[k]) {
 					allNoData = false
 				}
 			}
@@ -203,15 +218,33 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 // raster pixel coordinates, or NaN where the CRS cannot represent it.
 func (r *Renderer) toPixel(mx, my float64) (float64, float64) {
 	lon, lat := mercatorToLonLat(mx, my)
-	x, y, err := r.DS.FromLonLat(lon, lat)
-	if err != nil {
-		return math.NaN(), math.NaN()
+	c, rr, ok := r.lonLatToPixel(lon, lat)
+	if alt, wrap := r.DS.AlternateLongitude(lon); wrap && !r.inRaster(c, rr, ok) {
+		// Rasters in 0..360 longitudes, as in Dataset.SampleLonLat.
+		if c2, r2, ok2 := r.lonLatToPixel(alt, lat); r.inRaster(c2, r2, ok2) {
+			return c2, r2
+		}
 	}
-	c, rr, err := r.DS.ToPixel(x, y)
-	if err != nil || math.IsNaN(c) || math.IsNaN(rr) {
+	if !ok {
 		return math.NaN(), math.NaN()
 	}
 	return c, rr
+}
+
+func (r *Renderer) lonLatToPixel(lon, lat float64) (c, rr float64, ok bool) {
+	x, y, err := r.DS.FromLonLat(lon, lat)
+	if err != nil {
+		return 0, 0, false
+	}
+	c, rr, err = r.DS.ToPixel(x, y)
+	if err != nil || math.IsNaN(c) || math.IsNaN(rr) {
+		return 0, 0, false
+	}
+	return c, rr, true
+}
+
+func (r *Renderer) inRaster(c, rr float64, ok bool) bool {
+	return ok && c >= 0 && rr >= 0 && c < float64(r.DS.Width()) && rr < float64(r.DS.Height())
 }
 
 // overview chooses the coarsest overview that is still at least as fine
