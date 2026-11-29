@@ -507,6 +507,7 @@ func (img *Image) codecParams(rows int, nodata *float64) *codec.Params {
 		Compression:     img.compression,
 		Width:           img.blockW,
 		Height:          rows,
+		BlockHeight:     img.blockH,
 		SamplesPerPixel: img.blockSamples(),
 		BitsPerSample:   img.bits,
 		SampleFormat:    img.sampleFormat,

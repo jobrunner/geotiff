@@ -30,7 +30,8 @@ func decodeJPEG(dst, src []byte, p *Params) error {
 		stream = append(stream, tables...)
 		stream = append(stream, src[2:]...)
 	}
-	if err := checkImageSize(jpegConfig(stream), p, "jpeg"); err != nil {
+	cfg := jpegConfig(stream)
+	if err := checkImageSize(cfg, jpegBytesPerPixel(stream, cfg), p, "jpeg"); err != nil {
 		return err
 	}
 	img, err := jpeg.Decode(bytes.NewReader(stream))
@@ -50,17 +51,45 @@ func jpegConfig(stream []byte) image.Config {
 	return cfg
 }
 
-// imageBytesPerPixel is the most memory a decoded JPEG or WebP pixel takes
-// in the image buffers of the standard library (CMYK, NRGBA, NYCbCrA).
-const imageBytesPerPixel = 5
+// jpegBytesPerPixel estimates what image/jpeg allocates per pixel: one
+// byte per component for the image planes, plus a [64]int32 coefficient
+// block per 8x8 pixels and component (4 bytes per pixel and component)
+// for progressive JPEG.
+func jpegBytesPerPixel(stream []byte, cfg image.Config) uint64 {
+	n := uint64(4)
+	switch cfg.ColorModel {
+	case color.GrayModel:
+		n = 1
+	case color.YCbCrModel:
+		n = 3
+	}
+	// SOF2 introduces a progressive frame. Entropy-coded data cannot hold
+	// the marker (0xFF is followed by 0x00 or a restart marker there); a
+	// match inside table data only makes the estimate stricter.
+	if bytes.Contains(stream, []byte{0xFF, 0xC2}) {
+		return 5 * n
+	}
+	return n
+}
 
-// checkImageSize rejects images whose decoded buffers would exceed
-// p.MaxBytes before the decoder allocates them.
-func checkImageSize(cfg image.Config, p *Params, name string) error {
+// webpBytesPerPixel bounds what x/image/webp allocates per pixel: the
+// NRGBA image and, for lossless images, the uint32 pixel buffer it
+// decodes into.
+const webpBytesPerPixel = 8
+
+// checkImageSize rejects images larger than the block and, as a second
+// guard, images whose decoder buffers of perPixel bytes per pixel would
+// exceed p.MaxBytes, before the decoder allocates them. A last strip may
+// hold an image of the nominal block height (libtiff and GDAL read the
+// rows that belong to the image).
+func checkImageSize(cfg image.Config, perPixel uint64, p *Params, name string) error {
+	if h := max(p.Height, p.BlockHeight); p.Width > 0 && h > 0 && (cfg.Width > p.Width || cfg.Height > h) {
+		return corrupt(name, "image of %dx%d pixels is larger than the %dx%d block", cfg.Width, cfg.Height, p.Width, h)
+	}
 	if p.MaxBytes <= 0 {
 		return nil
 	}
-	if n := uint64(cfg.Width) * uint64(cfg.Height) * imageBytesPerPixel; n > uint64(p.MaxBytes) {
+	if n := uint64(cfg.Width) * uint64(cfg.Height) * perPixel; n > uint64(p.MaxBytes) {
 		return corrupt(name, "image of %dx%d pixels exceeds the block memory limit of %d bytes", cfg.Width, cfg.Height, p.MaxBytes)
 	}
 	return nil
@@ -68,7 +97,7 @@ func checkImageSize(cfg image.Config, p *Params, name string) error {
 
 func decodeWebP(dst, src []byte, p *Params) error {
 	cfg, _ := webp.DecodeConfig(bytes.NewReader(src))
-	if err := checkImageSize(cfg, p, "webp"); err != nil {
+	if err := checkImageSize(cfg, webpBytesPerPixel, p, "webp"); err != nil {
 		return err
 	}
 	img, err := webp.Decode(bytes.NewReader(src))

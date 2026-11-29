@@ -111,7 +111,11 @@ func BenchmarkOpenRemote(b *testing.B) {
 
 // benchSampleLERC decodes a LERC block for every point query (no cache).
 func benchSampleLERC(b *testing.B, name string) {
-	ds, err := OpenFile("lerc/testdata/gdal/"+name, WithCache(NewCache(0)))
+	benchSampleLERCPath(b, "lerc/testdata/gdal/"+name)
+}
+
+func benchSampleLERCPath(b *testing.B, path string) {
+	ds, err := OpenFile(path, WithCache(NewCache(0)))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -136,6 +140,12 @@ func BenchmarkSampleUncachedLERCMask(b *testing.B) {
 // for every query.
 func BenchmarkSampleUncachedLERCAllValid(b *testing.B) {
 	benchSampleLERC(b, "byte_LERC_tiled.tif")
+}
+
+// BenchmarkSampleUncachedLERCZSTD decodes a LERC block wrapped in
+// Zstandard for every query.
+func BenchmarkSampleUncachedLERCZSTD(b *testing.B) {
+	benchSampleLERCPath(b, "lerc/testdata/gdal-zstd/byte_LERC_ZSTD_tiled.tif")
 }
 
 // BenchmarkReadWindowCached reads the full resolution image (16 DEFLATE
