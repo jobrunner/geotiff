@@ -19,8 +19,9 @@ const (
 	// Outside means the location is not covered by the raster at all.
 	Outside Status = iota
 	// NoData means the location is covered, but the pixel is marked as
-	// having no data: by the nodata value (all bands), the internal mask or
-	// a zero alpha value.
+	// having no data: by the codec's validity mask (LERC), the internal
+	// mask, a zero alpha value or the nodata value (all bands except the
+	// alpha band), checked in this order.
 	NoData
 	// Valid means the pixel holds data.
 	Valid

@@ -29,11 +29,18 @@
 // three cases callers usually must not conflate:
 //
 //   - Outside: the location is not covered by the raster.
-//   - NoData: covered, but the pixel holds no data (nodata value on all
-//     bands, internal transparency mask, zero alpha, or a LERC validity mask).
-//     The LERC validity mask also applies to integer data, where GDAL ignores
-//     it.
+//   - NoData: covered, but the pixel holds no data (see below).
 //   - Valid: the pixel holds data.
+//
+// A pixel is NoData when the first of these rules applies, in this order:
+// the codec's validity mask (LERC) marks it invalid, the internal
+// transparency mask is 0, the alpha band is 0, or every band except the
+// alpha band equals the nodata value. The LERC validity mask also applies to
+// integer data, where GDAL ignores it. The alpha band is never compared with
+// the nodata value. A NaN nodata value matches every NaN; Int64 and Uint64
+// samples are compared as integers with the exact nodata value (see
+// WithNoDataInt64 and WithNoDataUint64). Point queries, windows, polygon
+// queries and package tile apply the same rules to the same pixel.
 //
 // Values are the raw band samples as float64. GDAL scale and offset are
 // available with Dataset.Band.
@@ -41,9 +48,13 @@
 // # Windows and polygons
 //
 // ReadWindow reads a rectangle, optionally resampled (nearest neighbour)
-// from the best matching overview. PolygonPixels and PolygonStats visit the
-// pixels whose centre lies inside a polygon (zonal statistics, class
-// histograms for categorical rasters).
+// from the best matching overview. Raster.Mask is 0 for pixels invalid by
+// the LERC validity mask, the internal mask or the alpha band and for pixels
+// outside the raster; it is always set when the window extends beyond the
+// raster. Dataset.NoDataAt applies the nodata rule to a pixel of the
+// window. PolygonPixels and PolygonStats visit the pixels whose centre lies
+// inside a polygon (zonal statistics, class histograms for categorical
+// rasters).
 //
 // # Format support
 //
@@ -86,9 +97,11 @@
 // 512 MiB) and PolygonOptions.MaxPixels bound the cost of a single call.
 // Open fails with ErrTooLarge when the directories of a file need more than
 // min(256 MiB, max(16 MiB, 2 x file size)) bytes of tag values.
-// Every read takes a context.Context. Damaged block data is decoded as far
-// as possible and reported by Dataset.Diagnostics; WithStrictDecoding makes
-// it an error.
+// Every read takes a context.Context. Damaged block data (short streams,
+// JPEG or WebP images smaller than their block, blocks beyond the end of the
+// file, damaged CCITT data) is decoded as far as possible and reported by
+// Dataset.Diagnostics; WithStrictDecoding makes it an error matching
+// ErrFormat.
 //
 // # Related packages
 //
