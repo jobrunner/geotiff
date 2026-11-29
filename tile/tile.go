@@ -193,12 +193,13 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 			if src.Mask != nil && src.Mask[wy*win.Width+wx] == 0 {
 				continue
 			}
-			// Same rule as point queries (alpha == 0 is already in src.Mask).
+			// Same rule as point queries (alpha == 0 is already in
+			// src.Mask), exact for Int64 and Uint64 samples.
+			if ds.NoDataAt(src, wx, wy) {
+				continue
+			}
 			for k := range vals {
 				vals[k] = src.At(wx, wy, k)
-			}
-			if ds.NoDataPixel(vals) {
-				continue
 			}
 			if cl, ok := r.Colors.Color(vals); ok {
 				img.SetNRGBA(px, py, cl)

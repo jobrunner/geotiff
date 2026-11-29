@@ -44,6 +44,15 @@ type BandStats struct {
 // between calls. Returning an error from fn stops the iteration.
 func (ds *Dataset) PolygonPixels(ctx context.Context, poly Polygon, opt *PolygonOptions,
 	fn func(col, row int, values []float64, st Status) error) error {
+	return ds.polygonPixels(ctx, poly, opt, func(col, row int, values []float64, st Status, _ *Raster, _, _ int) error {
+		return fn(col, row, values, st)
+	})
+}
+
+// polygonPixels is PolygonPixels; fn also receives the window raster
+// holding the pixel and its position (x, y) there.
+func (ds *Dataset) polygonPixels(ctx context.Context, poly Polygon, opt *PolygonOptions,
+	fn func(col, row int, values []float64, st Status, ras *Raster, x, y int) error) error {
 	if !ds.geo.ok {
 		return ErrNoGeoreference
 	}
@@ -124,18 +133,14 @@ func (ds *Dataset) PolygonPixels(ctx context.Context, poly Polygon, opt *Polygon
 					for b := 0; b < ds.main.spp; b++ {
 						all[b] = ras.At(x, y, b)
 					}
-					var st Status
-					if ras.Mask != nil && ras.Mask[y*ras.Width+x] == 0 {
+					st := Valid
+					if ras.Mask != nil && ras.Mask[y*ras.Width+x] == 0 || ds.NoDataAt(ras, x, y) {
 						st = NoData
-					} else if s, err := ds.classifyValues(all); err != nil {
-						return err
-					} else {
-						st = s
 					}
 					for i, b := range bands {
 						vals[i] = all[b]
 					}
-					if err := fn(col, row, vals, st); err != nil {
+					if err := fn(col, row, vals, st, ras, x, y); err != nil {
 						return err
 					}
 				}
@@ -143,19 +148,6 @@ func (ds *Dataset) PolygonPixels(ctx context.Context, poly Polygon, opt *Polygon
 		}
 	}
 	return nil
-}
-
-// classifyValues applies the nodata rule to already decoded values.
-func (ds *Dataset) classifyValues(vals []float64) (Status, error) {
-	if ds.nodata == nil {
-		return Valid, nil
-	}
-	for i, v := range vals {
-		if i != ds.alpha && !ds.isNoData(v) {
-			return Valid, nil
-		}
-	}
-	return NoData, nil
 }
 
 // PolygonStats computes per-band statistics of the pixels whose centre lies
@@ -180,10 +172,13 @@ func (ds *Dataset) PolygonStats(ctx context.Context, poly Polygon, opt *PolygonO
 	}
 	o := *opt
 	o.Bands = bands
-	err := ds.PolygonPixels(ctx, poly, &o, func(_, _ int, vals []float64, st Status) error {
+	err := ds.polygonPixels(ctx, poly, &o, func(_, _ int, vals []float64, st Status, ras *Raster, x, y int) error {
+		base := (y*ras.Width + x) * ras.Bands
 		for i, v := range vals {
 			s := &stats[i]
-			if st != Valid || ds.isNoData(v) || math.IsNaN(v) {
+			// The window holds all bands; Int64 and Uint64 samples are
+			// compared exactly.
+			if st != Valid || ds.noDataSample(ras.Data, ras.DataType, base+bands[i]) || math.IsNaN(v) {
 				s.NoDataCount++
 				continue
 			}

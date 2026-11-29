@@ -88,7 +88,8 @@ ds, err := geotiff.OpenURL(ctx, "https://host/x.tif")  // HTTP range requests
 ds, err := geotiff.Open(ctx, readerAt, size)           // any io.ReaderAt
 ```
 
-Options: `WithCache`, `WithNoData`, `WithIgnorePixelIsPoint`, `WithoutMask`,
+Options: `WithCache`, `WithNoData` (`WithNoDataInt64` and `WithNoDataUint64`
+for exact 64-bit integers), `WithIgnorePixelIsPoint`, `WithoutMask`,
 `WithMaxBlockBytes`, `WithMaxOperationBytes` and `WithHTTPOptions` (HTTP
 client, request headers such as `Authorization`, block size, cache size,
 retries).
@@ -148,7 +149,11 @@ belongs to the raster.
 r, err := ds.ReadWindow(ctx, geotiff.Window{Width: ds.Width(), Height: ds.Height()},
 	geotiff.OutputSize(512, 512))
 v := r.At(x, y, band) // r.Mask marks pixels hidden by the mask, alpha band or LERC validity mask
+nodata := ds.NoDataAt(r, x, y) // nodata value on all bands
 ```
+
+`r.Mask` is also set whenever the window extends beyond the raster; it is 0
+for the pixels outside.
 
 `ReadOverviewWindow(ctx, level, win)` reads pixels of one overview level in
 that level's own pixel grid, for callers that resample themselves.

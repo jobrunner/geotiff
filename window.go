@@ -18,14 +18,19 @@ type Raster struct {
 	// Data holds the samples little-endian and pixel interleaved:
 	// sample (x, y, band) starts at ((y*Width+x)*Bands+band)*DataType.Size().
 	Data []byte
-	// Mask holds one byte per pixel, 0 for pixels invalid according to the
-	// codec's validity mask (LERC), the internal mask or the alpha band,
-	// 255 otherwise. It is nil when the dataset has neither an internal
+	// Mask holds one byte per pixel, 0 for pixels outside the raster and
+	// for pixels invalid according to the codec's validity mask (LERC), the
+	// internal mask or the alpha band, 255 otherwise. It is nil when the
+	// window lies inside the raster, the dataset has neither an internal
 	// mask nor an alpha band and no block read for the window carries a
-	// codec validity mask with invalid pixels.
+	// codec validity mask with invalid pixels. The nodata value is not
+	// reflected in Mask; see [Dataset.NoDataAt].
 	Mask []byte
 	// GeoTransform georeferences the raster (zero if the dataset has none).
 	GeoTransform GeoTransform
+	// bands are the dataset bands of the raster's bands (nil: band k is
+	// dataset band k). NoDataAt uses them to skip the alpha band.
+	bands []int
 }
 
 // At returns sample band of pixel (x, y).
@@ -72,7 +77,9 @@ func Bands(idx ...int) ReadOption { return func(o *readOpts) { o.bands = idx } }
 func FromOverview(i int) ReadOption { return func(o *readOpts) { o.overview = i } }
 
 // ReadWindow reads a rectangle of the raster. Parts of the window outside
-// the raster are filled with the nodata value (or zero) and masked.
+// the raster are filled with the nodata value (or zero) and masked: when
+// the window extends beyond the raster, Raster.Mask is always set and is 0
+// for every output pixel whose source lies outside.
 //
 // The call decodes blocks in batches of block rows and holds the output plus
 // as many blocks as the operation budget allows (all of them with the
@@ -172,7 +179,8 @@ func (ds *Dataset) ReadWindow(ctx context.Context, win Window, opts ...ReadOptio
 	w.avail = budget - fixed
 	groupCols := w.avail / unit
 
-	r := &Raster{Width: o.outW, Height: o.outH, Bands: nb, DataType: dt, Data: make([]byte, size)}
+	r := &Raster{Width: o.outW, Height: o.outH, Bands: nb, DataType: dt, Data: make([]byte, size),
+		bands: append([]int(nil), o.bands...)}
 	w.r = r
 	if ds.geo.ok {
 		gt := ds.geo.gt
@@ -186,15 +194,7 @@ func (ds *Dataset) ReadWindow(ctx context.Context, win Window, opts ...ReadOptio
 		x0, y0 := gt.Apply(c0, r0)
 		r.GeoTransform = GeoTransform{x0, gt[1] * sx, gt[2] * sy, y0, gt[4] * sx, gt[5] * sy}
 	}
-	if mask != nil || ds.alpha >= 0 {
-		r.Mask = make([]byte, o.outW*o.outH)
-	}
-	if ds.nodata != nil && *ds.nodata != 0 {
-		n := o.outW * o.outH * nb
-		for i := 0; i < n; i++ {
-			putSampleFloat64(r.Data, dt, i, *ds.nodata)
-		}
-	}
+	ds.noDataFill().fill(r.Data, dt, o.outW*o.outH*nb)
 
 	// Source pixel for every output column and row (nearest neighbour,
 	// sampling at output pixel centres), -1 when outside the image.
@@ -218,6 +218,20 @@ func (ds *Dataset) ReadWindow(ctx context.Context, win Window, opts ...ReadOptio
 			rr = -1
 		}
 		w.rows[y] = rr
+	}
+	// The window extends beyond the raster when it does in pixels of the
+	// full resolution image (of the selected overview with native).
+	bw, bh := main.width, main.height
+	if o.native {
+		bw, bh = img.width, img.height
+	}
+	beyond := win.Col < 0 || win.Row < 0 || win.Width > bw-win.Col || win.Height > bh-win.Row
+	switch {
+	case mask != nil || ds.alpha >= 0:
+		// fillMask sets the pixels inside the raster.
+		r.Mask = make([]byte, o.outW*o.outH)
+	case beyond:
+		w.initMask()
 	}
 
 	// Source rows and columns grow with the output position, so every
@@ -381,19 +395,32 @@ func (w *windowRead) blockRow(ctx context.Context, rs span, grp []span, local ma
 		// Earlier groups had neither bitmaps nor a mask or alpha band, so
 		// all their pixels inside the image are valid. This group's pixels
 		// are overwritten below.
-		r.Mask = make([]byte, r.Width*r.Height)
-		for y, rr := range w.rows {
-			for x, c := range w.cols {
-				if rr >= 0 && c >= 0 {
-					r.Mask[y*r.Width+x] = 255
-				}
-			}
-		}
+		w.initMask()
 	}
-	if r.Mask == nil {
+	if !codecMask && w.mask == nil && w.ds.alpha < 0 {
+		// A mask set by initMask already holds 255 for these pixels.
 		return nil
 	}
 	return w.fillMask(ctx, rs, grp, local, codecMask)
+}
+
+// initMask allocates the mask with 255 for the pixels inside the image
+// and 0 outside. It serves datasets without internal mask and alpha band,
+// whose pixels inside are valid unless a codec validity bitmap says
+// otherwise.
+func (w *windowRead) initMask() {
+	r := w.r
+	r.Mask = make([]byte, r.Width*r.Height)
+	for y, rr := range w.rows {
+		if rr < 0 {
+			continue
+		}
+		for x, c := range w.cols {
+			if c >= 0 {
+				r.Mask[y*r.Width+x] = 255
+			}
+		}
+	}
 }
 
 // fillMask computes the mask of the group's pixels from the codec validity
@@ -607,6 +634,13 @@ func (ds *Dataset) imageLevel(img *Image) int {
 func (r *Raster) selectBands(bands []int) *Raster {
 	out := *r
 	out.Bands = len(bands)
+	out.bands = make([]int, len(bands))
+	for k, b := range bands {
+		out.bands[k] = b
+		if r.bands != nil {
+			out.bands[k] = r.bands[b]
+		}
+	}
 	ss := r.DataType.Size()
 	n := r.Width * r.Height
 	out.Data = make([]byte, n*len(bands)*ss)
