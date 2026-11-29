@@ -3,6 +3,7 @@ package codec
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"image"
 	"image/jpeg"
 	"runtime"
@@ -147,5 +148,103 @@ func TestLERCUnwrapBounded(t *testing.T) {
 		if n > 6<<20 {
 			t.Errorf("kind %d: allocated %d bytes, want at most 6 MiB", kind, n)
 		}
+	}
+}
+
+// progressiveJPEG is a 16x16 YCbCr progressive JPEG written by GDAL
+// (gdal_translate -of JPEG -co PROGRESSIVE=ON).
+const progressiveJPEG = "" +
+	"ffd8ffe000104a46494600010100000100010000ffdb00430008060607060508" +
+	"0707070909080a0c140d0c0b0b0c1912130f141d1a1f1e1d1a1c1c20242e2720" +
+	"222c231c1c2837292c30313434341f27393d38323c2e333432ffdb0043010909" +
+	"090c0b0c180d0d1832211c213232323232323232323232323232323232323232" +
+	"323232323232323232323232323232323232323232323232323232323232ffc2" +
+	"0011080010001003012200021101031101ffc400150001010000000000000000" +
+	"0000000000000003ffc40014010100000000000000000000000000000004ffda" +
+	"000c03010002100310000001b070bfffc4001410010000000000000000000000" +
+	"0000000020ffda00080101000105021fffc40014110100000000000000000000" +
+	"000000000000ffda0008010301013f017fffc400141101000000000000000000" +
+	"00000000000000ffda0008010201013f017fffc4001410010000000000000000" +
+	"0000000000000020ffda0008010100063f021fffc40014100100000000000000" +
+	"000000000000000020ffda0008010100013f211fffda000c0301000200030000" +
+	"0010fbffc40014110100000000000000000000000000000000ffda0008010301" +
+	"013f107fffc40014110100000000000000000000000000000000ffda00080102" +
+	"01013f107fffc40014100100000000000000000000000000000020ffda000801" +
+	"0100013f101fffd9"
+
+// TestJPEGLargerThanBlock rejects valid JPEGs one pixel wider or taller
+// than their block, even without a memory limit. A last strip may be as
+// tall as the nominal block height.
+func TestJPEGLargerThanBlock(t *testing.T) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 17, 16)), nil); err != nil {
+		t.Fatal(err)
+	}
+	p := &Params{Width: 16, Height: 16, SamplesPerPixel: 1, BitsPerSample: 8}
+	if err := decodeJPEG(make([]byte, 256), buf.Bytes(), p); err == nil {
+		t.Error("17x16 in a 16x16 block: no error")
+	}
+	buf.Reset()
+	if err := jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 16, 16)), nil); err != nil {
+		t.Fatal(err)
+	}
+	last := &Params{Width: 16, Height: 12, BlockHeight: 16, SamplesPerPixel: 1, BitsPerSample: 8}
+	if err := decodeJPEG(make([]byte, 16*12), buf.Bytes(), last); err != nil {
+		t.Errorf("16x16 in a last strip of 12 of 16 rows: %v", err)
+	}
+	last.BlockHeight = 12
+	if err := decodeJPEG(make([]byte, 16*12), buf.Bytes(), last); err == nil {
+		t.Error("16x16 in a block of 12 rows: no error")
+	}
+}
+
+// TestJPEGProgressiveBounded declares 1024x1024 pixels in the frame header
+// of a progressive YCbCr JPEG in a 1024x1024 block with an 8 MiB limit.
+// image/jpeg allocates up to 15 bytes per pixel for such a frame (planes
+// and coefficients), so it must be rejected before decoding.
+func TestJPEGProgressiveBounded(t *testing.T) {
+	src, err := hex.DecodeString(progressiveJPEG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sof := bytes.Index(src, []byte{0xFF, 0xC2})
+	if sof < 0 {
+		t.Fatal("no SOF2 marker")
+	}
+	binary.BigEndian.PutUint16(src[sof+5:], 1024)
+	binary.BigEndian.PutUint16(src[sof+7:], 1024)
+	p := &Params{Width: 1024, Height: 1024, SamplesPerPixel: 3, BitsPerSample: 8, MaxBytes: 8 << 20}
+	dst := make([]byte, 1024*1024*3)
+	decodeErr := error(nil)
+	n := allocated(func() { decodeErr = decodeJPEG(dst, src, p) })
+	if decodeErr == nil {
+		t.Fatal("no error")
+	}
+	if n > 4<<20 {
+		t.Errorf("rejecting the frame allocated %d bytes, want at most 4 MiB", n)
+	}
+}
+
+// TestLERCUnwrapZSTDFrames unwraps one Zstandard frame with a content size
+// through the shared decoder, and two frames whose total exceeds the
+// limit although the first frame's content size does not.
+func TestLERCUnwrapZSTDFrames(t *testing.T) {
+	enc, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	half := bytes.Repeat([]byte("lerc"), 128<<10) // 512 KiB
+	one := enc.EncodeAll(half, nil)
+	out, err := unwrapLERC(one, 2, &Params{MaxBytes: 768 << 10})
+	if err != nil || !bytes.Equal(out, half) {
+		t.Fatalf("one frame: %d bytes, error %v", len(out), err)
+	}
+	two := append(append([]byte(nil), one...), one...)
+	if _, err := unwrapLERC(two, 2, &Params{MaxBytes: 768 << 10}); err == nil {
+		t.Fatal("two frames above the limit: no error")
+	}
+	out, err = unwrapLERC(two, 2, &Params{MaxBytes: 2 << 20})
+	if err != nil || len(out) != 2*len(half) {
+		t.Fatalf("two frames: %d bytes, error %v", len(out), err)
 	}
 }

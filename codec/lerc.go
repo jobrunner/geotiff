@@ -3,6 +3,7 @@ package codec
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 
 	"github.com/klauspost/compress/zlib"
@@ -176,6 +177,9 @@ func unwrapLERC(src []byte, kind uint32, p *Params) ([]byte, error) {
 		defer func() { _ = zr.Close() }()
 		r = zr
 	case 2:
+		if out, err := unwrapZSTDFrame(src, limit); !errors.Is(err, errZSTDStream) {
+			return out, err
+		}
 		zr, err := zstd.NewReader(bytes.NewReader(src), zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true),
 			zstd.WithDecoderMaxWindow(uint64(max(limit, zstd.MinWindowSize))))
 		if err != nil {
@@ -192,6 +196,34 @@ func unwrapLERC(src []byte, kind uint32, p *Params) ([]byte, error) {
 	}
 	if int64(len(out)) > limit {
 		return nil, corrupt("lerc", "unwrapped stream exceeds %d bytes", limit)
+	}
+	return out, nil
+}
+
+// errZSTDStream tells unwrapLERC to take the streaming path.
+var errZSTDStream = errors.New("zstd: stream without usable content size")
+
+// unwrapZSTDFrame decodes a Zstandard stream whose first frame declares a
+// content size within limit (GDAL compresses in one shot, which records
+// it) with the shared decoder, into a buffer of exactly that size. It
+// returns errZSTDStream when the stream needs the streaming path: no
+// content size, or more data than the first frame declares.
+func unwrapZSTDFrame(src []byte, limit int64) ([]byte, error) {
+	var h zstd.Header
+	if h.Decode(src) != nil || !h.HasFCS || h.FrameContentSize > uint64(limit) {
+		return nil, errZSTDStream
+	}
+	zstdOnce.Do(initZSTD)
+	if zstdErr != nil {
+		return nil, zstdErr
+	}
+	// The shared decoder stops at the capacity (WithDecodeAllCapLimit).
+	out, err := zstdDec.DecodeAll(src, make([]byte, 0, h.FrameContentSize))
+	switch {
+	case errors.Is(err, zstd.ErrDecoderSizeExceeded):
+		return nil, errZSTDStream
+	case err != nil:
+		return nil, corrupt("lerc", "zstd: %v", err)
 	}
 	return out, nil
 }

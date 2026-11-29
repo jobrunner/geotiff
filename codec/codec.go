@@ -39,6 +39,10 @@ type Params struct {
 	// rows actually stored in the block, which is smaller than RowsPerStrip
 	// for the last strip of an image.
 	Width, Height int
+	// BlockHeight is the nominal block height (RowsPerStrip or
+	// TileLength). Some writers store the last strip of an image with this
+	// height although only Height rows belong to the image.
+	BlockHeight int
 	// SamplesPerPixel is the number of interleaved samples in this block
 	// (1 for planar-separate images).
 	SamplesPerPixel int

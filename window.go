@@ -222,11 +222,25 @@ func (ds *Dataset) ReadWindow(ctx context.Context, win Window, opts ...ReadOptio
 	// Source rows and columns grow with the output position, so every
 	// block row and column maps to one contiguous run of output pixels.
 	colSpans := blockSpans(w.cols, img.blockW)
-	g := int(min(groupCols, uint64(max(len(colSpans), 1))))
-	for _, rs := range blockSpans(w.rows, img.blockH) {
-		for i := 0; i < len(colSpans); i += g {
-			if err := w.group(ctx, rs, colSpans[i:min(i+g, len(colSpans))]); err != nil {
+	rowSpans := blockSpans(w.rows, img.blockH)
+	if n := uint64(len(colSpans)); n > 0 && groupCols >= n {
+		// Whole block rows fit: fetch as many of them in one parallel
+		// batch as the budget holds (all of them with the default
+		// budget), which keeps remote reads to few round trips.
+		batch := int(min(w.avail/(unit*n), uint64(len(rowSpans))))
+		for i := 0; i < len(rowSpans); i += batch {
+			if err := w.group(ctx, rowSpans[i:min(i+batch, len(rowSpans))], colSpans); err != nil {
 				return nil, err
+			}
+		}
+	} else if n > 0 {
+		// A block row exceeds the budget: split it into column groups.
+		g := int(groupCols)
+		for i := range rowSpans {
+			for k := 0; k < len(colSpans); k += g {
+				if err := w.group(ctx, rowSpans[i:i+1], colSpans[k:min(k+g, len(colSpans))]); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -294,14 +308,17 @@ func blockSpans(src []int, size int) []span {
 	return out
 }
 
-// group copies the output pixels of block row rs and block columns grp
-// and computes their mask. Its blocks are released when it returns.
-func (w *windowRead) group(ctx context.Context, rs span, grp []span) error {
-	img, r := w.img, w.r
-	need := make(map[int]struct{}, len(grp)*len(w.planes))
-	for _, cs := range grp {
-		for _, p := range w.planes {
-			need[p*w.per+rs.b*img.across+cs.b] = struct{}{}
+// group copies the output pixels of block rows rss and block columns grp
+// and computes their mask. The blocks are fetched in one parallel batch
+// and released when it returns.
+func (w *windowRead) group(ctx context.Context, rss, grp []span) error {
+	img := w.img
+	need := make(map[int]struct{}, len(rss)*len(grp)*len(w.planes))
+	for _, rs := range rss {
+		for _, cs := range grp {
+			for _, p := range w.planes {
+				need[p*w.per+rs.b*img.across+cs.b] = struct{}{}
+			}
 		}
 	}
 	local, err := w.ds.prefetch(ctx, img, need)
@@ -309,6 +326,18 @@ func (w *windowRead) group(ctx context.Context, rs span, grp []span) error {
 		return err
 	}
 	w.ds.notePinned(len(local))
+	for _, rs := range rss {
+		if err := w.blockRow(ctx, rs, grp, local); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// blockRow copies the output pixels of block row rs and block columns grp
+// from the fetched blocks and computes their mask.
+func (w *windowRead) blockRow(ctx context.Context, rs span, grp []span, local map[int]*block) error {
+	img, r := w.img, w.r
 	nb, ss := len(w.bands), w.ss
 	for y := rs.lo; y < rs.hi; y++ {
 		iy := w.rows[y] % img.blockH
@@ -340,10 +369,11 @@ func (w *windowRead) group(ctx context.Context, rs span, grp []span) error {
 	// Blocks with a codec validity bitmap (LERC masks) make the mask
 	// necessary even without an internal mask or alpha band.
 	codecMask := false
-	for _, b := range local {
-		if b.valid != nil {
-			codecMask = true
-			break
+	for _, cs := range grp {
+		for _, p := range w.planes {
+			if local[p*w.per+rs.b*img.across+cs.b].valid != nil {
+				codecMask = true
+			}
 		}
 	}
 	if codecMask && r.Mask == nil {
