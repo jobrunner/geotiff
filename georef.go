@@ -177,23 +177,53 @@ func parseGDALMetadata(s string) (Metadata, error) {
 	return m, nil
 }
 
-// parseNoData parses the GDAL_NODATA tag the way GDAL does.
-func parseNoData(s string) (float64, bool) {
+// parseNoData parses the GDAL_NODATA tag the way GDAL does. Besides the
+// float64 value it returns the exact value as int64 and uint64 where the
+// string denotes an integer in their range; Int64 and UInt64 rasters
+// compare against these (see exactNoData).
+func parseNoData(s string) (v float64, i *int64, u *uint64, ok bool) {
 	s = strings.TrimSpace(strings.TrimRight(s, "\x00"))
 	if s == "" {
-		return 0, false
+		return 0, nil, nil, false
 	}
 	switch strings.ToLower(s) {
 	case "nan", "-nan", "+nan":
-		return math.NaN(), true
+		return math.NaN(), nil, nil, true
 	case "inf", "+inf", "infinity":
-		return math.Inf(1), true
+		return math.Inf(1), nil, nil, true
 	case "-inf", "-infinity":
-		return math.Inf(-1), true
+		return math.Inf(-1), nil, nil, true
 	}
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil {
-		return 0, false
+		return 0, nil, nil, false
 	}
-	return v, true
+	i, u = exactNoData(v)
+	// Integer literals beyond 2^53 are not exact as float64.
+	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+		i = &n
+	}
+	if n, err := strconv.ParseUint(s, 10, 64); err == nil {
+		u = &n
+	}
+	return v, i, u, true
+}
+
+// exactNoData returns v as int64 and uint64 where v is an integer in their
+// range, nil otherwise. Every float64 integer converts exactly.
+func exactNoData(v float64) (*int64, *uint64) {
+	var i *int64
+	var u *uint64
+	if v != math.Trunc(v) || math.IsInf(v, 0) {
+		return nil, nil
+	}
+	if v >= math.MinInt64 && v < math.MaxInt64 {
+		n := int64(v)
+		i = &n
+	}
+	if v >= 0 && v < math.MaxUint64 {
+		n := uint64(v)
+		u = &n
+	}
+	return i, u
 }

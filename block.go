@@ -67,7 +67,7 @@ func (b *block) at(x, y, s int) float64 {
 // decodeBlock reads and decodes block idx of the image. nodata, when set,
 // fills sparse (unwritten) blocks and invalid LERC pixels. The block keeps
 // the validity bitmap the codec reports (codec.Params.Valid).
-func (img *Image) decodeBlock(ctx context.Context, idx int, nodata *float64, maxBytes int) (*block, error) {
+func (img *Image) decodeBlock(ctx context.Context, idx int, nodata noDataFill, maxBytes int) (*block, error) {
 	perPlane := img.across * img.down
 	bi := idx % perPlane
 	rows := img.blockRows(bi / img.across)
@@ -85,12 +85,7 @@ func (img *Image) decodeBlock(ctx context.Context, idx int, nodata *float64, max
 	}
 	if off == 0 || cnt == 0 {
 		// Sparse block: GDAL fills it with the nodata value, or zero.
-		if nodata != nil && *nodata != 0 {
-			n := outSize / dt.Size()
-			for i := 0; i < n; i++ {
-				putSampleFloat64(out.data, dt, i, *nodata)
-			}
-		}
+		nodata.fill(out.data, dt, outSize/dt.Size())
 		return out, nil
 	}
 	if img.f.size >= 0 && off < uint64(img.f.size) && off+cnt > uint64(img.f.size) {
@@ -114,7 +109,7 @@ func (img *Image) decodeBlock(ctx context.Context, idx int, nodata *float64, max
 	if !ok {
 		return nil, fmt.Errorf("%w: compression %d (%s)", ErrUnsupported, img.compression, CompressionName(img.compression))
 	}
-	params := img.codecParams(rows, nodata)
+	params := img.codecParams(rows, nodata.f)
 	params.MaxBytes = maxBytes
 	if err := dec(raw, src, params); err != nil {
 		if errors.Is(err, codec.ErrTooLarge) {

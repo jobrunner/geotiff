@@ -2,6 +2,7 @@ package tile
 
 import (
 	"context"
+	"encoding/binary"
 	"image/color"
 	"math"
 	"testing"
@@ -292,6 +293,29 @@ func TestRenderSmallSize(t *testing.T) {
 		img, _, err := (&Renderer{DS: ds, Colors: greyLevels{}, Size: size}).Render(bg, 13, x, y)
 		if err != nil || img.Bounds().Dx() != size {
 			t.Errorf("Size=%d: %v", size, err)
+		}
+	}
+}
+
+// TestRenderUInt64NoDataExact: UInt64 samples are compared with the nodata
+// value as integers. MaxUint64-1 and MaxUint64 are the same float64, yet
+// only the second is nodata.
+func TestRenderUInt64NoDataExact(t *testing.T) {
+	z := 8
+	x, y := tileAt(z, 10.5, 50.5)
+	for _, c := range []struct {
+		v         uint64
+		wantEmpty bool
+	}{{math.MaxUint64, true}, {math.MaxUint64 - 1, false}} {
+		px := binary.LittleEndian.AppendUint64(nil, c.v)
+		ds := synth{w: 16, h: 16, bits: 64, format: 1, pixel: px, nodata: "18446744073709551615",
+			west: 10, north: 51, res: 1.0 / 16, geographic: true}.open(t)
+		_, empty, err := (&Renderer{DS: ds, Colors: opaque{}}).Render(bg, z, x, y)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if empty != c.wantEmpty {
+			t.Errorf("pixel %d: empty=%v, want %v", c.v, empty, c.wantEmpty)
 		}
 	}
 }

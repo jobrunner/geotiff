@@ -16,6 +16,7 @@ type testIFD struct {
 	fill            uint64
 	subIFDs         []testIFD
 	rawSubIFDs      []uint64 // offsets listed in the SubIFDs tag as they are
+	nodata          string   // GDAL_NODATA tag, omitted when empty
 }
 
 type testEntry struct {
@@ -45,6 +46,9 @@ func testEntryCount(d testIFD) int {
 		n++
 	}
 	if len(d.subIFDs) > 0 || len(d.rawSubIFDs) > 0 {
+		n++
+	}
+	if d.nodata != "" {
 		n++
 	}
 	return n
@@ -106,19 +110,32 @@ func writeTestIFD(t testing.TB, buf *bytes.Buffer, d testIFD) int {
 	if d.sampleFormat != 0 {
 		entries = append(entries, testEntry{TagSampleFormat, uint16(TypeShort), rep(uint64(d.sampleFormat))})
 	}
+	if d.nodata != "" {
+		var vals []uint64
+		for _, c := range []byte(d.nodata + "\x00") {
+			vals = append(vals, uint64(c))
+		}
+		entries = append(entries, testEntry{TagGDALNoData, uint16(TypeASCII), vals})
+	}
 	// Out of line values first, then the directory.
 	payload := make([][]byte, len(entries))
 	extOff := make([]int, len(entries))
 	for i, e := range entries {
 		size := 2
-		if e.typ == uint16(TypeLong) {
+		switch e.typ {
+		case uint16(TypeLong):
 			size = 4
+		case uint16(TypeASCII):
+			size = 1
 		}
 		b := make([]byte, size*len(e.vals))
 		for k, v := range e.vals {
-			if size == 2 {
+			switch size {
+			case 1:
+				b[k] = byte(v)
+			case 2:
 				binary.LittleEndian.PutUint16(b[2*k:], uint16(v))
-			} else {
+			default:
 				binary.LittleEndian.PutUint32(b[4*k:], uint32(v))
 			}
 		}

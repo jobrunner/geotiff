@@ -432,3 +432,88 @@ func TestReadWindowGroupsWithBitmaps(t *testing.T) {
 		})
 	}
 }
+
+// TestReadWindowOutsideMask reads windows that extend beyond a raster
+// without internal mask, alpha band or nodata value: the outside pixels
+// read as 0 like valid zeros, so only the mask tells them apart.
+func TestReadWindowOutsideMask(t *testing.T) {
+	ds := openBuilt(t, buildTIFF(t, testIFD{w: 4, h: 3, spp: 1, bits: 8, photometric: 1, fill: 0}))
+	cases := []struct {
+		name string
+		win  Window
+		// inside reports whether output pixel (x, y) lies in the raster.
+		inside func(x, y int) bool
+	}{
+		{"left edge", Window{Col: -1, Width: 3, Height: 2}, func(x, _ int) bool { return x >= 1 }},
+		{"top edge", Window{Row: -2, Width: 4, Height: 3}, func(_, y int) bool { return y >= 2 }},
+		{"bottom right", Window{Col: 2, Row: 1, Width: 4, Height: 4}, func(x, y int) bool { return x < 2 && y < 2 }},
+		{"all outside", Window{Col: 10, Width: 2, Height: 2}, func(_, _ int) bool { return false }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r, err := ds.ReadWindow(bg, c.win)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Mask == nil {
+				t.Fatal("Mask is nil")
+			}
+			for y := 0; y < r.Height; y++ {
+				for x := 0; x < r.Width; x++ {
+					want := byte(0)
+					if c.inside(x, y) {
+						want = 255
+					}
+					if got := r.Mask[y*r.Width+x]; got != want {
+						t.Errorf("mask (%d, %d) = %d, want %d", x, y, got, want)
+					}
+					if got := r.At(x, y, 0); got != 0 {
+						t.Errorf("pixel (%d, %d) = %v, want 0", x, y, got)
+					}
+				}
+			}
+		})
+	}
+	// Windows inside the raster keep Mask nil.
+	r, err := ds.ReadWindow(bg, Window{Width: 4, Height: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Mask != nil {
+		t.Errorf("inside window: Mask %v, want nil", r.Mask)
+	}
+}
+
+// TestReadWindowOutsideMaskLazyBitmap combines a window beyond the raster
+// with codec validity bitmaps that appear only in a later group: the mask
+// allocated for the outside pixels takes the bitmap's invalid pixels, and
+// the outside pixels stay 0.
+func TestReadWindowOutsideMaskLazyBitmap(t *testing.T) {
+	inv := func(p, x, y int) bool { return x >= 48 && (x+y)%2 == 0 }
+	vc := &validityCodec{invalid: inv, decodes: map[[2]int]int{}}
+	vc.register()
+	spec := tiledSpec{w: 64, h: 64, tw: 16, th: 16, spp: 1, planar: 1, pix: tiledPix,
+		compression: testValidityCodec, encode: prefixTile}
+	// Output 72x64 with one band; a budget for the output plus one tile
+	// forces one tile column per group.
+	ds := openBuilt(t, buildTiled(t, spec), WithCache(NewCache(0)), WithMaxOperationBytes(2*72*64+8*(72+64)+352+100))
+	r, err := ds.ReadWindow(bg, Window{Col: -8, Width: 72, Height: 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Mask == nil {
+		t.Fatal("Mask is nil")
+	}
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 72; x++ {
+			c := x - 8
+			want := byte(255)
+			if c < 0 || inv(0, c, y) {
+				want = 0
+			}
+			if got := r.Mask[y*72+x]; got != want {
+				t.Fatalf("mask (%d, %d) = %d, want %d", x, y, got, want)
+			}
+		}
+	}
+}

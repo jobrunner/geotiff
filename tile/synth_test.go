@@ -10,11 +10,13 @@ import (
 	"github.com/jobrunner/geotiff"
 )
 
-// synth describes a small uncompressed 8 bit GeoTIFF built in memory:
-// every pixel carries the same sample values.
+// synth describes a small uncompressed GeoTIFF built in memory: every
+// pixel carries the same sample values.
 type synth struct {
 	w, h        int
-	pixel       []byte  // one pixel, len = samples per pixel
+	bits        int     // bits per sample, 0 means 8
+	format      uint16  // SampleFormat tag, omitted when 0
+	pixel       []byte  // one pixel, len = samples per pixel * bits / 8
 	alpha       bool    // last sample is unassociated alpha
 	nodata      string  // GDAL_NODATA text, empty for none
 	west, north float64 // tie point of the upper left corner, degrees
@@ -31,7 +33,11 @@ type synthEntry struct {
 
 func (s synth) build(t testing.TB) []byte {
 	t.Helper()
-	spp := len(s.pixel)
+	bits := s.bits
+	if bits == 0 {
+		bits = 8
+	}
+	spp := len(s.pixel) * 8 / bits
 	px := bytes.Repeat(s.pixel, s.w*s.h)
 	shorts := func(v ...uint16) []byte {
 		b := make([]byte, 2*len(v))
@@ -56,7 +62,7 @@ func (s synth) build(t testing.TB) []byte {
 	}
 	bps := make([]uint16, spp)
 	for i := range bps {
-		bps[i] = 8
+		bps[i] = uint16(bits)
 	}
 	photo := s.photometric
 	if photo == 0 {
@@ -84,6 +90,13 @@ func (s synth) build(t testing.TB) []byte {
 	}
 	if s.alpha {
 		es = append(es, synthEntry{338, 3, 1, shorts(2)})
+	}
+	if s.format != 0 {
+		f := make([]uint16, spp)
+		for i := range f {
+			f[i] = s.format
+		}
+		es = append(es, synthEntry{339, 3, spp, shorts(f...)})
 	}
 	if s.geographic {
 		es = append(es, synthEntry{34735, 3, 12, shorts(1, 1, 0, 3, 1024, 0, 1, 2, 1025, 0, 1, 1, 2048, 0, 1, 4326)})

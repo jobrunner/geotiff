@@ -112,6 +112,10 @@ func (ds *Dataset) pixelInto(ctx context.Context, img *Image, col, row int, dst 
 	bx, by := col/img.blockW, row/img.blockH
 	ix, iy := col%img.blockW, row%img.blockH
 	bi := by*img.across + bx
+	// Int64 and Uint64 samples are compared with the nodata value before
+	// the conversion to float64, which is not exact beyond 2^53.
+	exact := img.dataType == Int64 || img.dataType == Uint64
+	exactND := ds.nodata != nil
 	var codecValid bool
 	if img.planar == 2 {
 		per := img.across * img.down
@@ -121,6 +125,9 @@ func (ds *Dataset) pixelInto(ctx context.Context, img *Image, col, row int, dst 
 				return Outside, err
 			}
 			dst[s] = b.at(ix, iy, 0)
+			if exact && s != ds.alpha {
+				exactND = exactND && ds.noDataSample(b.data, b.dt, (iy*b.w+ix)*b.spp)
+			}
 			codecValid = codecValid || b.isValid(ix, iy)
 		}
 		if img.cmykPlanar && len(dst) >= 4 {
@@ -142,13 +149,21 @@ func (ds *Dataset) pixelInto(ctx context.Context, img *Image, col, row int, dst 
 		base := (iy*b.w + ix) * b.spp
 		for s := 0; s < b.spp && s < len(dst); s++ {
 			dst[s] = sampleFloat64(b.data, b.dt, base+s)
+			if exact && s != ds.alpha {
+				exactND = exactND && ds.noDataSample(b.data, b.dt, base+s)
+			}
 		}
 		codecValid = b.isValid(ix, iy)
 	}
 	if !codecValid {
 		return NoData, nil
 	}
-	return ds.classify(ctx, img, col, row, dst[:min(len(dst), img.spp)])
+	vals := dst[:min(len(dst), img.spp)]
+	nodata := len(vals) > 0 && exactND
+	if !exact {
+		nodata = ds.NoDataPixel(vals)
+	}
+	return ds.classify(ctx, img, col, row, vals, nodata)
 }
 
 // codecInvalid reports whether the codec validity bitmaps (LERC masks) of
@@ -175,8 +190,10 @@ func (ds *Dataset) codecInvalid(img *Image, col, row int, get func(idx int) (*bl
 	return true, nil
 }
 
-// classify decides between Valid and NoData for a decoded pixel.
-func (ds *Dataset) classify(ctx context.Context, img *Image, col, row int, vals []float64) (Status, error) {
+// classify decides between Valid and NoData for a decoded pixel. nodata
+// reports whether the pixel's bands equal the nodata value (the rule of
+// NoDataPixel, exact for Int64 and Uint64).
+func (ds *Dataset) classify(ctx context.Context, img *Image, col, row int, vals []float64, nodata bool) (Status, error) {
 	if ds.alpha >= 0 && ds.alpha < len(vals) && vals[ds.alpha] == 0 {
 		return NoData, nil
 	}
@@ -193,7 +210,7 @@ func (ds *Dataset) classify(ctx context.Context, img *Image, col, row int, vals 
 			return NoData, nil
 		}
 	}
-	if ds.NoDataPixel(vals) {
+	if nodata {
 		return NoData, nil
 	}
 	return Valid, nil
@@ -205,12 +222,40 @@ func (ds *Dataset) classify(ctx context.Context, img *Image, col, row int, vals 
 // is empty. Only the values are examined: the codec validity bitmap, the
 // internal mask and alpha == 0 are not, they are handled by Raster.Mask and
 // SamplePixel, which apply them before this comparison.
+//
+// Int64 and Uint64 values beyond 2^53 are not exact as float64, so the
+// result can differ from SamplePixel for such rasters. [Dataset.NoDataAt]
+// applies the same rule to the stored samples of a [Raster] exactly.
 func (ds *Dataset) NoDataPixel(vals []float64) bool {
 	if ds.nodata == nil || len(vals) == 0 {
 		return false
 	}
 	for i, v := range vals {
 		if i != ds.alpha && !ds.isNoData(v) {
+			return false
+		}
+	}
+	return true
+}
+
+// NoDataAt reports whether pixel (x, y) of r, a raster returned by
+// [Dataset.ReadWindow] or [Dataset.ReadOverviewWindow] of ds, equals the
+// nodata value: the rule of [Dataset.NoDataPixel] applied to the stored
+// samples. Int64 and Uint64 samples are compared as integers, which is
+// exact where NoDataPixel is not. Band k of r is the band ReadWindow
+// selected for it; the alpha band is skipped. For a Raster built by the
+// caller, band k of r is band k of the dataset. r.Mask is not examined.
+func (ds *Dataset) NoDataAt(r *Raster, x, y int) bool {
+	if ds.nodata == nil || r.Bands == 0 {
+		return false
+	}
+	base := (y*r.Width + x) * r.Bands
+	for k := 0; k < r.Bands; k++ {
+		band := k
+		if r.bands != nil {
+			band = r.bands[k]
+		}
+		if band != ds.alpha && !ds.noDataSample(r.Data, r.DataType, base+k) {
 			return false
 		}
 	}

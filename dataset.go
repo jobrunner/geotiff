@@ -41,8 +41,13 @@ type Dataset struct {
 	geo    georef
 	inv    GeoTransform
 	nodata *float64
-	meta   Metadata
-	alpha  int // index of the alpha band, -1 if none
+	// nodataInt and nodataUint hold the nodata value exactly where it is
+	// an integer in the range of int64 or uint64. Int64 and Uint64 samples
+	// are compared with them instead of nodata (see noDataSample).
+	nodataInt  *int64
+	nodataUint *uint64
+	meta       Metadata
+	alpha      int // index of the alpha band, -1 if none
 
 	projOnce sync.Once
 	proj     projection
@@ -56,6 +61,8 @@ type options struct {
 	cache              *Cache
 	ignorePixelIsPoint bool
 	nodata             *float64
+	nodataInt          *int64
+	nodataUint         *uint64
 	noMask             bool
 	maxBlockBytes      int64
 	maxOpBytes         int64
@@ -66,8 +73,47 @@ type options struct {
 // package level cache.
 func WithCache(c *Cache) Option { return func(o *options) { o.cache = c } }
 
-// WithNoData overrides the nodata value of the file.
-func WithNoData(v float64) Option { return func(o *options) { o.nodata = &v } }
+// WithNoData overrides the nodata value of the file. Int64 and Uint64
+// rasters compare their samples with the integer v denotes; a v that is not
+// an integer in the range of the data type matches no sample. Integers
+// beyond 2^53 are not all representable as float64: set them with
+// [WithNoDataInt64] or [WithNoDataUint64], or in the GDAL_NODATA tag.
+func WithNoData(v float64) Option {
+	return func(o *options) {
+		o.nodata = &v
+		o.nodataInt, o.nodataUint = exactNoData(v)
+	}
+}
+
+// WithNoDataInt64 overrides the nodata value of the file with an exact
+// 64-bit integer. Int64 rasters compare their samples with v itself, Uint64
+// rasters with v when it is not negative. Other data types, [Dataset.NoData]
+// and [Dataset.IsNoData] use v converted to float64.
+func WithNoDataInt64(v int64) Option {
+	return func(o *options) {
+		f := float64(v)
+		o.nodata, o.nodataInt, o.nodataUint = &f, &v, nil
+		if v >= 0 {
+			u := uint64(v)
+			o.nodataUint = &u
+		}
+	}
+}
+
+// WithNoDataUint64 overrides the nodata value of the file with an exact
+// unsigned 64-bit integer. Uint64 rasters compare their samples with v
+// itself, Int64 rasters with v when it is at most math.MaxInt64. Other data
+// types, [Dataset.NoData] and [Dataset.IsNoData] use v converted to float64.
+func WithNoDataUint64(v uint64) Option {
+	return func(o *options) {
+		f := float64(v)
+		o.nodata, o.nodataInt, o.nodataUint = &f, nil, &v
+		if v <= math.MaxInt64 {
+			i := int64(v)
+			o.nodataInt = &i
+		}
+	}
+}
 
 // WithIgnorePixelIsPoint disables the half pixel shift GDAL applies to
 // PixelIsPoint rasters (GDAL's GTIFF_POINT_GEO_IGNORE=TRUE).
@@ -241,12 +287,12 @@ func newDataset(ctx context.Context, f *tiffFile, o *options) (*Dataset, error) 
 		}
 	}
 	if t := m.d.tag(TagGDALNoData); t != nil {
-		if v, ok := parseNoData(t.ASCII()); ok {
-			ds.nodata = &v
+		if v, i, u, ok := parseNoData(t.ASCII()); ok {
+			ds.nodata, ds.nodataInt, ds.nodataUint = &v, i, u
 		}
 	}
 	if o.nodata != nil {
-		ds.nodata = o.nodata
+		ds.nodata, ds.nodataInt, ds.nodataUint = o.nodata, o.nodataInt, o.nodataUint
 	}
 	if t := m.d.tag(TagGDALMetadata); t != nil {
 		// Malformed metadata is not fatal: the pixels are still readable.
@@ -366,7 +412,9 @@ func (ds *Dataset) GCPs() []GCP { return ds.geo.gcps }
 // PixelIsPoint reports whether the file declares RasterPixelIsPoint.
 func (ds *Dataset) PixelIsPoint() bool { return ds.geo.pixelIsPoint }
 
-// NoData returns the nodata value, if any.
+// NoData returns the nodata value, if any. For Int64 and Uint64 rasters
+// the float64 may differ from the exact value used for classification when
+// its magnitude exceeds 2^53.
 func (ds *Dataset) NoData() (float64, bool) {
 	if ds.nodata == nil {
 		return 0, false
@@ -449,7 +497,7 @@ func (ds *Dataset) block(ctx context.Context, img *Image, idx int) (*block, erro
 		return nil, ErrClosed
 	}
 	return ds.cache.get(ctx, cacheKey{file: ds.id, image: img.index, block: idx}, func() (*block, error) {
-		return img.decodeBlock(ctx, idx, ds.nodata, ds.maxBlk)
+		return img.decodeBlock(ctx, idx, ds.noDataFill(), ds.maxBlk)
 	})
 }
 
@@ -474,4 +522,64 @@ func (ds *Dataset) isNoData(v float64) bool {
 
 // IsNoData reports whether a raw sample value equals the dataset nodata
 // value. NaN nodata matches NaN samples.
+//
+// Int64 and Uint64 samples beyond 2^53 are not exact as float64, so
+// distinct samples can compare equal here. [Dataset.NoDataAt] compares the
+// stored integers exactly.
 func (ds *Dataset) IsNoData(v float64) bool { return ds.isNoData(v) }
+
+// noDataSample reports whether sample i of buf, of data type dt, equals
+// the nodata value. Int64 and Uint64 samples are compared as integers with
+// the exact nodata value, all other types through isNoData.
+func (ds *Dataset) noDataSample(buf []byte, dt DataType, i int) bool {
+	switch dt {
+	case Int64:
+		return ds.nodataInt != nil && int64(le.Uint64(buf[8*i:])) == *ds.nodataInt
+	case Uint64:
+		return ds.nodataUint != nil && le.Uint64(buf[8*i:]) == *ds.nodataUint
+	}
+	return ds.isNoData(sampleFloat64(buf, dt, i))
+}
+
+// noDataFill returns the value that fills pixels without data: sparse
+// blocks and window pixels outside the raster.
+func (ds *Dataset) noDataFill() noDataFill {
+	return noDataFill{f: ds.nodata, i: ds.nodataInt, u: ds.nodataUint}
+}
+
+// noDataFill is the nodata value used to fill buffers, with its exact
+// 64-bit integer forms.
+type noDataFill struct {
+	f *float64
+	i *int64
+	u *uint64
+}
+
+// fill writes the nodata value to the first n samples of buf, of data type
+// dt. It leaves buf unchanged (zero) without a nodata value or when the
+// value is zero. Int64 and Uint64 buffers take the exact integer, or zero
+// when the nodata value is none in their range.
+func (nd noDataFill) fill(buf []byte, dt DataType, n int) {
+	if nd.f == nil || *nd.f == 0 {
+		return
+	}
+	switch dt {
+	case Int64, Uint64:
+		var v uint64
+		switch {
+		case dt == Int64 && nd.i != nil:
+			v = uint64(*nd.i)
+		case dt == Uint64 && nd.u != nil:
+			v = *nd.u
+		default:
+			return
+		}
+		for k := 0; k < n; k++ {
+			le.PutUint64(buf[8*k:], v)
+		}
+		return
+	}
+	for k := 0; k < n; k++ {
+		putSampleFloat64(buf, dt, k, *nd.f)
+	}
+}
