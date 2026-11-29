@@ -70,19 +70,31 @@ func (ds *Dataset) SampleLonLat(ctx context.Context, lon, lat float64) (PixelVal
 		return PixelValue{Col: -1, Row: -1}, nil // out of the projection's domain
 	}
 	s, err := ds.Sample(ctx, x, y)
-	if err == nil && s.Status == Outside && ds.geographicWrap() {
-		// Rasters in 0..360 longitudes: retry with the shifted longitude.
-		alt := lon + 360
-		if lon > 0 {
-			alt = lon - 360
-		}
-		if x2, y2, err2 := ds.FromLonLat(alt, lat); err2 == nil {
-			if s2, err2 := ds.Sample(ctx, x2, y2); err2 == nil && s2.Status != Outside {
-				return s2, nil
+	if err == nil && s.Status == Outside {
+		if alt, ok := ds.AlternateLongitude(lon); ok {
+			if x2, y2, err2 := ds.FromLonLat(alt, lat); err2 == nil {
+				if s2, err2 := ds.Sample(ctx, x2, y2); err2 == nil && s2.Status != Outside {
+					return s2, nil
+				}
 			}
 		}
 	}
 	return s, err
+}
+
+// AlternateLongitude returns lon shifted by 360 degrees (lon-360 for
+// positive lon, lon+360 otherwise) for datasets with a geographic CRS whose
+// extent exceeds -180..180 (rasters in 0..360 longitudes). ok is false for
+// every other dataset. Callers that look up a location outside the raster
+// retry with the returned longitude, as SampleLonLat does.
+func (ds *Dataset) AlternateLongitude(lon float64) (alt float64, ok bool) {
+	if !ds.geographicWrap() {
+		return 0, false
+	}
+	if lon > 0 {
+		return lon - 360, true
+	}
+	return lon + 360, true
 }
 
 func (ds *Dataset) geographicWrap() bool {

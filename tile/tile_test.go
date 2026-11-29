@@ -203,3 +203,86 @@ func BenchmarkRender(b *testing.B) {
 		}
 	}
 }
+
+// opaque colours every valid pixel white.
+type opaque struct{}
+
+func (opaque) Color([]float64) (color.NRGBA, bool) { return color.NRGBA{255, 255, 255, 255}, true }
+
+// TestRenderAlphaNoData: an opaque black RGBA pixel with nodata 0 is NoData
+// for point queries (the alpha band is not compared), so the tile must leave
+// it transparent too.
+func TestRenderAlphaNoData(t *testing.T) {
+	ds := synth{w: 16, h: 16, pixel: []byte{0, 0, 0, 255}, alpha: true, nodata: "0",
+		west: 10, north: 51, res: 1.0 / 16, geographic: true, photometric: 2}.open(t)
+	s, err := ds.SampleLonLat(bg, 10.5, 50.5)
+	if err != nil || s.Status != geotiff.NoData {
+		t.Fatalf("point query: %v %v", s.Status, err)
+	}
+	z := 8
+	x, y := tileAt(z, 10.5, 50.5)
+	img, empty, err := (&Renderer{DS: ds, Colors: opaque{}}).Render(bg, z, x, y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !empty {
+		t.Fatalf("NoData pixels were painted (centre alpha %d)", img.NRGBAAt(128, 128).A)
+	}
+}
+
+func TestRenderNoCRS(t *testing.T) {
+	ds := synth{w: 16, h: 16, pixel: []byte{7}, west: 10, north: 51, res: 1.0 / 16}.open(t)
+	if _, err := ds.Projection(); err == nil {
+		t.Fatal("fixture unexpectedly has a CRS")
+	}
+	_, empty, err := (&Renderer{DS: ds, Colors: opaque{}}).Render(bg, 8, 136, 85)
+	if err == nil || empty {
+		t.Fatalf("empty=%v err=%v, want an error", empty, err)
+	}
+}
+
+// TestRenderLon200to210: a raster in 0..360 longitudes is found by
+// SampleLonLat through the shifted longitude; the tile must find it too.
+func TestRenderLon200to210(t *testing.T) {
+	ds := synth{w: 20, h: 20, pixel: []byte{7}, west: 200, north: 10, res: 0.5, geographic: true}.open(t)
+	s, err := ds.SampleLonLat(bg, -155, 5)
+	if err != nil || s.Status != geotiff.Valid {
+		t.Fatalf("point query: %v %v", s.Status, err)
+	}
+	z := 6
+	x, y := tileAt(z, -155, 5)
+	img, empty, err := (&Renderer{DS: ds, Colors: greyLevels{}}).Render(bg, z, x, y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if empty {
+		t.Fatal("empty tile over valid coverage")
+	}
+	minX, _, maxX, maxY := Bounds(z, x, y)
+	res := (maxX - minX) / 256
+	mx := -155 * math.Pi / 180 * earthRadius
+	my := math.Log(math.Tan(math.Pi/4+5*math.Pi/360)) * earthRadius
+	px, py := int((mx-minX)/res), int((maxY-my)/res)
+	want, _ := greyLevels{}.Color(s.Values)
+	if got := img.NRGBAAt(px, py); got != want {
+		t.Fatalf("pixel %v, want %v", got, want)
+	}
+}
+
+func TestRenderSmallSize(t *testing.T) {
+	ds := open(t, "webmercator.tif")
+	cx, cy, _ := ds.ToMap(float64(ds.Width())/2, float64(ds.Height())/2)
+	lon, lat, _ := ds.ToLonLat(cx, cy)
+	x, y := tileAt(13, lon, lat)
+	for _, size := range []int{1, 8, 31} {
+		if _, _, err := (&Renderer{DS: ds, Colors: greyLevels{}, Size: size}).Render(bg, 13, x, y); err == nil {
+			t.Errorf("Size=%d accepted", size)
+		}
+	}
+	for _, size := range []int{32, 48} {
+		img, _, err := (&Renderer{DS: ds, Colors: greyLevels{}, Size: size}).Render(bg, 13, x, y)
+		if err != nil || img.Bounds().Dx() != size {
+			t.Errorf("Size=%d: %v", size, err)
+		}
+	}
+}
