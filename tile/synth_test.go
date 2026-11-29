@@ -23,6 +23,7 @@ type synth struct {
 	res         float64 // pixel size in degrees
 	geographic  bool    // add a GeoKeyDirectory for EPSG:4326
 	photometric uint16
+	data        []byte // all pixels, row by row; replaces pixel when set
 }
 
 type synthEntry struct {
@@ -39,6 +40,9 @@ func (s synth) build(t testing.TB) []byte {
 	}
 	spp := len(s.pixel) * 8 / bits
 	px := bytes.Repeat(s.pixel, s.w*s.h)
+	if s.data != nil {
+		px = s.data
+	}
 	shorts := func(v ...uint16) []byte {
 		b := make([]byte, 2*len(v))
 		for i, x := range v {
