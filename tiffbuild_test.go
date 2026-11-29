@@ -15,6 +15,7 @@ type testIFD struct {
 	photometric     uint16
 	fill            uint64
 	subIFDs         []testIFD
+	rawSubIFDs      []uint64 // offsets listed in the SubIFDs tag as they are
 }
 
 type testEntry struct {
@@ -43,7 +44,7 @@ func testEntryCount(d testIFD) int {
 	if d.sampleFormat != 0 {
 		n++
 	}
-	if len(d.subIFDs) > 0 {
+	if len(d.subIFDs) > 0 || len(d.rawSubIFDs) > 0 {
 		n++
 	}
 	return n
@@ -58,6 +59,7 @@ func writeTestIFD(t testing.TB, buf *bytes.Buffer, d testIFD) int {
 		off := writeTestIFD(t, buf, s)
 		subs = append(subs, uint64(off))
 	}
+	subs = append(subs, d.rawSubIFDs...)
 	align(buf)
 	bps := (d.bits + 7) / 8
 	rowBytes := (d.w*d.spp*d.bits + 7) / 8

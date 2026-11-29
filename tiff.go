@@ -62,6 +62,10 @@ const (
 	maxIFDs = 1 << 16
 	// maxIFDEntries bounds the number of entries in one IFD.
 	maxIFDEntries = 1 << 16
+	// maxSubIFDReads bounds the number of SubIFD read attempts per file,
+	// failed ones included. Real files carry a few SubIFDs per page
+	// (overviews, masks, DNG previews); 256 leaves ample room for them.
+	maxSubIFDReads = 256
 )
 
 // Tag is a TIFF directory entry.
@@ -393,26 +397,31 @@ func parseTIFF(ctx context.Context, r io.ReaderAt, size int64) (*tiffFile, error
 
 // readSubIFDs appends the SubIFDs (tag 330) of the top-level directories,
 // one level deep, after the main chain, so that the positions of the
-// top-level directories do not change. Unreadable SubIFDs are skipped.
+// top-level directories do not change. Every read attempt, failed or not,
+// counts against maxSubIFDReads, and a parent's list ends at its first
+// unreadable entry, so that a hostile offset list cannot make Open slow.
 func (f *tiffFile) readSubIFDs(ctx context.Context, seen map[uint64]bool) error {
+	budget := maxSubIFDReads
 	top := len(f.ifds)
 	for _, parent := range f.ifds[:top] {
 		offs, err := parent.uints(TagSubIFDs)
 		if err != nil {
 			continue
 		}
+	list:
 		for _, first := range offs {
 			for off := first; off != 0 && !seen[off]; {
-				if len(f.ifds) >= maxIFDs {
+				if budget == 0 || len(f.ifds) >= maxIFDs {
 					return nil
 				}
+				budget--
 				seen[off] = true
 				d, err := f.readIFD(ctx, off)
 				if err != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
-					break
+					break list
 				}
 				d.parent = parent
 				f.ifds = append(f.ifds, d)

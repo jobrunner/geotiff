@@ -20,6 +20,10 @@ func FuzzOpen(f *testing.F) {
 		}
 		f.Add(b)
 	}
+	// Synthetic file with SubIFDs: an overview and its mask.
+	m := mainByte(8, 8, 10)
+	m.subIFDs = []testIFD{ovrByte(4, 4, 20), maskIFD(4, 4, 1, 8, true)}
+	f.Add(buildTIFF(f, m, ovrByte(4, 4, 30)))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
