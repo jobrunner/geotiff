@@ -31,9 +31,12 @@ type PolygonOptions struct {
 
 // BandStats summarizes the valid pixels of one band inside a polygon.
 type BandStats struct {
-	Band        int
-	Count       int // valid pixels
-	NoDataCount int // pixels inside the polygon marked nodata
+	Band  int
+	Count int // valid pixels
+	// NoDataCount counts the pixels inside the polygon that are NoData,
+	// whose band value is NaN, or whose band equals the nodata value (the
+	// alpha band is not compared).
+	NoDataCount int
 	Min, Max    float64
 	Sum, Mean   float64
 	Histogram   map[float64]int // value -> pixel count (only if requested)

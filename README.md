@@ -17,7 +17,7 @@ desktop applications. The quick start program below compiles to 4.5 MB.
   nodata values, masks and conversions between WGS 84 and the common
   projected coordinate systems.
 - **Read what you need.** Single pixels, windows from the best matching
-  overview, the pixels inside a polygon, or map tiles — from local files or
+  overview, the pixels inside a polygon, or map tiles, from local files or
   remote COGs over HTTP range requests, fetching only the blocks involved.
 - **Efficient when shared.** A `Dataset` is safe for concurrent use, decoded
   blocks live in a size-bounded cache, and a lookup in a cached block takes
@@ -95,10 +95,18 @@ for exact 64-bit integers), `WithIgnorePixelIsPoint`, `WithoutMask`,
 block size, cache size, retries).
 
 Damaged block data is decoded as far as possible by default, like libtiff
-and GDAL do: a compressed stream that ends early leaves the rest of the
-block zero. `Dataset.Diagnostics` lists each such recovery (image, block
-and what was recovered, at most 32 entries). With `WithStrictDecoding` the
-read fails with an error matching `ErrFormat` instead.
+and GDAL do: a compressed stream that ends early, or a JPEG or WebP image
+with fewer rows or columns than its block, leaves the rest of the block
+zero; a block that reaches beyond the end of the file is decoded from the
+bytes that exist; CCITT fax data is decoded as far as possible.
+`Dataset.Diagnostics` lists each such recovery with image, block and what
+was recovered. A recovery is listed each time its block is decoded, so a
+block that was evicted from the cache and decoded again is listed again.
+The first 32 recoveries are listed; a final entry "N more recoveries not
+listed" counts the rest. With `WithStrictDecoding` the read of the block
+fails with an error matching `ErrFormat` instead. Strict mode also rejects
+CCITT Group 3 data without EOL codes, which libtiff 4.7.1 and later decodes
+with a warning.
 
 ### Concurrency and memory
 
@@ -143,9 +151,45 @@ re-reads them on every lookup.
 | `SampleBatch(ctx, points)` | many points; each block is loaded once, blocks in parallel |
 
 `PixelValue.Values` holds the raw value of every band, `PixelValue.Status`
-tells whether the location is outside the raster, has no data or is valid. GDAL scale and offset are
-available through `ds.Band(i)`. A point exactly on the right or bottom edge
-belongs to the raster.
+tells whether the location is outside the raster, has no data or is valid
+(see [Valid pixels and nodata](#valid-pixels-and-nodata)). GDAL scale and
+offset are available through `ds.Band(i)`. A point exactly on the right or
+bottom edge belongs to the raster.
+
+For geographic rasters whose extent exceeds -180 to 180 degrees (rasters in
+0 to 360 degrees longitude), `SampleLonLat` retries a location outside the
+raster with the longitude shifted by 360 degrees.
+`ds.AlternateLongitude(lon)` returns that longitude, and the tile renderer
+applies the same retry.
+
+### Valid pixels and nodata
+
+A pixel inside the raster is `NoData` when the first of these rules applies,
+checked in this order, and `Valid` otherwise:
+
+1. The codec's validity mask marks it invalid (LERC; with separate planes,
+   only when every plane marks it invalid). This also applies to integer
+   data, where GDAL ignores the LERC mask.
+2. The internal transparency mask is 0.
+3. The alpha band is 0.
+4. Every band except the alpha band equals the nodata value.
+
+The alpha band is never compared with the nodata value, and a pixel with no
+band besides the alpha band is never nodata by rule 4. A NaN nodata value
+matches every NaN. Float32 rasters compare at float32 precision. Int64 and
+Uint64 rasters compare the stored integers with the exact nodata value:
+`GDAL_NODATA` is parsed as an integer for them, and `WithNoDataInt64` and
+`WithNoDataUint64` set it without passing through float64.
+
+Point queries (`SamplePixel`, `Sample`, `SampleLonLat`, `SampleInto`,
+`SampleBatch`), windows (`Raster.Mask` for rules 1 to 3 plus
+`ds.NoDataAt` for rule 4), polygon queries and map tiles apply the same
+rules. Windows and tiles read from an overview level use the mask of that
+level. `TestSamePixelAllAPIs`
+checks that every API returns the same value and classification for the
+same pixel. `ds.NoDataPixel(values)` applies rule 4 to a slice of float64
+band values; it is not exact for Int64 and Uint64 values beyond 2^53,
+where `ds.NoDataAt` is.
 
 ### Windows and overviews
 
@@ -155,11 +199,18 @@ belongs to the raster.
 r, err := ds.ReadWindow(ctx, geotiff.Window{Width: ds.Width(), Height: ds.Height()},
 	geotiff.OutputSize(512, 512))
 v := r.At(x, y, band) // r.Mask marks pixels hidden by the mask, alpha band or LERC validity mask
-nodata := ds.NoDataAt(r, x, y) // nodata value on all bands
+nodata := ds.NoDataAt(r, x, y) // nodata value on all bands except alpha
 ```
 
-`r.Mask` is also set whenever the window extends beyond the raster; it is 0
-for the pixels outside.
+`r.Mask` holds one byte per output pixel: 0 for pixels invalid by rules 1
+to 3 of [Valid pixels and nodata](#valid-pixels-and-nodata) and for pixels
+outside the raster, 255 otherwise. Pixels outside the raster hold the
+nodata value (zero without one). `r.Mask` is always set when the window
+extends beyond the raster; it is nil when the window lies inside the
+raster, the dataset has neither an internal mask nor an alpha band and no
+block of the window carries a LERC validity mask with invalid pixels.
+`ds.NoDataAt` compares the bands the window selected (`Bands`); a window
+of the alpha band alone is never nodata.
 
 `ReadOverviewWindow(ctx, level, win)` reads pixels of one overview level in
 that level's own pixel grid, for callers that resample themselves.
@@ -173,16 +224,18 @@ st, err := ds.PolygonStats(ctx, polygon, &geotiff.PolygonOptions{Histogram: true
 `PolygonPixels` visits and `PolygonStats` summarises the pixels whose centre
 lies inside a polygon (even-odd rule, rings after the first are holes). The
 histogram counts class values of categorical rasters. `MaxPixels` limits the
-cost of a single call.
+cost of a single call. `PolygonStats` counts a band of a pixel as nodata
+(`NoDataCount`) when the pixel is `NoData`, the band value is NaN, or the
+band itself equals the nodata value; the alpha band is not compared.
 
 ### Coordinate reference systems
 
 `ds.EPSG()`, `ds.Projection()`, `ds.FromLonLat` and `ds.ToLonLat` connect the
 raster to WGS 84 through package [`crs`](crs). It is deliberately small and
 not a replacement for PROJ: it covers the projection methods most rasters
-use — Transverse Mercator (UTM, Gauss-Krüger), Mercator and Web Mercator,
+use (Transverse Mercator (UTM, Gauss-Krüger), Mercator and Web Mercator,
 Lambert Conformal Conic, Lambert Azimuthal Equal Area, Albers, polar and
-oblique stereographic, equirectangular and Swiss oblique Mercator — for 187
+oblique stereographic, equirectangular and Swiss oblique Mercator) for 187
 EPSG codes (`crs.SupportedEPSG()`) and for user-defined GeoTIFF projections
 of these methods. Datum shifts use 7-parameter Helmert transformations; grid
 based shifts (NTv2 and similar), vertical datums and time-dependent
@@ -200,6 +253,13 @@ r := &tile.Renderer{DS: ds, Colors: classes} // tile.Classes, FromColorMap, RGB 
 img, empty, err := r.Render(ctx, z, x, y)
 png, err := tile.EncodePNG(img)
 ```
+
+Tile pixels of `NoData` raster pixels are transparent. `Renderer.Size` is
+the tile size in pixels (default 256); the minimum is `tile.MinSize` (32
+pixels), and `Render` returns an error for a smaller positive size. `Render`
+also returns an error, never an empty tile, when the dataset has no CRS or
+one that package `crs` does not support. `tile.AutoRamp` derives a colour
+ramp from the valid values of the coarsest overview.
 
 ### Lower level access
 
@@ -232,7 +292,7 @@ go run ./cmd/geotiffinfo -geokeys -lonlat 9.18,48.78 file-or-url.tif
 | Container | TIFF and BigTIFF, little and big endian; strips and tiles; pixel and band interleaving; overviews, transparency masks, multiple pages; sparse files |
 | Sample types | unsigned and signed integers of 1 to 64 bits (including 1, 2, 4, 12 and 24 bits); 16-, 24-, 32- and 64-bit floats; complex integers and floats |
 | Predictors | 2 (horizontal) and 3 (floating point) |
-| Compression | none, LZW, Deflate, PackBits, ZSTD, LZMA, LERC (versions 1–6, optionally wrapped in Deflate or ZSTD), JPEG, old-style JPEG, WebP, CCITT RLE, RLEW, Group 3 and Group 4 |
+| Compression | none, LZW, Deflate, PackBits, ZSTD, LZMA, LERC (versions 1 to 6, optionally wrapped in Deflate or ZSTD), JPEG, old-style JPEG, WebP, CCITT RLE, RLEW, Group 3 and Group 4 |
 | Colour | as in GDAL: CMYK is converted to RGBA and YCbCr to RGB; other data, including palette indices, is returned as stored |
 | GeoTIFF | GeoKey directory (GeoTIFF 1.0 and 1.1), tie point and pixel scale, model transformation (rotated rasters), GCPs, PixelIsPoint, EPSG and user-defined CRSs, GDAL nodata and metadata (scale, offset, unit, description) |
 
