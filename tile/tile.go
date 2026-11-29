@@ -90,8 +90,8 @@ const MinSize = 2 * gridStep
 
 // Render renders tile (z, x, y). empty reports a fully transparent tile, for
 // example outside the raster, which callers can answer with a cached
-// transparent image. A dataset that cannot be projected (no or unsupported
-// CRS) is an error, never an empty tile.
+// transparent image. Render returns an error for a dataset that cannot be
+// projected (no or unsupported CRS).
 func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, empty bool, err error) {
 	if !Valid(z, x, y) {
 		return nil, false, fmt.Errorf("tile: invalid tile %d/%d/%d", z, x, y)

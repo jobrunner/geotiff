@@ -35,7 +35,7 @@ type BandStats struct {
 	Count int // valid pixels
 	// NoDataCount counts the pixels inside the polygon that are NoData,
 	// whose band value is NaN, or whose band equals the nodata value (the
-	// alpha band is not compared).
+	// alpha band is not compared unless WithoutMask is set).
 	NoDataCount int
 	Min, Max    float64
 	Sum, Mean   float64

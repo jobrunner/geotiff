@@ -174,8 +174,11 @@ checked in this order, and `Valid` otherwise:
 3. The alpha band is 0.
 4. Every band except the alpha band equals the nodata value.
 
-The alpha band is never compared with the nodata value, and a pixel with no
-band besides the alpha band is never nodata by rule 4. A NaN nodata value
+Unless `WithoutMask` is set, the alpha band is never compared with the
+nodata value, and a pixel with no band besides the alpha band is never
+nodata by rule 4. With `WithoutMask`, no band is treated as alpha: rules 2
+and 3 do not apply, and rule 4 compares every band, including the alpha
+band. A NaN nodata value
 matches every NaN. Float32 rasters compare at float32 precision. Int64 and
 Uint64 rasters compare the stored integers with the exact nodata value:
 `GDAL_NODATA` is parsed as an integer for them, and `WithNoDataInt64` and
@@ -185,9 +188,7 @@ Point queries (`SamplePixel`, `Sample`, `SampleLonLat`, `SampleInto`,
 `SampleBatch`), windows (`Raster.Mask` for rules 1 to 3 plus
 `ds.NoDataAt` for rule 4), polygon queries and map tiles apply the same
 rules. Windows and tiles read from an overview level use the mask of that
-level. `TestSamePixelAllAPIs`
-checks that every API returns the same value and classification for the
-same pixel.
+level.
 
 ### Windows and overviews
 
@@ -224,7 +225,8 @@ lies inside a polygon (even-odd rule, rings after the first are holes). The
 histogram counts class values of categorical rasters. `MaxPixels` limits the
 cost of a single call. `PolygonStats` counts a band of a pixel as nodata
 (`NoDataCount`) when the pixel is `NoData`, the band value is NaN, or the
-band itself equals the nodata value; the alpha band is not compared.
+band itself equals the nodata value; the alpha band is not compared unless
+`WithoutMask` is set.
 
 ### Coordinate reference systems
 
@@ -255,9 +257,9 @@ png, err := tile.EncodePNG(img)
 Tile pixels of `NoData` raster pixels are transparent. `Renderer.Size` is
 the tile size in pixels (default 256); the minimum is `tile.MinSize` (32
 pixels), and `Render` returns an error for a smaller positive size. `Render`
-also returns an error, never an empty tile, when the dataset has no CRS or
-one that package `crs` does not support. `tile.AutoRamp` derives a colour
-ramp from the valid values of the coarsest overview.
+also returns an error when the dataset has no CRS or one that package `crs`
+does not support. `tile.AutoRamp` derives a colour ramp from the valid
+values of the first band of the coarsest overview.
 
 ### Lower level access
 
