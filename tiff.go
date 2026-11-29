@@ -65,7 +65,36 @@ const (
 	// failed ones included. Real files carry a few SubIFDs per page
 	// (overviews, masks, DNG previews); 256 leaves ample room for them.
 	maxSubIFDReads = 256
+	// minDirBudget and maxDirBudget bound the directory budget of Open
+	// (see directoryBudget).
+	minDirBudget = 16 << 20
+	maxDirBudget = 256 << 20
 )
+
+// directoryBudget returns how many bytes of directory entries and tag
+// values Open may read and allocate for a file of size bytes (-1:
+// unknown). A well-formed file stores every directory and value once, so
+// their total stays below the file size; twice the size leaves room for
+// writers that share values between directories. Small files get at least
+// 16 MiB, and no file more than 256 MiB, which is still four maximal tag
+// values (maxTagBytes). Overlapping directories in a hostile file can no
+// longer multiply reads and allocations beyond that.
+func directoryBudget(size int64) uint64 {
+	if size < 0 {
+		return maxDirBudget
+	}
+	return min(maxDirBudget, max(minDirBudget, 2*uint64(size)))
+}
+
+// chargeDir takes n bytes from the directory budget.
+func (f *tiffFile) chargeDir(n uint64, what string, off uint64) error {
+	if n > f.dirBudget {
+		return fmt.Errorf("%w: reading %d bytes of %s at offset %d exceeds the directory budget of %d bytes",
+			ErrTooLarge, n, what, off, directoryBudget(f.size))
+	}
+	f.dirBudget -= n
+	return nil
+}
 
 // Tag is a TIFF directory entry.
 type Tag struct {
@@ -306,6 +335,8 @@ type tiffFile struct {
 	cacheID uint64
 	// arrays counts the lazily loaded arrays; each gets its own cache key.
 	arrays int
+	// dirBudget is what is left of the directory budget while parsing.
+	dirBudget uint64
 }
 
 // readAt reads exactly len(p) bytes at off.
@@ -334,7 +365,7 @@ func (f *tiffFile) readAt(ctx context.Context, p []byte, off uint64) error {
 
 // parseTIFF reads the header and the complete IFD chain.
 func parseTIFF(ctx context.Context, r io.ReaderAt, size int64) (*tiffFile, error) {
-	f := &tiffFile{r: r, size: size}
+	f := &tiffFile{r: r, size: size, dirBudget: directoryBudget(size)}
 	var hdr [16]byte
 	n := 16
 	if size >= 0 && size < 16 {
@@ -382,7 +413,7 @@ func parseTIFF(ctx context.Context, r io.ReaderAt, size int64) (*tiffFile, error
 		seen[off] = true
 		d, err := f.readIFD(ctx, off)
 		if err != nil {
-			if len(f.ifds) > 0 {
+			if len(f.ifds) > 0 && !errors.Is(err, ErrTooLarge) {
 				// A broken link after valid directories is tolerated, as
 				// libtiff does: keep what was read.
 				break
@@ -427,6 +458,9 @@ func (f *tiffFile) readSubIFDs(ctx context.Context, seen map[uint64]bool) error 
 					if ctx.Err() != nil {
 						return ctx.Err()
 					}
+					if errors.Is(err, ErrTooLarge) {
+						return err
+					}
 					break list
 				}
 				d.parent = parent
@@ -456,10 +490,16 @@ func (f *tiffFile) readIFD(ctx context.Context, off uint64) (*ifd, error) {
 	if count == 0 || count > maxIFDEntries {
 		return nil, fmt.Errorf("%w: IFD at %d has %d entries", ErrFormat, off, count)
 	}
+	if err := f.chargeDir(count*uint64(entrySize)+uint64(nextSize), "IFD entries", off); err != nil {
+		return nil, err
+	}
 	buf := make([]byte, int(count)*entrySize+nextSize)
 	if err := f.readAt(ctx, buf, off+uint64(countSize)); err != nil {
 		// The next-IFD pointer of the last directory is sometimes missing.
 		buf = buf[:int(count)*entrySize]
+		if err := f.chargeDir(uint64(len(buf)), "IFD entries", off); err != nil {
+			return nil, err
+		}
 		if err2 := f.readAt(ctx, buf, off+uint64(countSize)); err2 != nil {
 			return nil, fmt.Errorf("reading IFD entries at %d: %w", off, err)
 		}
@@ -481,6 +521,9 @@ func (f *tiffFile) readIFD(ctx context.Context, off uint64) (*ifd, error) {
 		if ts == 0 {
 			continue // unknown field type: ignore, as the spec requires
 		}
+		if _, dup := d.tags[t.ID]; dup {
+			continue // the first valid entry wins; do not read the value
+		}
 		if t.Count > maxTagBytes/ts && !isLazyTag(t.ID) {
 			continue // implausible size: ignore the tag, as libtiff does
 		}
@@ -497,6 +540,9 @@ func (f *tiffFile) readIFD(ctx context.Context, off uint64) (*ifd, error) {
 				if nbytes > maxTagBytes {
 					continue
 				}
+				if err := f.chargeDir(nbytes, fmt.Sprintf("tag %d", t.ID), t.offset); err != nil {
+					return nil, err
+				}
 				t.data = make([]byte, nbytes)
 				if err := f.readAt(ctx, t.data, t.offset); err != nil {
 					if ctx.Err() != nil {
@@ -508,9 +554,7 @@ func (f *tiffFile) readIFD(ctx context.Context, off uint64) (*ifd, error) {
 				}
 			}
 		}
-		if _, dup := d.tags[t.ID]; !dup {
-			d.tags[t.ID] = t
-		}
+		d.tags[t.ID] = t
 	}
 	nb := buf[int(count)*entrySize:]
 	if f.big {

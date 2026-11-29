@@ -3,6 +3,7 @@ package geotiff
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"testing"
 )
 
@@ -159,5 +160,68 @@ func TestLazyOffsetsEvictable(t *testing.T) {
 	cache.purge(ds.id)
 	if n := read(); n != 2 {
 		t.Fatalf("read after purge made %d calls, want 2: offset chunks must not outlive the cache", n)
+	}
+}
+
+// TestOpenDirectoryBudget chains 4096 directories whose single tag points
+// at the same 256 KiB value: about 330 KB of file that would make Open
+// read and allocate 1 GiB. The directory budget must stop it early with
+// ErrTooLarge.
+func TestOpenDirectoryBudget(t *testing.T) {
+	const n, value = 4096, 256 << 10
+	le := binary.LittleEndian
+	data := make([]byte, 8+value)
+	copy(data, []byte{'I', 'I', 42, 0})
+	le.PutUint32(data[4:], uint32(len(data)))
+	for i := 0; i < n; i++ {
+		next := uint32(len(data) + 18)
+		if i == n-1 {
+			next = 0
+		}
+		data = le.AppendUint16(data, 1)
+		data = le.AppendUint16(data, 65000)
+		data = le.AppendUint16(data, uint16(TypeUndefined))
+		data = le.AppendUint32(data, value)
+		data = le.AppendUint32(data, 8)
+		data = le.AppendUint32(data, next)
+	}
+	cr := &countingReader{r: bytes.NewReader(data)}
+	_, err := Open(bg, cr, int64(len(data)), WithCache(NewCache(0)))
+	if !errors.Is(err, ErrTooLarge) {
+		t.Errorf("error %v, want ErrTooLarge", err)
+	}
+	if cr.bytes > 32<<20 || cr.calls > 1000 {
+		t.Errorf("Open read %d bytes in %d calls, want at most 32 MiB in 1000 calls", cr.bytes, cr.calls)
+	}
+}
+
+// TestOpenDuplicateTagNotRead repeats a tag, the second time with a 1 MiB
+// value: the duplicate is ignored before its value is read.
+func TestOpenDuplicateTagNotRead(t *testing.T) {
+	le := binary.LittleEndian
+	data := buildTIFF(t, mainByte(4, 4, 10))
+	ifdOff := int(le.Uint32(data[4:]))
+	cnt := int(le.Uint16(data[ifdOff:]))
+	const value = 1 << 20
+	valOff := len(data)
+	data = append(data, make([]byte, value)...)
+	// A copy of the directory with two entries of tag 65001 appended.
+	newOff := len(data)
+	data = le.AppendUint16(data, uint16(cnt+2))
+	data = append(data, data[ifdOff+2:ifdOff+2+12*cnt]...)
+	for _, count := range []uint32{16, value} {
+		data = le.AppendUint16(data, 65001)
+		data = le.AppendUint16(data, uint16(TypeUndefined))
+		data = le.AppendUint32(data, count)
+		data = le.AppendUint32(data, uint32(valOff))
+	}
+	data = le.AppendUint32(data, 0)
+	le.PutUint32(data[4:], uint32(newOff))
+	ds, cr := openCounting(t, data)
+	if got := ds.Image().Tag(65001).Count; got != 16 {
+		t.Fatalf("tag 65001 has %d values, want the first entry's 16", got)
+	}
+	if cr.bytes > value/2 {
+		t.Errorf("Open read %d bytes, want the 1 MiB duplicate value skipped", cr.bytes)
 	}
 }
