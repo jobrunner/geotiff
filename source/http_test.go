@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -233,5 +234,127 @@ func TestParseContentRange(t *testing.T) {
 		if ok != c.ok || (ok && (s != c.s || e != c.e || tot != c.tot)) {
 			t.Errorf("%q: %d %d %d %v", c.in, s, e, tot, ok)
 		}
+	}
+}
+
+// scriptedTransport answers each request with the next scripted response
+// and counts requests.
+type scriptedTransport struct {
+	mu    sync.Mutex
+	resps []func(*http.Request) *http.Response
+	calls int
+}
+
+func (s *scriptedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := min(s.calls, len(s.resps)-1)
+	s.calls++
+	return s.resps[i](r), nil
+}
+
+func partial(contentRange string, body []byte, hdr ...string) func(*http.Request) *http.Response {
+	return func(*http.Request) *http.Response {
+		h := http.Header{"Content-Range": {contentRange}}
+		for i := 0; i+1 < len(hdr); i += 2 {
+			h.Set(hdr[i], hdr[i+1])
+		}
+		return &http.Response{
+			StatusCode: http.StatusPartialContent, Status: "206 Partial Content", Header: h,
+			Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)),
+		}
+	}
+}
+
+func scriptedHTTP(t *testing.T, bs int, resps ...func(*http.Request) *http.Response) (*HTTP, *scriptedTransport, error) {
+	t.Helper()
+	tr := &scriptedTransport{resps: resps}
+	h, err := NewHTTP(context.Background(), "http://example.invalid/f.tif", &HTTPOptions{
+		Client: &http.Client{Transport: tr}, BlockSize: bs, InitialSize: bs, MaxRetries: -1,
+	})
+	return h, tr, err
+}
+
+func TestHTTPSizeChange(t *testing.T) {
+	h, _, err := scriptedHTTP(t, 4,
+		partial("bytes 0-3/8", []byte{0, 1, 2, 3}),
+		partial("bytes 4-7/12", []byte{4, 5, 6, 7}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.ReadAt(make([]byte, 4), 4); !errors.Is(err, ErrChanged) {
+		t.Fatalf("size change not detected: %v", err)
+	}
+}
+
+func TestHTTPShortBody(t *testing.T) {
+	h, _, err := scriptedHTTP(t, 100,
+		partial("bytes 0-99/1000", make([]byte, 100)),
+		partial("bytes 100-199/1000", make([]byte, 50)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.ReadAt(make([]byte, 10), 100); err == nil {
+		t.Fatal("short body accepted")
+	}
+	h.mu.Lock()
+	_, cached := h.blocks[1]
+	h.mu.Unlock()
+	if cached {
+		t.Fatal("rejected response was cached")
+	}
+}
+
+func TestHTTPRangeEndMismatch(t *testing.T) {
+	// Requested 0-99 of a 1000 byte file, server answers 0-49.
+	if _, _, err := scriptedHTTP(t, 100, partial("bytes 0-49/1000", make([]byte, 50))); err == nil {
+		t.Fatal("range ending before the requested end accepted")
+	}
+	// The same shortfall is fine when it reaches the end of the file.
+	if _, _, err := scriptedHTTP(t, 100, partial("bytes 0-49/50", make([]byte, 50))); err != nil {
+		t.Fatalf("short range at end of file rejected: %v", err)
+	}
+}
+
+func TestHTTPRangeEndBeyondRequest(t *testing.T) {
+	data := testData(16)
+	h, _, err := scriptedHTTP(t, 4,
+		partial("bytes 0-3/16", data[:4]),
+		partial("bytes 4-11/16", data[4:12]), // asked for 4-7
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := make([]byte, 4)
+	if _, err := h.ReadAt(p, 4); err != nil || !bytes.Equal(p, data[4:8]) {
+		t.Fatalf("got %v, %v", p, err)
+	}
+}
+
+func TestHTTPNoValidatorsUnchanged(t *testing.T) {
+	data := testData(16)
+	h, _, err := scriptedHTTP(t, 4,
+		partial("bytes 0-3/16", data[:4]),
+		partial("bytes 4-11/16", data[4:12]),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := make([]byte, 8)
+	if _, err := h.ReadAt(p, 4); err != nil || !bytes.Equal(p, data[4:12]) {
+		t.Fatalf("read failed: %v", err)
+	}
+}
+
+func TestHTTPWholeFileLengthChange(t *testing.T) {
+	whole := func(*http.Request) *http.Response {
+		return &http.Response{StatusCode: 200, Status: "200 OK", Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(make([]byte, 12))), ContentLength: 12}
+	}
+	h := &HTTP{url: "http://example.invalid/", size: 8, opt: HTTPOptions{MaxWholeFile: 1 << 20},
+		client: &http.Client{Transport: &scriptedTransport{resps: []func(*http.Request) *http.Response{whole}}}}
+	if _, _, _, err := h.do(context.Background(), 4, 7, false); !errors.Is(err, ErrChanged) {
+		t.Fatalf("whole-file length change not detected: %v", err)
 	}
 }
