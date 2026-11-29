@@ -2,8 +2,11 @@ package geotiff
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 )
 
@@ -107,8 +110,20 @@ func (ds *Dataset) pixelOf(x, y float64) (int, int, error) {
 	return col, row, nil
 }
 
-// pixelInto reads all bands of one pixel of img into dst and classifies it.
+// blockGetter returns block idx of img: of the image itself, or of its
+// internal mask when img is that mask.
+type blockGetter func(img *Image, idx int) (*block, error)
+
+// pixelInto reads all bands of one pixel of img into dst and classifies it,
+// fetching blocks through the cache.
 func (ds *Dataset) pixelInto(ctx context.Context, img *Image, col, row int, dst []float64) (Status, error) {
+	return ds.pixelFrom(func(im *Image, idx int) (*block, error) { return ds.block(ctx, im, idx) }, img, col, row, dst)
+}
+
+// pixelFrom is pixelInto with the blocks supplied by get, which is the only
+// place blocks come from: image blocks, the planes of a separate planar
+// pixel and the blocks of the internal mask.
+func (ds *Dataset) pixelFrom(get blockGetter, img *Image, col, row int, dst []float64) (Status, error) {
 	bx, by := col/img.blockW, row/img.blockH
 	ix, iy := col%img.blockW, row%img.blockH
 	bi := by*img.across + bx
@@ -120,7 +135,7 @@ func (ds *Dataset) pixelInto(ctx context.Context, img *Image, col, row int, dst 
 	if img.planar == 2 {
 		per := img.across * img.down
 		for s := 0; s < img.spp && s < len(dst); s++ {
-			b, err := ds.block(ctx, img, s*per+bi)
+			b, err := get(img, s*per+bi)
 			if err != nil {
 				return Outside, err
 			}
@@ -135,14 +150,14 @@ func (ds *Dataset) pixelInto(ctx context.Context, img *Image, col, row int, dst 
 		}
 		if !codecValid && len(dst) < img.spp {
 			// Planes beyond dst were not read; any of them may be valid.
-			inv, err := ds.codecInvalid(img, col, row, func(idx int) (*block, error) { return ds.block(ctx, img, idx) })
+			inv, err := ds.codecInvalid(img, col, row, func(idx int) (*block, error) { return get(img, idx) })
 			if err != nil {
 				return Outside, err
 			}
 			codecValid = !inv
 		}
 	} else {
-		b, err := ds.block(ctx, img, bi)
+		b, err := get(img, bi)
 		if err != nil {
 			return Outside, err
 		}
@@ -163,7 +178,7 @@ func (ds *Dataset) pixelInto(ctx context.Context, img *Image, col, row int, dst 
 	if !exact {
 		nodata = ds.NoDataPixel(vals)
 	}
-	return ds.classify(ctx, img, col, row, vals, nodata)
+	return ds.classify(get, img, col, row, vals, nodata)
 }
 
 // codecInvalid reports whether the codec validity bitmaps (LERC masks) of
@@ -193,7 +208,7 @@ func (ds *Dataset) codecInvalid(img *Image, col, row int, get func(idx int) (*bl
 // classify decides between Valid and NoData for a decoded pixel. nodata
 // reports whether the pixel's bands equal the nodata value (the rule of
 // NoDataPixel, exact for Int64 and Uint64).
-func (ds *Dataset) classify(ctx context.Context, img *Image, col, row int, vals []float64, nodata bool) (Status, error) {
+func (ds *Dataset) classify(get blockGetter, img *Image, col, row int, vals []float64, nodata bool) (Status, error) {
 	if ds.alpha >= 0 && ds.alpha < len(vals) && vals[ds.alpha] == 0 {
 		return NoData, nil
 	}
@@ -202,7 +217,7 @@ func (ds *Dataset) classify(ctx context.Context, img *Image, col, row int, vals 
 		mask = ds.maskOvr[img]
 	}
 	if mask != nil {
-		b, err := ds.block(ctx, mask, (row/mask.blockH)*mask.across+col/mask.blockW)
+		b, err := get(mask, (row/mask.blockH)*mask.across+col/mask.blockW)
 		if err != nil {
 			return Outside, err
 		}
@@ -265,47 +280,135 @@ func (ds *Dataset) NoDataAt(r *Raster, x, y int) bool {
 // SampleBatch queries many map coordinates (in the raster's CRS) at once.
 // Pixels are grouped by block so every block is fetched and decoded at most
 // once, and distinct blocks are loaded in parallel, which matters for remote
-// files.
+// files. Points are evaluated from the blocks fetched for them, so the
+// result does not depend on the block cache keeping them.
+//
+// The blocks held at the same time stay within the operation budget (see
+// WithMaxOperationBytes). A batch that needs more distinct blocks is
+// processed in chunks of blocks, ordered by block, so a block is still read
+// once; only a block shared through the internal mask can be read again by
+// a later chunk. SampleBatch fails with ErrTooLarge, and returns no
+// results, only when the blocks of a single point exceed the budget.
 func (ds *Dataset) SampleBatch(ctx context.Context, pts []Point) ([]PixelValue, error) {
 	if !ds.geo.ok {
 		return nil, ErrNoGeoreference
 	}
 	out := make([]PixelValue, len(pts))
-	need := map[int]struct{}{}
-	img := ds.main
+	img, mask := ds.main, ds.mask
 	per := img.across * img.down
+	planes := 1
+	if img.planar == 2 {
+		planes = img.spp
+	}
+	type batchPoint struct{ i, col, row, bi, mi int }
+	var todo []batchPoint
 	for i, p := range pts {
 		col, row, _ := ds.pixelOf(p.X, p.Y)
 		out[i] = PixelValue{Col: col, Row: row}
 		if col < 0 || row < 0 || col >= img.width || row >= img.height {
 			continue
 		}
-		bi := (row/img.blockH)*img.across + col/img.blockW
-		if img.planar == 2 {
-			for s := 0; s < img.spp; s++ {
-				need[s*per+bi] = struct{}{}
+		bp := batchPoint{i: i, col: col, row: row, bi: (row/img.blockH)*img.across + col/img.blockW, mi: -1}
+		if mask != nil {
+			bp.mi = (row/mask.blockH)*mask.across + col/mask.blockW
+		}
+		todo = append(todo, bp)
+	}
+	slices.SortStableFunc(todo, func(a, b batchPoint) int {
+		if a.bi != b.bi {
+			return a.bi - b.bi
+		}
+		return a.mi - b.mi
+	})
+
+	budget := uint64(ds.maxOp)
+	// fits reports whether nImg blocks of img and nMask mask blocks can be
+	// held at once.
+	fits := func(nImg, nMask int) bool {
+		cost, ok := blockCost(img, nImg)
+		if mask != nil {
+			mc, mok := blockCost(mask, nMask)
+			var sok bool
+			cost, sok = sumBytes(cost, mc)
+			ok = ok && mok && sok
+		}
+		return ok && cost <= budget
+	}
+
+	var (
+		chunk []batchPoint
+		bis   = map[int]struct{}{}
+		mis   = map[int]struct{}{}
+		flush = func() error {
+			need := make(map[int]struct{}, len(bis)*planes+len(mis))
+			for bi := range bis {
+				for s := 0; s < planes; s++ {
+					need[s*per+bi] = struct{}{}
+				}
 			}
-		} else {
-			need[bi] = struct{}{}
+			for mi := range mis {
+				need[-1-mi] = struct{}{}
+			}
+			got, err := ds.prefetch(ctx, img, need)
+			if err != nil {
+				return err
+			}
+			ds.notePinned(len(got))
+			get := func(im *Image, idx int) (*block, error) {
+				k := idx
+				if im == mask {
+					k = -1 - idx
+				}
+				if b := got[k]; b != nil {
+					return b, nil
+				}
+				return nil, errors.New("geotiff: internal error: SampleBatch block was not prefetched")
+			}
+			for _, bp := range chunk {
+				s := &out[bp.i]
+				s.Values = make([]float64, img.spp)
+				st, err := ds.pixelFrom(get, img, bp.col, bp.row, s.Values)
+				if err != nil {
+					return err
+				}
+				s.Status = st
+			}
+			chunk = chunk[:0]
+			clear(bis)
+			clear(mis)
+			return nil
 		}
-		if m := ds.mask; m != nil {
-			need[-1-((row/m.blockH)*m.across+col/m.blockW)] = struct{}{}
+	)
+	for _, bp := range todo {
+		for {
+			nImg, nMask := len(bis), len(mis)
+			if _, ok := bis[bp.bi]; !ok {
+				nImg++
+			}
+			if _, ok := mis[bp.mi]; bp.mi >= 0 && !ok {
+				nMask++
+			}
+			if fits(nImg*planes, nMask) {
+				break
+			}
+			if len(chunk) == 0 {
+				return nil, fmt.Errorf("%w: the blocks of one point need more than the budget of %d bytes (see WithMaxOperationBytes)",
+					ErrTooLarge, budget)
+			}
+			if err := flush(); err != nil {
+				return nil, err
+			}
+		}
+		chunk = append(chunk, bp)
+		bis[bp.bi] = struct{}{}
+		if bp.mi >= 0 {
+			mis[bp.mi] = struct{}{}
 		}
 	}
-	if _, err := ds.prefetch(ctx, img, need); err != nil {
-		return nil, err
-	}
-	for i := range out {
-		s := &out[i]
-		if s.Col < 0 || s.Row < 0 || s.Col >= img.width || s.Row >= img.height {
-			continue
-		}
-		s.Values = make([]float64, img.spp)
-		st, err := ds.pixelInto(ctx, img, s.Col, s.Row, s.Values)
-		if err != nil {
+	if len(chunk) > 0 {
+		if err := flush(); err != nil {
 			return nil, err
 		}
-		s.Status = st
 	}
 	return out, nil
 }
