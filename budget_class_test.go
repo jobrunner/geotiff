@@ -47,7 +47,7 @@ func buildProgressiveJPEGTIFF(t *testing.T) []byte {
 		e := data[ifd+2+12*i:]
 		switch le.Uint16(e) {
 		case TagCompression:
-			le.PutUint16(e[8:], uint16(codec.JPEG))
+			le.PutUint16(e[8:], codec.JPEG)
 			found = true
 		case TagStripOffsets:
 			offset = int(le.Uint32(e[8:]))
