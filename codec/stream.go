@@ -102,7 +102,9 @@ func decodeZSTD(dst, src []byte, p *Params) error {
 	if zstdErr != nil {
 		return zstdErr
 	}
-	out, err := zstdDec.DecodeAll(src, dst[:0:len(dst)])
+	// With the cap limit DecodeAll writes into dst's array and never
+	// reallocates, so there is nothing to copy back.
+	_, err := zstdDec.DecodeAll(src, dst[:0:len(dst)])
 	if err != nil {
 		// More data than the block holds, or a damaged stream. The cap
 		// limit is reported as ErrDecoderSizeExceeded by the Go sequence
@@ -113,9 +115,6 @@ func decodeZSTD(dst, src []byte, p *Params) error {
 		// len(dst)); the streaming decoder reports damage and window
 		// overruns with its exported errors on every architecture.
 		return decodeZSTDStream(dst, src, p)
-	}
-	if len(out) > 0 && &out[0] != &dst[0] {
-		copy(dst, out)
 	}
 	return nil
 }

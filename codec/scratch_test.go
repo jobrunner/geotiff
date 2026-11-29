@@ -65,7 +65,15 @@ func TestZSTDOutputBounded(t *testing.T) {
 // announces a 4 GiB dictionary. The dictionary never needs to be larger
 // than the block, so the decoder must not allocate what the header claims.
 func TestLZMADictionaryBounded(t *testing.T) {
-	want := bytes.Repeat([]byte("geotiff "), 512)
+	// 16 KiB of noise, twice: the repeat needs matches 16 KiB back, more
+	// than the minimum dictionary of 4 KiB.
+	noise := make([]byte, 16<<10)
+	x := uint32(1)
+	for i := range noise {
+		x = x*1664525 + 1013904223
+		noise[i] = byte(x >> 24)
+	}
+	want := append(append([]byte(nil), noise...), noise...)
 	var buf bytes.Buffer
 	zw, err := xz.WriterConfig{DictCap: 1 << 16, CheckSum: xz.None}.NewWriter(&buf)
 	if err != nil {
@@ -301,5 +309,62 @@ func TestZSTDDamagedErrCorrupt(t *testing.T) {
 	err = decodeZSTD(make([]byte, len(plain)), src, &Params{MaxBytes: 1 << 20})
 	if !errors.Is(err, ErrCorrupt) || errors.Is(err, ErrTooLarge) {
 		t.Fatalf("error %v, want ErrCorrupt", err)
+	}
+}
+
+// TestZSTDStreamNoLimit decodes the start of a stream larger than its
+// block without a memory limit (MaxBytes 0): the window may then be as
+// large as the stream needs.
+func TestZSTDStreamNoLimit(t *testing.T) {
+	enc, err := zstd.NewWriter(nil, zstd.WithWindowSize(1<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := make([]byte, 2<<20)
+	for i := range plain {
+		plain[i] = byte(i * 13 % 251)
+	}
+	dst := make([]byte, 4096)
+	if err := decodeZSTD(dst, enc.EncodeAll(plain, nil), &Params{}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(dst, plain[:len(dst)]) {
+		t.Error("the start of the stream was not decoded")
+	}
+}
+
+// TestImageSizeLimitBoundary accepts a baseline gray JPEG whose buffers
+// take exactly MaxBytes and rejects it one byte below.
+func TestImageSizeLimitBoundary(t *testing.T) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewGray(image.Rect(0, 0, 16, 16)), nil); err != nil {
+		t.Fatal(err)
+	}
+	p := &Params{Width: 16, Height: 16, SamplesPerPixel: 1, BitsPerSample: 8, MaxBytes: 256}
+	if err := decodeJPEG(make([]byte, 256), buf.Bytes(), p); err != nil {
+		t.Errorf("buffers of exactly MaxBytes: %v", err)
+	}
+	p.MaxBytes = 255
+	if err := decodeJPEG(make([]byte, 256), buf.Bytes(), p); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("buffers above MaxBytes: error %v, want ErrTooLarge", err)
+	}
+}
+
+// TestLERCUnwrapLimitBoundary unwraps a Deflate layer of exactly the
+// limit and rejects it one byte below.
+func TestLERCUnwrapLimitBoundary(t *testing.T) {
+	var def bytes.Buffer
+	fw := zlib.NewWriter(&def)
+	if _, err := fw.Write(make([]byte, 64<<10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := fw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := unwrapLERC(def.Bytes(), 1, &Params{MaxBytes: 64 << 10}); err != nil || len(out) != 64<<10 {
+		t.Errorf("exactly the limit: %d bytes, error %v", len(out), err)
+	}
+	if _, err := unwrapLERC(def.Bytes(), 1, &Params{MaxBytes: 64<<10 - 1}); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("one byte above the limit: error %v, want ErrTooLarge", err)
 	}
 }
