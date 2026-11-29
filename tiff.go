@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"sort"
+	"sync/atomic"
 )
 
 // FieldType is the data type of a TIFF tag value.
@@ -330,9 +331,12 @@ type tiffFile struct {
 	ifds []*ifd
 
 	// cache and cacheID store the chunks of lazily loaded arrays (nil
-	// cache: chunks are read on every access). They are set by the Dataset.
+	// cache: chunks are read on every access). closed is the closed flag
+	// of the Dataset: chunks loaded after Close are not cached. All three
+	// are set by the Dataset.
 	cache   *Cache
 	cacheID uint64
+	closed  *atomic.Bool
 	// arrays counts the lazily loaded arrays; each gets its own cache key.
 	arrays int
 	// dirBudget is what is left of the directory budget while parsing.
@@ -413,6 +417,10 @@ func parseTIFF(ctx context.Context, r io.ReaderAt, size int64) (*tiffFile, error
 		seen[off] = true
 		d, err := f.readIFD(ctx, off)
 		if err != nil {
+			if ctx.Err() != nil {
+				// A cancellation is not a broken link.
+				return nil, ctx.Err()
+			}
 			if len(f.ifds) > 0 && !errors.Is(err, ErrTooLarge) {
 				// A broken link after valid directories is tolerated, as
 				// libtiff does: keep what was read.
@@ -624,7 +632,7 @@ func (a *uintArray) get(ctx context.Context, i uint64) (uint64, error) {
 		}
 		return c[i%lazyChunkEntries], nil
 	}
-	b, err := a.f.cache.get(ctx, cacheKey{file: a.f.cacheID, image: a.key, block: int(ci)}, func() (*block, error) {
+	b, err := a.f.cache.get(ctx, cacheKey{file: a.f.cacheID, image: a.key, block: int(ci)}, a.f.closed, func() (*block, error) {
 		c, err := a.loadChunk(ctx, ci)
 		if err != nil {
 			return nil, err

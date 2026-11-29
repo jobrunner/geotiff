@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"sync"
+	"sync/atomic"
 )
 
 // Cache is a size-bounded LRU cache of decoded blocks. One cache can be
@@ -114,8 +115,16 @@ func (c *Cache) shard(k cacheKey) *cacheShard {
 }
 
 // get returns the cached block for k, calling load once on a miss even when
-// many goroutines ask for the same block at the same time.
-func (c *Cache) get(ctx context.Context, k cacheKey, load func() (*block, error)) (*block, error) {
+// many goroutines ask for the same block at the same time. A canceled ctx
+// fails the call even when the block is cached. The loaded block is not
+// cached when closed (the closed flag of the owning Dataset, or nil) is set
+// by then: Dataset.Close sets the flag before it purges the file, and the
+// check runs under the shard lock that purge also takes, so a load that
+// finishes after Close never leaves an entry behind.
+func (c *Cache) get(ctx context.Context, k cacheKey, closed *atomic.Bool, load func() (*block, error)) (*block, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	s := c.shard(k)
 	for {
 		s.mu.Lock()
@@ -166,7 +175,7 @@ func (c *Cache) get(ctx context.Context, k cacheKey, load func() (*block, error)
 
 	s.mu.Lock()
 	delete(s.inflight, k)
-	if cl.err == nil {
+	if cl.err == nil && (closed == nil || !closed.Load()) {
 		if cl.b.bytes() <= s.max {
 			s.add(k, cl.b)
 		} else {
