@@ -210,11 +210,14 @@ func newDataset(ctx context.Context, f *tiffFile, o *options) (*Dataset, error) 
 		ds.cache = defaultCache
 	}
 	// Lazily loaded block offset arrays keep their chunks in the cache.
-	f.cache, f.cacheID = ds.cache, ds.id
+	f.cache, f.cacheID, f.closed = ds.cache, ds.id, &ds.closed
 	var firstErr error
 	for i, d := range f.ifds {
 		img, err := newImage(ctx, f, d, i)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if i == 0 {
 				firstErr = err
 			}
@@ -358,7 +361,9 @@ func reductionFactors(full, reduced int) (lo, hi int) {
 }
 
 // Close releases the underlying file (if opened by OpenFile or OpenURL) and
-// drops the dataset's blocks from the cache.
+// drops the dataset's blocks from the cache. Reads still in progress are
+// not waited for; the blocks they decode are not cached. Calls after the
+// first return nil.
 func (ds *Dataset) Close() error {
 	if ds.closed.Swap(true) {
 		return nil
@@ -496,7 +501,7 @@ func (ds *Dataset) block(ctx context.Context, img *Image, idx int) (*block, erro
 	if ds.closed.Load() {
 		return nil, ErrClosed
 	}
-	return ds.cache.get(ctx, cacheKey{file: ds.id, image: img.index, block: idx}, func() (*block, error) {
+	return ds.cache.get(ctx, cacheKey{file: ds.id, image: img.index, block: idx}, &ds.closed, func() (*block, error) {
 		return img.decodeBlock(ctx, idx, ds.noDataFill(), ds.maxBlk)
 	})
 }
