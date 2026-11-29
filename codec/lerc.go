@@ -14,6 +14,9 @@ func init() { Register(LERC, decodeLERC) }
 
 // decodeLERC decodes a LERC (Lerc2) block as GDAL writes it; see the
 // package documentation of lerc for the layout rules implemented here.
+// Invalid float pixels are filled with NaN as GDAL does, and the LERC masks
+// are reported in p.Valid. For byte data with unassociated alpha the mask
+// becomes the alpha sample and p.Valid stays nil.
 func decodeLERC(dst, src []byte, p *Params) error {
 	if len(p.LercParameters) >= 2 && p.LercParameters[1] != 0 {
 		var err error
@@ -55,6 +58,7 @@ func decodeLERC(dst, src []byte, p *Params) error {
 	switch {
 	case len(blobs) == 1 && b0.Depth == spp:
 		copy(dst, b0.Data)
+		p.Valid = maskBitmap(n, b0.Mask)
 		if isFloat && b0.Mask != nil {
 			for i, v := range b0.Mask {
 				if v == 0 {
@@ -75,6 +79,11 @@ func decodeLERC(dst, src []byte, p *Params) error {
 		}
 	case len(blobs) == spp && b0.Depth == 1:
 		// One blob per sample, each with its own mask.
+		masks := make([][]byte, len(blobs))
+		for s, b := range blobs {
+			masks[s] = b.Mask
+		}
+		p.Valid = maskBitmap(n, masks...)
 		for s, b := range blobs {
 			for i := 0; i < n && (i+1)*ss <= len(b.Data); i++ {
 				off := (i*spp + s) * ss
@@ -89,6 +98,60 @@ func decodeLERC(dst, src []byte, p *Params) error {
 		return corrupt("lerc", "%d blobs of depth %d for %d samples per pixel", len(blobs), b0.Depth, spp)
 	}
 	return nil
+}
+
+// maskBitmap builds the validity bitmap of Params.Valid from LERC masks of
+// n pixels (one byte per pixel, 0 = invalid, nil = all valid). With several
+// masks (one blob per sample) a pixel is valid when any sample is valid and
+// invalid only when every sample is. This follows GDAL: libtiff applies
+// each blob's mask to its own sample only (NaN fill), and GDAL's
+// per-dataset rule for per-band invalidity (nodata, NODATA_VALUES) treats a
+// pixel as missing only when all bands are; GDAL writes one blob per sample
+// precisely to keep pixels in which only some samples are NaN. It returns
+// nil when no pixel is invalid and allocates only when every mask marks
+// some pixel invalid.
+func maskBitmap(n int, masks ...[]byte) []uint64 {
+	if len(masks) == 0 {
+		return nil
+	}
+	for _, m := range masks {
+		if m == nil || len(m) < n || bytes.IndexByte(m[:n], 0) < 0 {
+			return nil // some sample is valid in every pixel
+		}
+	}
+	valid := make([]uint64, (n+63)/64)
+	for _, m := range masks {
+		i := 0
+		for ; i+8 <= n; i += 8 {
+			valid[i>>6] |= nonZeroBits(binary.LittleEndian.Uint64(m[i:])) << (i & 63)
+		}
+		for ; i < n; i++ {
+			if m[i] != 0 {
+				valid[i>>6] |= 1 << (i & 63)
+			}
+		}
+	}
+	if len(masks) == 1 {
+		return valid // the mask has a zero byte
+	}
+	for w, x := range valid {
+		full := ^uint64(0)
+		if r := n - w*64; r < 64 {
+			full = 1<<r - 1
+		}
+		if x != full {
+			return valid
+		}
+	}
+	return nil // every pixel has a valid sample
+}
+
+// nonZeroBits returns a byte with bit k set when byte k of u (little-endian)
+// is not zero.
+func nonZeroBits(u uint64) uint64 {
+	const lo7, hi = 0x7f7f7f7f7f7f7f7f, 0x8080808080808080
+	t := (u | ((u & lo7) + lo7)) & hi // high bit of each non-zero byte
+	return (t >> 7) * 0x0102040810204080 >> 56
 }
 
 // maxLercBytes bounds the size of a decompressed LERC stream.

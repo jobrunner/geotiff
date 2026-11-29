@@ -108,3 +108,32 @@ func BenchmarkOpenRemote(b *testing.B) {
 		ds.Close()
 	}
 }
+
+// benchSampleLERC decodes a LERC block for every point query (no cache).
+func benchSampleLERC(b *testing.B, name string) {
+	ds, err := OpenFile("lerc/testdata/gdal/"+name, WithCache(NewCache(0)))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer ds.Close()
+	w, h := ds.Width(), ds.Height()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ds.SamplePixel(bg, i%w, (i/w)%h); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkSampleUncachedLERCMask decodes a Float32 LERC block with a
+// validity mask for every query.
+func BenchmarkSampleUncachedLERCMask(b *testing.B) {
+	benchSampleLERC(b, "lerc_float32_with_mask.tif")
+}
+
+// BenchmarkSampleUncachedLERCAllValid decodes a LERC block without a mask
+// for every query.
+func BenchmarkSampleUncachedLERCAllValid(b *testing.B) {
+	benchSampleLERC(b, "byte_LERC_tiled.tif")
+}

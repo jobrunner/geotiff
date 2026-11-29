@@ -64,6 +64,17 @@ type Params struct {
 	// NoData is the dataset nodata value, used by codecs with an embedded
 	// validity mask (LERC) to fill invalid pixels.
 	NoData *float64
+
+	// Valid is an output field. A decoder whose format carries a per-pixel
+	// validity mask (LERC) sets it to a bitmap of Width*Height bits in
+	// (Width*Height+63)/64 words: bit i%64 of word i/64 is set when pixel
+	// i (row-major) is valid, and the bits after the last pixel are zero.
+	// It stays nil when every pixel is valid, so all-valid blocks allocate
+	// nothing. The decoder still writes a fill value for invalid pixels to
+	// dst; the bitmap adds the information that the fill is not data.
+	// Decoders without a mask leave the field alone. The caller passes a
+	// fresh Params for every block.
+	Valid []uint64
 }
 
 // Decoder decompresses src into dst. len(dst) is the exact size of the

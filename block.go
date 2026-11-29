@@ -29,12 +29,27 @@ const defaultMaxBlockBytes = 256 << 20
 // the full block width; the last strip of an image may have fewer rows.
 type block struct {
 	data []byte
-	w, h int
-	spp  int
-	dt   DataType
+	// valid is the validity bitmap the codec reported (LERC masks): bit i
+	// (word i/64, bit i%64) is set when pixel i, row-major, is valid. It
+	// is nil when all pixels are valid. Invalid pixels keep the fill value
+	// the codec wrote to data (NaN for floats), so Raster.Data is unchanged.
+	valid []uint64
+	w, h  int
+	spp   int
+	dt    DataType
 }
 
-func (b *block) bytes() int { return len(b.data) + 64 }
+func (b *block) bytes() int { return len(b.data) + 8*len(b.valid) + 64 }
+
+// isValid reports whether the codec marked pixel (col, row) of the block
+// valid. Blocks without a validity bitmap are valid everywhere.
+func (b *block) isValid(col, row int) bool {
+	if b.valid == nil {
+		return true
+	}
+	i := row*b.w + col
+	return b.valid[i>>6]&(1<<(i&63)) != 0
+}
 
 // at returns sample s of pixel (x, y) within the block.
 func (b *block) at(x, y, s int) float64 {
@@ -42,7 +57,8 @@ func (b *block) at(x, y, s int) float64 {
 }
 
 // decodeBlock reads and decodes block idx of the image. nodata, when set,
-// fills sparse (unwritten) blocks and invalid LERC pixels.
+// fills sparse (unwritten) blocks and invalid LERC pixels. The block keeps
+// the validity bitmap the codec reports (codec.Params.Valid).
 func (img *Image) decodeBlock(ctx context.Context, idx int, nodata *float64, maxBytes int) (*block, error) {
 	perPlane := img.across * img.down
 	bi := idx % perPlane
@@ -90,11 +106,18 @@ func (img *Image) decodeBlock(ctx context.Context, idx int, nodata *float64, max
 	if !ok {
 		return nil, fmt.Errorf("%w: compression %d (%s)", ErrUnsupported, img.compression, CompressionName(img.compression))
 	}
-	if err := dec(raw, src, img.codecParams(rows, nodata)); err != nil {
+	params := img.codecParams(rows, nodata)
+	if err := dec(raw, src, params); err != nil {
 		if errors.Is(err, codec.ErrUnsupported) {
 			return nil, fmt.Errorf("%w: decoding block %d: %v", ErrUnsupported, idx, err)
 		}
 		return nil, fmt.Errorf("decoding block %d: %w", idx, err)
+	}
+	if params.Valid != nil {
+		if want := (img.blockW*rows + 63) / 64; len(params.Valid) != want {
+			return nil, fmt.Errorf("%w: decoding block %d: validity bitmap of %d words, want %d", ErrFormat, idx, len(params.Valid), want)
+		}
+		out.valid = params.Valid
 	}
 	if err := img.postProcess(raw, out); err != nil {
 		return nil, err
