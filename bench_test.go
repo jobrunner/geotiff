@@ -137,3 +137,51 @@ func BenchmarkSampleUncachedLERCMask(b *testing.B) {
 func BenchmarkSampleUncachedLERCAllValid(b *testing.B) {
 	benchSampleLERC(b, "byte_LERC_tiled.tif")
 }
+
+// BenchmarkReadWindowCached reads the full resolution image (16 DEFLATE
+// blocks of 64x64) with a warm cache.
+func BenchmarkReadWindowCached(b *testing.B) {
+	ds := openTest(b, "cog_uint16_deflate.tif")
+	win := Window{Width: ds.Width(), Height: ds.Height()}
+	if _, err := ds.ReadWindow(bg, win); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ds.ReadWindow(bg, win); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkReadWindowUncached decodes every block of the window per call.
+func BenchmarkReadWindowUncached(b *testing.B) {
+	ds := openTest(b, "cog_uint16_deflate.tif", WithCache(NewCache(0)))
+	win := Window{Width: ds.Width(), Height: ds.Height()}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ds.ReadWindow(bg, win); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+// BenchmarkReadWindowLERCMask reads a LERC block with a validity mask, which
+// makes ReadWindow build Raster.Mask from the codec bitmap.
+func BenchmarkReadWindowLERCMask(b *testing.B) {
+	ds, err := OpenFile("lerc/testdata/gdal/lerc_float32_with_mask.tif")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer ds.Close()
+	win := Window{Width: ds.Width(), Height: ds.Height()}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := ds.ReadWindow(bg, win); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

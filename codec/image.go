@@ -30,6 +30,9 @@ func decodeJPEG(dst, src []byte, p *Params) error {
 		stream = append(stream, tables...)
 		stream = append(stream, src[2:]...)
 	}
+	if err := checkImageSize(jpegConfig(stream), p, "jpeg"); err != nil {
+		return err
+	}
 	img, err := jpeg.Decode(bytes.NewReader(stream))
 	if err != nil {
 		if _, ok := err.(jpeg.UnsupportedError); ok {
@@ -40,7 +43,34 @@ func decodeJPEG(dst, src []byte, p *Params) error {
 	return copyImage(dst, img, p, "jpeg")
 }
 
+// jpegConfig returns the dimensions of a JPEG stream, or a zero config
+// when they cannot be read (Decode then reports the error).
+func jpegConfig(stream []byte) image.Config {
+	cfg, _ := jpeg.DecodeConfig(bytes.NewReader(stream))
+	return cfg
+}
+
+// imageBytesPerPixel is the most memory a decoded JPEG or WebP pixel takes
+// in the image buffers of the standard library (CMYK, NRGBA, NYCbCrA).
+const imageBytesPerPixel = 5
+
+// checkImageSize rejects images whose decoded buffers would exceed
+// p.MaxBytes before the decoder allocates them.
+func checkImageSize(cfg image.Config, p *Params, name string) error {
+	if p.MaxBytes <= 0 {
+		return nil
+	}
+	if n := uint64(cfg.Width) * uint64(cfg.Height) * imageBytesPerPixel; n > uint64(p.MaxBytes) {
+		return corrupt(name, "image of %dx%d pixels exceeds the block memory limit of %d bytes", cfg.Width, cfg.Height, p.MaxBytes)
+	}
+	return nil
+}
+
 func decodeWebP(dst, src []byte, p *Params) error {
+	cfg, _ := webp.DecodeConfig(bytes.NewReader(src))
+	if err := checkImageSize(cfg, p, "webp"); err != nil {
+		return err
+	}
 	img, err := webp.Decode(bytes.NewReader(src))
 	if err != nil {
 		return corrupt("webp", "%v", err)

@@ -123,3 +123,41 @@ func TestSubIFDBeyondEOF(t *testing.T) {
 		t.Fatalf("Open made %d reads", cr.calls)
 	}
 }
+
+// TestLazyOffsetsEvictable opens a sparse tiled image whose offset and
+// byte count arrays (17408 entries) are loaded lazily. The loaded chunks
+// live in the block cache: after a purge they are gone and the next read
+// fetches them from the file again.
+func TestLazyOffsetsEvictable(t *testing.T) {
+	data := buildTiled(t, tiledSpec{w: 136 * 16, h: 128 * 16, tw: 16, th: 16, spp: 1, planar: 1, sparse: true})
+	cr := &countingReader{r: bytes.NewReader(data)}
+	cache := NewCache(1 << 20)
+	ds, err := Open(bg, cr, int64(len(data)), WithCache(cache))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	if ds.Image().offsets.loaded != nil {
+		t.Fatal("offsets were loaded eagerly")
+	}
+	read := func() int {
+		before := cr.calls
+		if _, err := ds.SamplePixel(bg, 100, 1000); err != nil {
+			t.Fatal(err)
+		}
+		return cr.calls - before
+	}
+	if n := read(); n != 2 {
+		t.Fatalf("first read made %d calls, want 2 (offset and byte count chunk)", n)
+	}
+	if n := read(); n != 0 {
+		t.Fatalf("cached read made %d calls, want 0", n)
+	}
+	if st := cache.Stats(); st.Entries != 3 {
+		t.Fatalf("cache holds %d entries, want 3 (block and two offset chunks)", st.Entries)
+	}
+	cache.purge(ds.id)
+	if n := read(); n != 2 {
+		t.Fatalf("read after purge made %d calls, want 2: offset chunks must not outlive the cache", n)
+	}
+}

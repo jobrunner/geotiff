@@ -79,9 +79,10 @@
 // # Untrusted input
 //
 // All offsets and sizes read from a file are validated before memory is
-// allocated, and WithMaxBlockSize, the window size limit and
-// PolygonOptions.MaxPixels bound the cost of a single call. Every read
-// takes a context.Context.
+// allocated, and WithMaxBlockSize, the operation budget of
+// WithMaxOperationBytes (output plus the blocks a call holds, default
+// 512 MiB) and PolygonOptions.MaxPixels bound the cost of a single call.
+// Every read takes a context.Context.
 //
 // # Related packages
 //

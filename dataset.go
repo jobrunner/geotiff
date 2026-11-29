@@ -25,6 +25,11 @@ type Dataset struct {
 	maxBlk int
 	closer io.Closer
 	closed atomic.Bool
+	// maxOp is the memory budget of one read operation in bytes.
+	maxOp int64
+	// pinnedPeak is a test hook: the largest number of blocks a ReadWindow
+	// call held at the same time.
+	pinnedPeak atomic.Int64
 
 	images    []*Image
 	main      *Image
@@ -53,6 +58,7 @@ type options struct {
 	nodata             *float64
 	noMask             bool
 	maxBlockBytes      int
+	maxOpBytes         int64
 	httpOpts           *source.HTTPOptions
 }
 
@@ -76,6 +82,15 @@ func WithoutMask() Option { return func(o *options) { o.noMask = true } }
 // ErrUnsupported instead of allocating, which protects applications from
 // pathological files.
 func WithMaxBlockSize(n int) Option { return func(o *options) { o.maxBlockBytes = n } }
+
+// WithMaxOperationBytes sets the memory budget of one read operation in
+// bytes (default 512 MiB; n <= 0 keeps the default). For ReadWindow it
+// covers the output (samples and mask) plus the decoded blocks the call
+// holds at the same time; it also caps the size of a single block and its
+// decoder scratch, like WithMaxBlockSize. Operations that cannot stay
+// within the budget fail with ErrTooLarge before allocating. The block
+// cache is bounded separately (see NewCache).
+func WithMaxOperationBytes(n int64) Option { return func(o *options) { o.maxOpBytes = n } }
 
 // sizer is implemented by sources that know their size.
 type sizer interface{ Size() int64 }
@@ -125,9 +140,17 @@ func newDataset(ctx context.Context, f *tiffFile, o *options) (*Dataset, error) 
 	if ds.maxBlk <= 0 {
 		ds.maxBlk = defaultMaxBlockBytes
 	}
+	ds.maxOp = o.maxOpBytes
+	if ds.maxOp <= 0 {
+		ds.maxOp = defaultMaxOperationBytes
+	}
+	// A block and its decoder scratch must fit the operation budget too.
+	ds.maxBlk = int(min(int64(ds.maxBlk), ds.maxOp, math.MaxInt))
 	if ds.cache == nil {
 		ds.cache = defaultCache
 	}
+	// Lazily loaded block offset arrays keep their chunks in the cache.
+	f.cache, f.cacheID = ds.cache, ds.id
 	var firstErr error
 	for i, d := range f.ifds {
 		img, err := newImage(ctx, f, d, i)
