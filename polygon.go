@@ -177,8 +177,10 @@ func (ds *Dataset) PolygonStats(ctx context.Context, poly Polygon, opt *PolygonO
 		for i, v := range vals {
 			s := &stats[i]
 			// The window holds all bands; Int64 and Uint64 samples are
-			// compared exactly.
-			if st != Valid || ds.noDataSample(ras.Data, ras.DataType, base+bands[i]) || math.IsNaN(v) {
+			// compared exactly. The alpha band is never compared with the
+			// nodata value.
+			bandNoData := bands[i] != ds.alpha && ds.noDataSample(ras.Data, ras.DataType, base+bands[i])
+			if st != Valid || bandNoData || math.IsNaN(v) {
 				s.NoDataCount++
 				continue
 			}
