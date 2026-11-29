@@ -64,6 +64,10 @@ type Params struct {
 	// NoData is the dataset nodata value, used by codecs with an embedded
 	// validity mask (LERC) to fill invalid pixels.
 	NoData *float64
+	// MaxBytes bounds the memory a decoder may allocate for one block
+	// besides dst (window, dictionary or image buffers); 0 means no limit.
+	// Decoders that cannot stay within it return an error.
+	MaxBytes int
 
 	// Valid is an output field. A decoder whose format carries a per-pixel
 	// validity mask (LERC) sets it to a bitmap of Width*Height bits in

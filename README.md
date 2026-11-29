@@ -89,7 +89,7 @@ ds, err := geotiff.Open(ctx, readerAt, size)           // any io.ReaderAt
 ```
 
 Options: `WithCache`, `WithNoData`, `WithIgnorePixelIsPoint`, `WithoutMask`,
-`WithMaxBlockSize` and `WithHTTPOptions` (HTTP client, request headers such
+`WithMaxBlockSize`, `WithMaxOperationBytes` and `WithHTTPOptions` (HTTP client, request headers such
 as `Authorization`, block size, cache size, retries).
 
 ### Concurrency and memory
@@ -245,8 +245,10 @@ Measured with `go test -bench .` on an Apple M5, Go 1.24.4:
 
 Raster files are often untrusted input. The reader validates all offsets and
 sizes, never trusts byte counts beyond the end of the file, limits the size
-of a single block (`WithMaxBlockSize`, default 256 MiB), of a window read
-and of a polygon query, and is fuzz tested from the TIFF header down to
+of a single block (`WithMaxBlockSize`, default 256 MiB), the memory of a
+read operation (`WithMaxOperationBytes`, default 512 MiB: a window read
+holds its output plus one block row at a time) and the size of a polygon
+query, and is fuzz tested from the TIFF header down to
 every codec. Please report vulnerabilities as described in
 [SECURITY.md](SECURITY.md).
 

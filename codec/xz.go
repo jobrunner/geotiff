@@ -79,6 +79,10 @@ func decodeLZMA(dst, src []byte, _ *Params) error {
 		// The block data must not be larger than the remaining input; the
 		// LZMA2 reader stops at its end marker.
 		cr := &countingReader{r: bytes.NewReader(src[pos:])}
+		// Matches never reach back beyond the start of the block, so a
+		// dictionary larger than the output is never used: do not
+		// allocate what the header announces (up to 4 GiB).
+		dictCap = min(dictCap, 2*len(dst))
 		zr, err := lzma.Reader2Config{DictCap: max(dictCap, lzma.MinDictCap)}.NewReader2(cr)
 		if err != nil {
 			return corrupt("lzma", "%v", err)

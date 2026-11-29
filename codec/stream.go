@@ -83,16 +83,28 @@ var (
 	zstdErr  error
 )
 
+// zstdMaxMemory bounds what the zstd decoder allocates when Params.MaxBytes
+// sets no limit.
+const zstdMaxMemory = 1 << 31
+
 func initZSTD() {
-	zstdDec, zstdErr = zstd.NewReader(nil, zstd.WithDecoderConcurrency(0), zstd.WithDecoderMaxMemory(1<<31))
+	// The cap limit makes DecodeAll stop at cap(dst) instead of growing
+	// the output beyond the block.
+	zstdDec, zstdErr = zstd.NewReader(nil, zstd.WithDecoderConcurrency(0), zstd.WithDecoderMaxMemory(zstdMaxMemory),
+		zstd.WithDecodeAllCapLimit(true))
 }
 
-func decodeZSTD(dst, src []byte, _ *Params) error {
+func decodeZSTD(dst, src []byte, p *Params) error {
 	zstdOnce.Do(initZSTD)
 	if zstdErr != nil {
 		return zstdErr
 	}
 	out, err := zstdDec.DecodeAll(src, dst[:0:len(dst)])
+	if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
+		// More data than the block holds: decode its start like libtiff,
+		// streaming, so that only the window is allocated.
+		return decodeZSTDStream(dst, src, p)
+	}
 	if err != nil && len(out) == 0 {
 		return corrupt("zstd", "%v", err)
 	}
@@ -100,4 +112,20 @@ func decodeZSTD(dst, src []byte, _ *Params) error {
 		copy(dst, out)
 	}
 	return nil
+}
+
+// decodeZSTDStream fills dst with the start of a stream that holds more
+// than len(dst) bytes. The window is bounded by p.MaxBytes.
+func decodeZSTDStream(dst, src []byte, p *Params) error {
+	window := uint64(zstdMaxMemory)
+	if p != nil && p.MaxBytes > 0 {
+		window = uint64(max(p.MaxBytes, zstd.MinWindowSize))
+	}
+	zr, err := zstd.NewReader(bytes.NewReader(src), zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true),
+		zstd.WithDecoderMaxWindow(window), zstd.WithDecoderMaxMemory(window))
+	if err != nil {
+		return corrupt("zstd", "%v", err)
+	}
+	defer zr.Close()
+	return readFull(zr, dst, "zstd")
 }

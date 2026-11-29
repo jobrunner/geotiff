@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/klauspost/compress/zlib"
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/jobrunner/geotiff/lerc"
 )
@@ -20,7 +21,7 @@ func init() { Register(LERC, decodeLERC) }
 func decodeLERC(dst, src []byte, p *Params) error {
 	if len(p.LercParameters) >= 2 && p.LercParameters[1] != 0 {
 		var err error
-		if src, err = unwrapLERC(src, p.LercParameters[1]); err != nil {
+		if src, err = unwrapLERC(src, p.LercParameters[1], p); err != nil {
 			return err
 		}
 	}
@@ -158,8 +159,14 @@ func nonZeroBits(u uint64) uint64 {
 const maxLercBytes = 1 << 30
 
 // unwrapLERC removes the additional Deflate (1) or Zstandard (2) layer
-// GDAL may put around the Lerc2 blobs.
-func unwrapLERC(src []byte, kind uint32) ([]byte, error) {
+// GDAL may put around the Lerc2 blobs. The output is bounded by
+// maxLercBytes and p.MaxBytes.
+func unwrapLERC(src []byte, kind uint32, p *Params) ([]byte, error) {
+	limit := int64(maxLercBytes)
+	if p.MaxBytes > 0 {
+		limit = min(limit, int64(p.MaxBytes))
+	}
+	var r io.Reader
 	switch kind {
 	case 1:
 		zr, err := zlib.NewReader(bytes.NewReader(src))
@@ -167,21 +174,24 @@ func unwrapLERC(src []byte, kind uint32) ([]byte, error) {
 			return nil, corrupt("lerc", "deflate: %v", err)
 		}
 		defer func() { _ = zr.Close() }()
-		out, err := io.ReadAll(io.LimitReader(zr, maxLercBytes))
-		if err != nil {
-			return nil, corrupt("lerc", "deflate: %v", err)
-		}
-		return out, nil
+		r = zr
 	case 2:
-		zstdOnce.Do(initZSTD)
-		if zstdErr != nil {
-			return nil, zstdErr
-		}
-		out, err := zstdDec.DecodeAll(src, nil)
+		zr, err := zstd.NewReader(bytes.NewReader(src), zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true),
+			zstd.WithDecoderMaxWindow(uint64(max(limit, zstd.MinWindowSize))))
 		if err != nil {
 			return nil, corrupt("lerc", "zstd: %v", err)
 		}
-		return out, nil
+		defer zr.Close()
+		r = zr
+	default:
+		return nil, corrupt("lerc", "unknown additional compression %d", kind)
 	}
-	return nil, corrupt("lerc", "unknown additional compression %d", kind)
+	out, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, corrupt("lerc", "%s: %v", map[uint32]string{1: "deflate", 2: "zstd"}[kind], err)
+	}
+	if int64(len(out)) > limit {
+		return nil, corrupt("lerc", "unwrapped stream exceeds %d bytes", limit)
+	}
+	return out, nil
 }

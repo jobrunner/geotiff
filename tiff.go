@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"sort"
-	"sync"
 )
 
 // FieldType is the data type of a TIFF tag value.
@@ -300,6 +299,13 @@ type tiffFile struct {
 	bo   binary.ByteOrder
 	big  bool
 	ifds []*ifd
+
+	// cache and cacheID store the chunks of lazily loaded arrays (nil
+	// cache: chunks are read on every access). They are set by the Dataset.
+	cache   *Cache
+	cacheID uint64
+	// arrays counts the lazily loaded arrays; each gets its own cache key.
+	arrays int
 }
 
 // readAt reads exactly len(p) bytes at off.
@@ -520,14 +526,15 @@ func isLazyTag(id uint16) bool {
 }
 
 // uintArray gives indexed access to an integer tag array that may be loaded
-// lazily from the file. It is safe for concurrent use.
+// lazily from the file. Lazy chunks live in the dataset's block cache
+// under a negative image number, so that they are evicted and purged like
+// blocks instead of staying for the lifetime of the dataset. It is safe
+// for concurrent use.
 type uintArray struct {
 	f      *tiffFile
 	tag    *Tag
 	loaded []uint64 // complete array when the tag was read eagerly
-
-	mu     sync.Mutex
-	chunks map[uint64][]uint64
+	key    int      // cache image number of the chunks (negative)
 }
 
 func newUintArray(f *tiffFile, t *Tag) (*uintArray, error) {
@@ -545,7 +552,8 @@ func newUintArray(f *tiffFile, t *Tag) (*uintArray, error) {
 	default:
 		return nil, fmt.Errorf("%w: tag %d has non-integer type %d", ErrFormat, t.ID, t.Type)
 	}
-	a.chunks = map[uint64][]uint64{}
+	f.arrays++
+	a.key = -f.arrays
 	return a, nil
 }
 
@@ -562,19 +570,24 @@ func (a *uintArray) get(ctx context.Context, i uint64) (uint64, error) {
 		return 0, fmt.Errorf("%w: index %d out of range for tag %d", ErrFormat, i, a.tag.ID)
 	}
 	ci := i / lazyChunkEntries
-	a.mu.Lock()
-	c, ok := a.chunks[ci]
-	a.mu.Unlock()
-	if !ok {
-		var err error
-		if c, err = a.loadChunk(ctx, ci); err != nil {
+	if a.f.cache == nil {
+		c, err := a.loadChunk(ctx, ci)
+		if err != nil {
 			return 0, err
 		}
-		a.mu.Lock()
-		a.chunks[ci] = c
-		a.mu.Unlock()
+		return c[i%lazyChunkEntries], nil
 	}
-	return c[i%lazyChunkEntries], nil
+	b, err := a.f.cache.get(ctx, cacheKey{file: a.f.cacheID, image: a.key, block: int(ci)}, func() (*block, error) {
+		c, err := a.loadChunk(ctx, ci)
+		if err != nil {
+			return nil, err
+		}
+		return &block{vals: c}, nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return b.vals[i%lazyChunkEntries], nil
 }
 
 func (a *uintArray) loadChunk(ctx context.Context, ci uint64) ([]uint64, error) {

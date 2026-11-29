@@ -20,9 +20,14 @@ import (
 	"github.com/jobrunner/geotiff/codec"
 )
 
-// defaultMaxBlockBytes bounds the compressed and decoded size of a single
-// block unless WithMaxBlockSize says otherwise.
-const defaultMaxBlockBytes = 256 << 20
+const (
+	// defaultMaxBlockBytes bounds the compressed and decoded size of a
+	// single block unless WithMaxBlockSize says otherwise.
+	defaultMaxBlockBytes = 256 << 20
+	// defaultMaxOperationBytes is the memory budget of one read operation
+	// unless WithMaxOperationBytes says otherwise.
+	defaultMaxOperationBytes = 512 << 20
+)
 
 // block is a decoded strip or tile. data holds little-endian samples of type
 // dt, row-major with spp interleaved samples per pixel. A block always has
@@ -37,9 +42,12 @@ type block struct {
 	w, h  int
 	spp   int
 	dt    DataType
+	// vals holds a chunk of a lazily loaded block offset or byte count
+	// array instead of pixels (see uintArray).
+	vals []uint64
 }
 
-func (b *block) bytes() int { return len(b.data) + 8*len(b.valid) + 64 }
+func (b *block) bytes() int { return len(b.data) + 8*len(b.valid) + 8*len(b.vals) + 64 }
 
 // isValid reports whether the codec marked pixel (col, row) of the block
 // valid. Blocks without a validity bitmap are valid everywhere.
@@ -67,7 +75,7 @@ func (img *Image) decodeBlock(ctx context.Context, idx int, nodata *float64, max
 	dt := img.dataType
 	outSize := img.blockW * rows * spp * dt.Size()
 	if outSize <= 0 || outSize > maxBytes || img.rawBlockBytes(rows) > maxBytes {
-		return nil, fmt.Errorf("%w: block of %d bytes exceeds the limit of %d (see WithMaxBlockSize)", ErrUnsupported, outSize, maxBytes)
+		return nil, fmt.Errorf("%w: block of %d bytes exceeds the limit of %d (see WithMaxBlockSize and WithMaxOperationBytes)", ErrUnsupported, outSize, maxBytes)
 	}
 	out := &block{w: img.blockW, h: rows, spp: spp, dt: dt, data: make([]byte, outSize)}
 
@@ -107,6 +115,7 @@ func (img *Image) decodeBlock(ctx context.Context, idx int, nodata *float64, max
 		return nil, fmt.Errorf("%w: compression %d (%s)", ErrUnsupported, img.compression, CompressionName(img.compression))
 	}
 	params := img.codecParams(rows, nodata)
+	params.MaxBytes = maxBytes
 	if err := dec(raw, src, params); err != nil {
 		if errors.Is(err, codec.ErrUnsupported) {
 			return nil, fmt.Errorf("%w: decoding block %d: %v", ErrUnsupported, idx, err)
