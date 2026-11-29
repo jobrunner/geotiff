@@ -540,6 +540,9 @@ func (f *tiffFile) readIFD(ctx context.Context, off uint64) (*ifd, error) {
 				if nbytes > maxTagBytes {
 					continue
 				}
+				if f.size >= 0 && (t.offset > uint64(f.size) || nbytes > uint64(f.size)-t.offset) {
+					continue // value lies beyond the end of the file: ignore the tag like libtiff
+				}
 				if err := f.chargeDir(nbytes, fmt.Sprintf("tag %d", t.ID), t.offset); err != nil {
 					return nil, err
 				}
