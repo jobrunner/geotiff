@@ -275,3 +275,31 @@ func TestZSTDWindowErrTooLarge(t *testing.T) {
 		t.Fatalf("error %v, want ErrTooLarge", err)
 	}
 }
+
+// TestZSTDDamagedErrCorrupt damages the first block of a stream that fits
+// its 4 KiB destination. Since DecodeAll errors fall back to streaming,
+// damage must still be reported as ErrCorrupt, not as ErrTooLarge, on
+// every architecture.
+func TestZSTDDamagedErrCorrupt(t *testing.T) {
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderCRC(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := make([]byte, 4096)
+	for i := range plain {
+		plain[i] = byte(i * 13 % 251)
+	}
+	src := enc.EncodeAll(plain, nil)
+	// Keep the frame and block headers (at most 17 bytes), damage the
+	// compressed block.
+	if len(src) < 40 {
+		t.Fatalf("stream of %d bytes too short to damage", len(src))
+	}
+	for i := 20; i < len(src)-4; i++ {
+		src[i] ^= 0xA5
+	}
+	err = decodeZSTD(make([]byte, len(plain)), src, &Params{MaxBytes: 1 << 20})
+	if !errors.Is(err, ErrCorrupt) || errors.Is(err, ErrTooLarge) {
+		t.Fatalf("error %v, want ErrCorrupt", err)
+	}
+}

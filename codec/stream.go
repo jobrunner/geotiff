@@ -103,13 +103,16 @@ func decodeZSTD(dst, src []byte, p *Params) error {
 		return zstdErr
 	}
 	out, err := zstdDec.DecodeAll(src, dst[:0:len(dst)])
-	if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
-		// More data than the block holds: decode its start like libtiff,
-		// streaming, so that only the window is allocated.
+	if err != nil {
+		// More data than the block holds, or a damaged stream. The cap
+		// limit is reported as ErrDecoderSizeExceeded by the Go sequence
+		// decoder but as an unexported "output bigger than max block size"
+		// error by the amd64 assembly decoder, so the error cannot tell
+		// the cases apart portably. Decode the start like libtiff,
+		// streaming (only the window is allocated, the output stops at
+		// len(dst)); the streaming decoder reports damage and window
+		// overruns with its exported errors on every architecture.
 		return decodeZSTDStream(dst, src, p)
-	}
-	if err != nil && len(out) == 0 {
-		return corrupt("zstd", "%v", err)
 	}
 	if len(out) > 0 && &out[0] != &dst[0] {
 		copy(dst, out)

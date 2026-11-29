@@ -222,11 +222,11 @@ func unwrapZSTDFrame(src []byte, limit int64) ([]byte, error) {
 	}
 	// The shared decoder stops at the capacity (WithDecodeAllCapLimit).
 	out, err := zstdDec.DecodeAll(src, make([]byte, 0, h.FrameContentSize))
-	switch {
-	case errors.Is(err, zstd.ErrDecoderSizeExceeded):
+	if err != nil {
+		// More frames than the first declares, or damage: the amd64
+		// assembly decoder reports the cap limit with an unexported error
+		// (see decodeZSTD), so let the streaming path classify it.
 		return nil, errZSTDStream
-	case err != nil:
-		return nil, corrupt("lerc", "zstd: %v", err)
 	}
 	return out, nil
 }
