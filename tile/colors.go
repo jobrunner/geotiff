@@ -88,8 +88,11 @@ func (r Ramp) Color(v []float64) (color.NRGBA, bool) {
 	return color.NRGBA{mix(a.R, b.R), mix(a.G, b.G), mix(a.B, b.B), mix(a.A, b.A)}, true
 }
 
-// AutoRamp builds a Viridis ramp spanning the valid values of the coarsest
-// overview (or the full image when there is none).
+// AutoRamp builds a Viridis ramp spanning the valid values of the first
+// band of the coarsest overview (or the full image when there is none).
+// Pixels that are masked, NaN, infinite or equal to the nodata value
+// (compared exactly for Int64 and Uint64, see [geotiff.Dataset.NoDataAt])
+// are skipped.
 func AutoRamp(ctx context.Context, ds *geotiff.Dataset) (Ramp, error) {
 	level := len(ds.Overviews())
 	w, h := ds.Width(), ds.Height()
@@ -110,8 +113,10 @@ func AutoRamp(ctx context.Context, ds *geotiff.Dataset) (Ramp, error) {
 		if r.Mask != nil && r.Mask[i] == 0 {
 			continue
 		}
-		v := r.At(i%r.Width, i/r.Width, 0)
-		if math.IsNaN(v) || math.IsInf(v, 0) || ds.IsNoData(v) {
+		// NoDataAt compares Int64 and Uint64 samples exactly.
+		x, y := i%r.Width, i/r.Width
+		v := r.At(x, y, 0)
+		if math.IsNaN(v) || math.IsInf(v, 0) || ds.NoDataAt(r, x, y) {
 			continue
 		}
 		lo, hi = math.Min(lo, v), math.Max(hi, v)
