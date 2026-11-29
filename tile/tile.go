@@ -70,7 +70,7 @@ type Renderer struct {
 	DS     *geotiff.Dataset
 	Colors Colorizer
 	// Size is the tile size in pixels (default 256). The minimum is
-	// MinSize (2*gridStep); Render returns an error for a smaller positive
+	// MinSize (32); Render returns an error for a smaller positive
 	// Size because the interpolation grid needs two nodes per axis.
 	Size int
 	// MaxWindow bounds the number of source pixels read per tile (default
@@ -81,7 +81,8 @@ type Renderer struct {
 // gridStep is the spacing of exactly transformed points in tile pixels.
 const gridStep = 16
 
-// MinSize is the smallest tile size accepted by Render.
+// MinSize is the smallest tile size accepted by Render: 32 pixels, twice the
+// spacing of the interpolation grid.
 const MinSize = 2 * gridStep
 
 // Render renders tile (z, x, y). empty reports a fully transparent tile, for
@@ -164,7 +165,6 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 	img = image.NewNRGBA(image.Rect(0, 0, size, size))
 	vals := make([]float64, src.Bands)
 	painted := false
-	alpha := ds.AlphaBand()
 	for py := 0; py < size; py++ {
 		gj := min((py*2+1)/(2*gridStep), n-2)
 		ty := (float64(py)+0.5)/gridStep - float64(gj)
@@ -193,16 +193,11 @@ func (r *Renderer) Render(ctx context.Context, z, x, y int) (img *image.NRGBA, e
 			if src.Mask != nil && src.Mask[wy*win.Width+wx] == 0 {
 				continue
 			}
-			// Same rule as point queries: the alpha band does not take part
-			// in the nodata comparison (alpha == 0 is already in src.Mask).
-			allNoData := true
+			// Same rule as point queries (alpha == 0 is already in src.Mask).
 			for k := range vals {
 				vals[k] = src.At(wx, wy, k)
-				if k != alpha && !ds.IsNoData(vals[k]) {
-					allNoData = false
-				}
 			}
-			if allNoData { // false when the dataset has no nodata value
+			if ds.NoDataPixel(vals) {
 				continue
 			}
 			if cl, ok := r.Colors.Color(vals); ok {
