@@ -30,7 +30,9 @@
 //
 //   - Outside: the location is not covered by the raster.
 //   - NoData: covered, but the pixel holds no data (nodata value on all
-//     bands, internal transparency mask, or zero alpha).
+//     bands, internal transparency mask, zero alpha, or a LERC validity mask).
+//     The LERC validity mask also applies to integer data, where GDAL ignores
+//     it.
 //   - Valid: the pixel holds data.
 //
 // Values are the raw band samples as float64. GDAL scale and offset are
@@ -82,6 +84,8 @@
 // allocated, and WithMaxBlockSize, the operation budget of
 // WithMaxOperationBytes (output plus the blocks a call holds, default
 // 512 MiB) and PolygonOptions.MaxPixels bound the cost of a single call.
+// Open fails with ErrTooLarge when the directories of a file need more than
+// min(256 MiB, max(16 MiB, 2 x file size)) bytes of tag values.
 // Every read takes a context.Context.
 //
 // # Related packages
