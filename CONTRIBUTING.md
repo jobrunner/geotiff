@@ -25,8 +25,19 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 `<type>(<optional scope>): <description>`, for example
 `fix(codec): handle truncated LZW strips`. Allowed types are `build`,
 `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`
-and `test`; a `!` after the type marks a breaking change. CI checks every
-commit with commitlint (`.commitlintrc.yml`).
+and `test`; a `!` after the type, or a `BREAKING CHANGE:` footer, marks a
+breaking change. A commit that changes the exported API incompatibly must
+carry this marker. CI checks every commit with commitlint
+(`.commitlintrc.yml`).
+
+## Pull requests
+
+Every commit of a pull request reaches `main` unchanged, so each one has to
+stand on its own as a Conventional Commit. Before the merge the branch must
+be rebased onto the current `main` (locally with `git rebase`, or with
+"Update branch" and "Update with rebase" on GitHub); merging `main` into the
+branch fails the `rebased` check. Pull requests are merged with a merge
+commit; squash merges are disabled.
 
 ## Code derived from other projects
 

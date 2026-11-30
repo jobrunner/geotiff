@@ -5,6 +5,11 @@
 # or the whole history when the previous head is not an ancestor (a new branch
 # or a force push after rewriting history). Only commit messages are read; no
 # code from the change is executed.
+#
+# The rebased job requires a pull request branch to contain no merge commits.
+# Together with the ruleset rule that a branch must be up to date with main
+# before it is merged, the branch is therefore rebased onto main, and main
+# receives every commit of the pull request followed by a merge commit.
 name: Commit Lint
 
 on:
@@ -59,3 +64,26 @@ jobs:
             fi
           done
           exit "$fail"
+
+  rebased:
+    name: rebased
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the branch contains no merge commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          merges=$(git rev-list --merges "$BASE..$HEAD_SHA")
+          if [ -n "$merges" ]; then
+            # shellcheck disable=SC2086 # one argument per commit
+            git log --oneline --no-walk $merges
+            echo "::error::rebase the branch onto main instead of merging main into it"
+            exit 1
+          fi
