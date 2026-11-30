@@ -1,6 +1,7 @@
 # Downloaded third-party test corpora (fetched by testdata/fetch.sh)
 /testdata/external/
 /coverage.out
+/coverage-report.txt
 *.test
 .claude/
 # Demo data fetched by examples/pointserver/data/fetch-tree-species.sh

@@ -1,0 +1,22 @@
+# Coverage floors per package in percent of statements, checked by the
+# coverage job in .github/workflows/ci.yml (make coverage, tools/qa coverage).
+# A package below its floor fails the job. The floors only rise: the weekly
+# ratchet in mutation.yml raises them to the measurement. Lowering a floor
+# is a deliberate change of this file in a pull request, with the reason in
+# the commit message.
+#
+# Measured by make coverage: go test -count=1 -skip '^TestExternalCorpus$'
+# -coverprofile over the packages that have tests (TestExternalCorpus needs
+# gdalinfo and the downloaded corpus and does not run in CI). Values are
+# truncated to one decimal.
+#
+# Calibration (2026-12-01): five runs on ubuntu-latest (go1.26.0
+# linux/amd64) and ten runs on darwin/arm64 each covered the identical set
+# of blocks; both platforms give the values below.
+.               77.8
+codec           75.0
+crs             87.8
+internal/ccitt  86.3
+lerc            96.7
+source          81.4
+tile            88.5
