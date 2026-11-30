@@ -1,0 +1,16 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/jobrunner/geotiff/internal/ccitt
+cpu: Apple M5
+BenchmarkDecodeG4-10    	     100	   1450462 ns/op	 713.07 MB/s	   40960 B/op	       1 allocs/op
+BenchmarkDecodeG4-10    	     100	   1056152 ns/op	 979.29 MB/s	   40960 B/op	       1 allocs/op
+PASS
+ok  	github.com/jobrunner/geotiff/internal/ccitt	0.598s
+goos: darwin
+goarch: arm64
+pkg: github.com/jobrunner/geotiff/crs
+cpu: Apple M5
+BenchmarkFromWGS84UTM-10    	     100	       576.7 ns/op	      23 B/op	       0 allocs/op
+BenchmarkFromWGS84UTM-10    	     100	       382.5 ns/op	      19 B/op	       0 allocs/op
+PASS
+ok  	github.com/jobrunner/geotiff/crs	0.271s

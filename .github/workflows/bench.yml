@@ -1,0 +1,54 @@
+# Benchmark gate for pull requests: scripts/bench-compare.sh runs the
+# benchmarks of the base commit and of the pull request in turns on the same
+# runner and compares them against the tolerances in
+# .github/quality/bench.txt. A rise of allocs/op always fails; B/op fails
+# above its tolerance; ns/op fails above its tolerance only when
+# time-blocking is true there. Absolute timings are never stored: they
+# depend on the runner.
+name: Benchmarks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Compare benchmarks with the base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -o pipefail
+          make bench-compare BASE="$BASE" | tee bench-report.txt
+
+      - name: Summary
+        if: always()
+        run: grep -E '^(\||FAIL)' bench-report.txt >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload raw results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-results
+          path: bench-*.txt
+          if-no-files-found: ignore

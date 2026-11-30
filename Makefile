@@ -19,6 +19,8 @@ TESTED_PACKAGES = $$(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPa
 # .github/quality/mutation.txt.
 MUTATION_REPORTS      ?= .
 MUTATION_MARGIN       ?=
+# Base of make bench-compare.
+BASE                  ?= main
 
 QA = go -C tools/qa run .
 # Coverage of the packages with tests; TestExternalCorpus needs gdalinfo and
@@ -27,7 +29,7 @@ MEASURE_COVERAGE = go test -count=1 -skip '^TestExternalCorpus$$' -coverprofile=
 COVERAGE_ARGS = -profile "$(CURDIR)/coverage.out" -baseline "$(CURDIR)/.github/quality/coverage.txt" \
 	-packages "$$(go list ./...)" -tested "$(TESTED_PACKAGES)"
 
-.PHONY: all test race lint vuln licenses fuzz mutation sbom apicheck coverage ratchet
+.PHONY: all test race lint vuln licenses fuzz mutation sbom apicheck coverage ratchet bench-compare
 
 all: test lint vuln licenses
 
@@ -71,3 +73,6 @@ ratchet: ## Raise the floors in .github/quality to the measurements (MUTATION_RE
 	$(MEASURE_COVERAGE)
 	$(QA) coverage -update $(COVERAGE_ARGS)
 	$(QA) mutation -reports "$$(cd "$(MUTATION_REPORTS)" && pwd)" -margin $(MUTATION_MARGIN) -baseline "$(CURDIR)/.github/quality/mutation.txt"
+
+bench-compare: ## Compare the benchmarks with BASE (default main) against .github/quality/bench.txt
+	bash scripts/bench-compare.sh "$(BASE)"
