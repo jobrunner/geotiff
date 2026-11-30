@@ -1,0 +1,48 @@
+# Release automation with release-please.
+#
+# On every push to main, release-please reads the Conventional Commits since
+# the last release and keeps a release pull request up to date. It updates
+# CHANGELOG.md and .release-please-manifest.json with the next version (SemVer;
+# before v1.0.0 a breaking change raises the minor version). Merging the
+# release pull request makes release-please tag vX.Y.Z and publish the GitHub
+# release; release.yml then attaches the SBOM.
+#
+# The token comes from a GitHub App (secrets RELEASE_PLEASE_APP_CLIENT_ID and
+# RELEASE_PLEASE_APP_PRIVATE_KEY). Pull requests and releases created with the
+# default GITHUB_TOKEN do not trigger workflows, so the release pull request
+# would never receive its required checks and release.yml would not run. The
+# permission inputs narrow the token to what release-please needs.
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: release-please
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_PLEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          permission-contents: write # release commit, tag and release
+          permission-pull-requests: write # open and update the release pull request
+
+      - name: Run release-please
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
