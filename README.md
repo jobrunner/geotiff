@@ -28,8 +28,8 @@ desktop applications. The quick start program below compiles to 4.5 MB.
 ## Status
 
 The library is complete for reading and is tested extensively (see
-[Testing](#testing)). It has not had a tagged release yet; until v1.0.0 the
-API may still change.
+[Testing](#testing)). Releases follow Semantic Versioning; see
+[CHANGELOG.md](CHANGELOG.md). Until v1.0.0 the API may still change.
 
 ## Installation
 

@@ -1,27 +1,28 @@
-# Publishes a GitHub release for a version tag (v*) with the CycloneDX SBOM of
-# the module attached.
+# Attaches the CycloneDX SBOM of the module to every published GitHub release.
+# release-please.yml publishes the releases.
 name: Release
 
 on:
-  push:
-    tags: ['v*']
+  release:
+    types: [published]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event.release.tag_name }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: release
+  sbom:
+    name: SBOM
     runs-on: ubuntu-latest
     permissions:
-      contents: write # create the release and upload the SBOM
+      contents: write # upload the SBOM to the release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.release.tag_name }}
           persist-credentials: false
 
       - name: Set up Go
@@ -36,11 +37,10 @@ jobs:
       - name: Generate CycloneDX SBOM
         run: make sbom
 
-      - name: Create release
+      - name: Upload SBOM
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$TAG" --generate-notes \
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             "sbom.cdx.json#SBOM (CycloneDX)"
