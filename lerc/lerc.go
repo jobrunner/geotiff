@@ -131,7 +131,6 @@ type header struct {
 	blobSize       int
 	nBlobsMore     int
 	passNoData     bool
-	isInt          bool
 	dt             DataType
 	maxZError      float64
 	zMin, zMax     float64
@@ -220,8 +219,8 @@ func readHeader(buf []byte) (header, error) {
 		return hd, corrupt("invalid header values")
 	}
 	hd.dt = DataType(dt)
+	// flags[1] (bIsInt) only matters to the encoder.
 	hd.passNoData = flags[0] != 0
-	hd.isInt = flags[1] != 0
 	hd.maxZError, hd.zMin, hd.zMax = dbls[0], dbls[1], dbls[2]
 	if hd.version >= 6 {
 		hd.noDataVal, hd.noDataValOrig = dbls[3], dbls[4]
