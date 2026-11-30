@@ -1,0 +1,39 @@
+// Command qa evaluates the measurements of the CI quality gates of geotiff:
+// coverage, mutation testing, benchmarks and breaking change markers. It is
+// a separate module so that it is not part of the published library.
+//
+//	qa breaking < messages
+//
+// Each subcommand documents its flags with -h. A gate that fails exits with
+// status 1; a usage or input error exits with status 2.
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+)
+
+// errGate reports that a measurement is below its gate; the message has
+// already been printed.
+var errGate = errors.New("gate failed")
+
+var commands = map[string]func(args []string) error{
+	"breaking": runBreaking,
+}
+
+func main() {
+	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
+		fmt.Fprintln(os.Stderr, "usage: qa breaking [flags]")
+		os.Exit(2)
+	}
+	err := commands[os.Args[1]](os.Args[2:])
+	switch {
+	case err == nil:
+	case errors.Is(err, errGate):
+		os.Exit(1)
+	default:
+		fmt.Fprintln(os.Stderr, "qa:", err)
+		os.Exit(2)
+	}
+}
