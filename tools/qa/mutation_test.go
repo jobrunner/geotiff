@@ -1,0 +1,83 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func TestParseGremlinsReport(t *testing.T) {
+	r, err := readMutationReport("testdata/mutation-codec.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.TestEfficacy != 82.48945147679325 || r.MutationsCoverage != 70.74626865671641 {
+		t.Errorf("report %+v, want 82.48945147679325 and 70.74626865671641", r)
+	}
+}
+
+func TestRatchetRaises(t *testing.T) {
+	got := ratchetMutation(Entry{Pkg: "crs", Values: []float64{70, 69}}, MutationReport{TestEfficacy: 75.9, MutationsCoverage: 71.2}, 2)
+	if got.Values[0] != 73 || got.Values[1] != 69 {
+		t.Errorf("got %v, want [73 69]", got.Values)
+	}
+}
+
+func TestRatchetNeverLowers(t *testing.T) {
+	old := Entry{Pkg: "crs", Values: []float64{70, 69}}
+	got := ratchetMutation(old, MutationReport{TestEfficacy: 60, MutationsCoverage: 60}, 2)
+	if got.Values[0] != 70 || got.Values[1] != 69 {
+		t.Errorf("got %v, want [70 69]", got.Values)
+	}
+	if old.Values[0] != 70 {
+		t.Errorf("ratchetMutation modified its input")
+	}
+}
+
+func TestReportName(t *testing.T) {
+	for pkg, want := range map[string]string{".": "mutation-root.json", "internal/ccitt": "mutation-internal-ccitt.json", "codec": "mutation-codec.json"} {
+		if got := reportName(pkg); got != want {
+			t.Errorf("reportName(%q) = %q, want %q", pkg, got, want)
+		}
+	}
+}
+
+func writeReport(t *testing.T, dir, pkg string, eff, mcov float64) {
+	t.Helper()
+	data := []byte(`{"test_efficacy": ` + ftoa(eff) + `, "mutations_coverage": ` + ftoa(mcov) + `}`)
+	if err := os.WriteFile(filepath.Join(dir, reportName(pkg)), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRatchetMissingReport(t *testing.T) {
+	dir := t.TempDir()
+	writeReport(t, dir, "codec", 90.5, 80.5)
+	base := []Entry{{Pkg: "codec", Values: []float64{82, 58}}, {Pkg: "crs", Values: []float64{83, 90}}}
+	got, warnings, err := ratchetAll(base, dir, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Values[0] != 88 || got[0].Values[1] != 78 {
+		t.Errorf("codec %v, want [88 78]", got[0].Values)
+	}
+	if got[1].Values[0] != 83 || got[1].Values[1] != 90 {
+		t.Errorf("crs %v, want unchanged [83 90]", got[1].Values)
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "crs") {
+		t.Errorf("warnings %q, want one for crs", warnings)
+	}
+}
+
+func TestMutationUnknownPackage(t *testing.T) {
+	dir := t.TempDir()
+	writeReport(t, dir, "codec", 90, 80)
+	writeReport(t, dir, "sidecar", 90, 80)
+	if _, _, err := ratchetAll([]Entry{{Pkg: "codec", Values: []float64{82, 58}}}, dir, 2); err == nil || !strings.Contains(err.Error(), "mutation-sidecar.json") {
+		t.Errorf("report without baseline entry: error %v", err)
+	}
+}
+
+func ftoa(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }

@@ -14,8 +14,20 @@ FUZZTIME              ?= 1m
 # Packages with test files; go test -cover needs the covdata tool for the
 # others, which a toolchain downloaded through GOTOOLCHAIN may lack.
 TESTED_PACKAGES = $$(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./...)
+# Directory with the mutation-<package>.json reports of a full run, and the
+# points below the measurement the mutation floors are set to; see
+# .github/quality/mutation.txt.
+MUTATION_REPORTS      ?= .
+MUTATION_MARGIN       ?=
 
-.PHONY: all test race lint vuln licenses fuzz mutation sbom apicheck coverage
+QA = go -C tools/qa run .
+# Coverage of the packages with tests; TestExternalCorpus needs gdalinfo and
+# the downloaded corpus and does not run in CI.
+MEASURE_COVERAGE = go test -count=1 -skip '^TestExternalCorpus$$' -coverprofile=coverage.out $(TESTED_PACKAGES)
+COVERAGE_ARGS = -profile "$(CURDIR)/coverage.out" -baseline "$(CURDIR)/.github/quality/coverage.txt" \
+	-packages "$$(go list ./...)" -tested "$(TESTED_PACKAGES)"
+
+.PHONY: all test race lint vuln licenses fuzz mutation sbom apicheck coverage ratchet
 
 all: test lint vuln licenses
 
@@ -43,13 +55,17 @@ fuzz: ## Run every fuzz target for FUZZTIME
 sbom: ## Write the CycloneDX SBOM of the module to sbom.cdx.json
 	go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@$(CYCLONEDX_VERSION) mod -licenses -json -output sbom.cdx.json .
 
-mutation: ## Mutation testing per package with the thresholds in scripts/mutation.sh
+mutation: ## Mutation testing per package with the thresholds in .github/quality/mutation.txt
 	bash scripts/mutation.sh
 
 apicheck: ## Fail on incompatible API changes since the last release without a breaking change marker
 	APIDIFF_VERSION=$(X_EXP_VERSION) bash scripts/apicheck.sh
 
 coverage: ## Check the statement coverage per package against .github/quality/coverage.txt
-	go test -count=1 -skip '^TestExternalCorpus$$' -coverprofile=coverage.out $(TESTED_PACKAGES)
-	go -C tools/qa run . coverage -profile "$(CURDIR)/coverage.out" -baseline "$(CURDIR)/.github/quality/coverage.txt" \
-		-packages "$$(go list ./...)" -tested "$(TESTED_PACKAGES)"
+	$(MEASURE_COVERAGE)
+	$(QA) coverage $(COVERAGE_ARGS)
+
+ratchet: ## Raise the floors in .github/quality to the measurements (MUTATION_REPORTS, MUTATION_MARGIN)
+	$(MEASURE_COVERAGE)
+	$(QA) coverage -update $(COVERAGE_ARGS)
+	$(QA) mutation -reports "$(abspath $(MUTATION_REPORTS))" -margin $(MUTATION_MARGIN) -baseline "$(CURDIR)/.github/quality/mutation.txt"
