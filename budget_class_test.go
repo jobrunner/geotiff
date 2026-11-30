@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jobrunner/geotiff/codec"
@@ -96,5 +97,20 @@ func TestBlockOverLimitClassification(t *testing.T) {
 		if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrUnsupported) {
 			t.Errorf("%s: SamplePixel error %v, want ErrTooLarge and ErrUnsupported", name, err)
 		}
+	}
+}
+
+// TestCompressedBlockOverLimit stores a strip whose compressed size exceeds
+// WithMaxBlockBytes although its decoded size fits: the read fails with
+// ErrTooLarge and ErrFormat before the strip is read.
+func TestCompressedBlockOverLimit(t *testing.T) {
+	data := buildTIFF(t, testIFD{w: 8, h: 8, spp: 1, bits: 8, compression: 8, strip: make([]byte, 200)})
+	ds := openBuilt(t, data, WithMaxBlockBytes(100), WithCache(NewCache(0)))
+	_, err := ds.SamplePixel(bg, 1, 1)
+	if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrFormat) {
+		t.Fatalf("SamplePixel error %v, want ErrTooLarge and ErrFormat", err)
+	}
+	if want := "compressed block of 200 bytes exceeds the limit of 100"; !strings.Contains(err.Error(), want) {
+		t.Errorf("SamplePixel error %q, want it to contain %q", err, want)
 	}
 }
