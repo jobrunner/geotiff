@@ -7,10 +7,9 @@
 #   scripts/mutation.sh crs tile     selected packages
 #   NO_THRESHOLDS=1 scripts/mutation.sh   measure only (baseline)
 #
-# Thresholds are per package: minimum test efficacy (killed / (killed + lived))
-# and minimum mutator coverage ((killed + lived) / all mutants), both in
-# percent. They sit a few points below the last measurement to absorb
-# run-to-run noise; raise them when tests improve.
+# Thresholds are per package: minimum test efficacy and minimum mutator
+# coverage, both in percent. They are read from .github/quality/mutation.txt
+# (MUTATION_BASELINE overrides the path), which explains them.
 #
 # Reports are written to mutation-<package>.json and mutation-<package>.log;
 # mutation-<package>.yaml is the generated gremlins configuration.
@@ -38,21 +37,11 @@ if [ "$(uname -s)" = Linux ] && [ "$MEM_LIMIT_MB" -gt 0 ]; then
 	ulimit -v $((MEM_LIMIT_MB * 1024))
 fi
 
-# package  min-efficacy  min-mutator-coverage
-# Last measured (2026-11-28, gremlins v0.6.0): root 70.6/69.3, codec
-# 84.9/60.4, crs 85.6/92.2, internal/ccitt 78.8/94.9, source 71.0/87.9,
-# tile 70.6/96.3; lerc 95.3/96.4 (2026-11-30). The remaining lerc mutants
-# are equivalent: limits that cannot be reached or checks whose failure
-# ends in the same error.
-THRESHOLDS="
-.              68 67
-codec          82 58
-crs            83 90
-lerc           92 93
-internal/ccitt 76 92
-source         68 85
-tile           68 94
-"
+MUTATION_BASELINE=${MUTATION_BASELINE:-$(dirname "$0")/../.github/quality/mutation.txt}
+THRESHOLDS=$(grep -v '^#' "$MUTATION_BASELINE") || {
+	echo "cannot read thresholds from $MUTATION_BASELINE"
+	exit 2
+}
 
 selected=("$@")
 fail=0
