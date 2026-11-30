@@ -25,6 +25,19 @@ GREMLINS=(go run "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSIO
 # be reported as killed.
 FLAGS=(--workers "${WORKERS:-4}" --timeout-coefficient 30)
 
+# A mutant can turn a bounded loop into an unbounded one that keeps
+# allocating until the timeout stops it (crs: c++ becomes c-- in
+# SupportedEPSG). With several workers this exhausts the memory of a CI
+# runner, which then loses contact with GitHub and the job fails without a
+# result. The address space of every process is therefore capped: such a
+# mutant dies with "out of memory" and counts as killed. The unmutated tests
+# stay well below the cap. MEM_LIMIT_MB=0 disables it; macOS does not
+# enforce the limit, so it is set on Linux only.
+MEM_LIMIT_MB=${MEM_LIMIT_MB:-3072}
+if [ "$(uname -s)" = Linux ] && [ "$MEM_LIMIT_MB" -gt 0 ]; then
+	ulimit -v $((MEM_LIMIT_MB * 1024))
+fi
+
 # package  min-efficacy  min-mutator-coverage
 # Last measured (2026-11-28, gremlins v0.6.0): root 70.6/69.3, codec
 # 84.9/60.4, crs 85.6/92.2, lerc 100/95.4, internal/ccitt 78.8/94.9,
