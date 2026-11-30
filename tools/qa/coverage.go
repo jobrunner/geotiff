@@ -1,0 +1,173 @@
+package main
+
+import (
+	"bufio"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"math"
+	"os"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Counts are the statements of a package and those of them that the tests
+// executed.
+type Counts struct {
+	Covered, Total int
+}
+
+// parseProfile reads a Go coverage profile (go test -coverprofile) and
+// counts the statements per package of module. A block listed more than
+// once counts once, as covered if any of its entries is. Packages are
+// relative to the module root, "." for the root package.
+func parseProfile(r io.Reader, module string) (map[string]Counts, error) {
+	type block struct {
+		stmts   int
+		covered bool
+	}
+	blocks := map[string]block{}
+	sc := bufio.NewScanner(r)
+	if !sc.Scan() || !strings.HasPrefix(sc.Text(), "mode: ") {
+		return nil, fmt.Errorf("coverage profile: missing mode line")
+	}
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) == 0 {
+			continue
+		}
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("coverage profile: malformed line %q", sc.Text())
+		}
+		stmts, err1 := strconv.Atoi(fields[1])
+		count, err2 := strconv.Atoi(fields[2])
+		if err1 != nil || err2 != nil {
+			return nil, fmt.Errorf("coverage profile: malformed line %q", sc.Text())
+		}
+		b := blocks[fields[0]]
+		b.stmts = stmts
+		b.covered = b.covered || count > 0
+		blocks[fields[0]] = b
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	out := map[string]Counts{}
+	for key, b := range blocks {
+		file, _, _ := strings.Cut(key, ":")
+		rel, ok := strings.CutPrefix(path.Dir(file), module)
+		if !ok || (rel != "" && !strings.HasPrefix(rel, "/")) {
+			return nil, fmt.Errorf("coverage profile: %s is outside module %s", file, module)
+		}
+		pkg := strings.TrimPrefix(rel, "/")
+		if pkg == "" {
+			pkg = "."
+		}
+		c := out[pkg]
+		c.Total += b.stmts
+		if b.covered {
+			c.Covered += b.stmts
+		}
+		out[pkg] = c
+	}
+	return out, nil
+}
+
+// percent returns the share of covered statements in percent, truncated to
+// one decimal so that a value at the baseline never rounds up to pass.
+func percent(c Counts) float64 {
+	if c.Total == 0 {
+		return 100
+	}
+	return math.Floor(1000*float64(c.Covered)/float64(c.Total)) / 10
+}
+
+// gated reports whether the coverage of pkg is gated: commands and examples
+// are not part of the library.
+func gated(pkg string) bool {
+	return !strings.HasPrefix(pkg, "cmd/") && !strings.HasPrefix(pkg, "examples/")
+}
+
+// checkCoverage compares the measured coverage with the baseline and
+// returns one message per failure: a package below its floor, a library
+// package without a baseline entry, or an entry without a measurement.
+func checkCoverage(base []Entry, measured map[string]Counts) []string {
+	var fails []string
+	known := map[string]bool{}
+	for _, e := range base {
+		known[e.Pkg] = true
+		c, ok := measured[e.Pkg]
+		if !ok {
+			fails = append(fails, fmt.Sprintf("%s: in the baseline but not measured", e.Pkg))
+			continue
+		}
+		if p := percent(c); p < e.Values[0] {
+			fails = append(fails, fmt.Sprintf("%s: coverage %.1f %% is below the baseline %.1f %%", e.Pkg, p, e.Values[0]))
+		}
+	}
+	for _, pkg := range slices.Sorted(maps.Keys(measured)) {
+		if gated(pkg) && !known[pkg] {
+			fails = append(fails, fmt.Sprintf("%s: measured but missing from the baseline; add it", pkg))
+		}
+	}
+	return fails
+}
+
+// raiseCoverage returns a copy of base with every floor raised to the
+// measured coverage where that is higher. Floors are never lowered.
+func raiseCoverage(base []Entry, measured map[string]Counts) []Entry {
+	out := make([]Entry, len(base))
+	for i, e := range base {
+		out[i] = Entry{Pkg: e.Pkg, Values: slices.Clone(e.Values)}
+		if c, ok := measured[e.Pkg]; ok {
+			out[i].Values[0] = max(out[i].Values[0], percent(c))
+		}
+	}
+	return out
+}
+
+// runCoverage checks a coverage profile against the baseline, or with
+// -update raises the baseline to the measurement.
+func runCoverage(args []string) error {
+	fs := flag.NewFlagSet("coverage", flag.ContinueOnError)
+	profile := fs.String("profile", "coverage.out", "coverage profile of go test -coverprofile")
+	baseline := fs.String("baseline", ".github/quality/coverage.txt", "baseline file")
+	module := fs.String("module", "github.com/jobrunner/geotiff", "module path")
+	update := fs.Bool("update", false, "raise the baseline to the measurement instead of checking it")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	f, err := os.Open(*profile)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	measured, err := parseProfile(f, *module)
+	if err != nil {
+		return err
+	}
+	header, base, err := readBaseline(*baseline)
+	if err != nil {
+		return err
+	}
+	fmt.Println("| package | statements | covered | coverage | baseline |")
+	fmt.Println("|---|---:|---:|---:|---:|")
+	for _, e := range base {
+		c := measured[e.Pkg]
+		fmt.Printf("| %s | %d | %d | %.1f %% | %.1f %% |\n", e.Pkg, c.Total, c.Covered, percent(c), e.Values[0])
+	}
+	if *update {
+		return writeBaseline(*baseline, header, raiseCoverage(base, measured))
+	}
+	fails := checkCoverage(base, measured)
+	for _, msg := range fails {
+		fmt.Println("FAIL", msg)
+	}
+	if len(fails) > 0 {
+		return errGate
+	}
+	return nil
+}

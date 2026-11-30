@@ -3,8 +3,9 @@
 # The library supports the Go releases that are still maintained, so tests run
 # on both; lint runs on the oldest supported release (the go directive in
 # go.mod). The licenses job rejects dependencies whose license is not
-# compatible with Apache-2.0. The api job compares the exported API with the
-# latest release. Security scans live in security.yml, mutation
+# compatible with Apache-2.0. The coverage job checks the statement coverage
+# per package against .github/quality/coverage.txt, the api job compares the
+# exported API with the latest release. Security scans live in security.yml, mutation
 # testing in mutation.yml and commit message checks in commitlint.yml.
 name: CI
 
@@ -90,6 +91,31 @@ jobs:
         with:
           version: v2.15.0
           working-directory: tools/qa
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      # Statement coverage per package against the floors in
+      # .github/quality/coverage.txt; see make coverage.
+      - name: Check coverage
+        run: |
+          set -o pipefail
+          make coverage | tee coverage-report.txt
+
+      - name: Summary
+        if: always()
+        run: grep -E '^(\||FAIL)' coverage-report.txt >> "$GITHUB_STEP_SUMMARY" || true
 
   api:
     name: api compatibility
