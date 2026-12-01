@@ -53,6 +53,7 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
+          set -o pipefail
           changed=$(git diff --name-only "$BASE"...HEAD -- '*.go' ':!*_test.go')
           known=$(grep -v '^#' .github/quality/mutation.txt | awk 'NF { print $1 }')
           pkgs=$(printf '%s\n' "$changed" | xargs -r -n1 dirname | sort -u \
@@ -88,6 +89,7 @@ jobs:
       - name: List the packages of .github/quality/mutation.txt
         id: list
         run: |
+          set -o pipefail
           list=$(grep -v '^#' .github/quality/mutation.txt | awk 'NF { print $1 }' | jq -R -s -c 'split("\n") | map(select(length > 0))')
           echo "list=$list" >> "$GITHUB_OUTPUT"
 
