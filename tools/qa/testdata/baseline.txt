@@ -1,0 +1,4 @@
+# Coverage floors.
+# Second comment line.
+.      66.6
+codec  80.0
