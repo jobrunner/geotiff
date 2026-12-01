@@ -33,4 +33,5 @@ skip release-please-config.json
 skip .release-please-manifest.json
 skip scripts/apicheck.sh
 skip scripts/bench-compare.sh
+skip scripts/gate-result*.sh # decides only the aggregate result
 skip scripts/scancode_report.py

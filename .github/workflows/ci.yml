@@ -67,6 +67,9 @@ jobs:
           go -C tools/qa vet ./...
           go -C tools/qa test -count=1 ./...
 
+      - name: Test the mutation gate aggregation
+        run: bash scripts/gate-result_test.sh
+
   lint:
     name: golangci-lint
     runs-on: ubuntu-latest
