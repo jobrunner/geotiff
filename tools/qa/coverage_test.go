@@ -131,3 +131,28 @@ func TestRelativePackages(t *testing.T) {
 		t.Error("package outside the module: no error")
 	}
 }
+
+func TestGatedRoots(t *testing.T) {
+	for pkg, want := range map[string]bool{"cmd": false, "examples": false, "cmd/x": false, "examples/y": false, "cmdline": true, ".": true, "codec": true} {
+		if got := gated(pkg); got != want {
+			t.Errorf("gated(%q) = %v, want %v", pkg, got, want)
+		}
+	}
+}
+
+func TestZeroStatementPackage(t *testing.T) {
+	// decl has tests but only declarations: go test -coverprofile writes no
+	// block for it, so it is missing from the profile.
+	measured := map[string]Counts{"codec": {800, 1000}}
+	addTested(measured, []string{"codec", "decl"})
+	if c, ok := measured["decl"]; !ok || c != (Counts{}) {
+		t.Fatalf("decl: %+v, %v; want an empty measurement", c, ok)
+	}
+	if got := measured["codec"]; got != (Counts{800, 1000}) {
+		t.Errorf("codec changed to %+v", got)
+	}
+	base := []Entry{{Pkg: "codec", Values: []float64{75}}, {Pkg: "decl", Values: []float64{100}}}
+	if fails := checkCoverage(base, measured, []string{"codec", "decl"}); len(fails) != 0 {
+		t.Errorf("failures %q, want none", fails)
+	}
+}

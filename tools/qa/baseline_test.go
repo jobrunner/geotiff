@@ -42,3 +42,14 @@ func TestBaselineErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestBaselineRejectsInvalidValues(t *testing.T) {
+	dir := t.TempDir()
+	for _, v := range []string{"NaN", "Inf", "-0.1", "100.1"} {
+		p := filepath.Join(dir, "b.txt")
+		os.WriteFile(p, []byte(". "+v+"\n"), 0o644)
+		if _, _, err := readBaseline(p); err == nil {
+			t.Errorf("value %s: no error", v)
+		}
+	}
+}

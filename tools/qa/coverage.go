@@ -88,7 +88,12 @@ func percent(c Counts) float64 {
 // gated reports whether the coverage of pkg is gated: commands and examples
 // are not part of the library.
 func gated(pkg string) bool {
-	return !strings.HasPrefix(pkg, "cmd/") && !strings.HasPrefix(pkg, "examples/")
+	for _, root := range []string{"cmd", "examples"} {
+		if pkg == root || strings.HasPrefix(pkg, root+"/") {
+			return false
+		}
+	}
+	return true
 }
 
 // relativePackages converts the import paths in list (separated by white
@@ -161,6 +166,7 @@ func runCoverage(args []string) error {
 	baseline := fs.String("baseline", ".github/quality/coverage.txt", "baseline file")
 	module := fs.String("module", "github.com/jobrunner/geotiff", "module path")
 	packages := fs.String("packages", "", "every package of the module (go list ./...), to find library packages without tests")
+	tested := fs.String("tested", "", "the packages whose tests were run, to recognise packages without statements")
 	update := fs.Bool("update", false, "raise the baseline to the measurement instead of checking it")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -178,6 +184,11 @@ func runCoverage(args []string) error {
 	if err != nil {
 		return err
 	}
+	ran, err := relativePackages(*tested, *module)
+	if err != nil {
+		return err
+	}
+	addTested(measured, ran)
 	header, base, err := readBaseline(*baseline)
 	if err != nil {
 		return err
@@ -203,4 +214,15 @@ func runCoverage(args []string) error {
 		return errGate
 	}
 	return nil
+}
+
+// addTested adds an empty measurement for every package of tested that is
+// missing from measured: a package whose tests run but whose source holds
+// only declarations has no block in the coverage profile.
+func addTested(measured map[string]Counts, tested []string) {
+	for _, pkg := range tested {
+		if _, ok := measured[pkg]; !ok {
+			measured[pkg] = Counts{}
+		}
+	}
 }

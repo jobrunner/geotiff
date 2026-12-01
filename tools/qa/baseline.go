@@ -53,6 +53,11 @@ func readBaseline(path string) (header string, entries []Entry, err error) {
 			if err != nil {
 				return "", nil, fmt.Errorf("%s:%d: %w", path, n, err)
 			}
+			// A NaN floor would make every comparison false and disable
+			// the gate; floors are percentages.
+			if !(v >= 0 && v <= 100) {
+				return "", nil, fmt.Errorf("%s:%d: %s is not a percentage between 0 and 100", path, n, s)
+			}
 			e.Values = append(e.Values, v)
 		}
 		if len(entries) > 0 && len(e.Values) != len(entries[0].Values) {

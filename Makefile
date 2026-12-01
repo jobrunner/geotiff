@@ -11,6 +11,9 @@ X_EXP_VERSION         ?= v0.0.0-20261128033645-f63ec7c7eed0
 # the Apache License 2.0 (no GPL, LGPL, AGPL, SSPL or unknown licenses).
 ALLOWED_LICENSES      ?= Apache-2.0,MIT,BSD-2-Clause,BSD-3-Clause,ISC,Zlib,CC0-1.0,Unlicense,MPL-2.0
 FUZZTIME              ?= 1m
+# Packages with test files; go test -cover needs the covdata tool for the
+# others, which a toolchain downloaded through GOTOOLCHAIN may lack.
+TESTED_PACKAGES = $$(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./...)
 
 .PHONY: all test race lint vuln licenses fuzz mutation sbom apicheck coverage
 
@@ -47,7 +50,6 @@ apicheck: ## Fail on incompatible API changes since the last release without a b
 	APIDIFF_VERSION=$(X_EXP_VERSION) bash scripts/apicheck.sh
 
 coverage: ## Check the statement coverage per package against .github/quality/coverage.txt
-	go test -count=1 -skip '^TestExternalCorpus$$' -coverprofile=coverage.out \
-		$$(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./...)
+	go test -count=1 -skip '^TestExternalCorpus$$' -coverprofile=coverage.out $(TESTED_PACKAGES)
 	go -C tools/qa run . coverage -profile "$(CURDIR)/coverage.out" -baseline "$(CURDIR)/.github/quality/coverage.txt" \
-		-packages "$$(go list ./...)"
+		-packages "$$(go list ./...)" -tested "$(TESTED_PACKAGES)"
