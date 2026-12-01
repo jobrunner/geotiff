@@ -66,6 +66,7 @@ coverage: ## Check the statement coverage per package against .github/quality/co
 	$(QA) coverage $(COVERAGE_ARGS)
 
 ratchet: ## Raise the floors in .github/quality to the measurements (MUTATION_REPORTS, MUTATION_MARGIN)
+	$(if $(MUTATION_MARGIN),,$(error MUTATION_MARGIN is required))
 	$(MEASURE_COVERAGE)
 	$(QA) coverage -update $(COVERAGE_ARGS)
 	$(QA) mutation -reports "$(abspath $(MUTATION_REPORTS))" -margin $(MUTATION_MARGIN) -baseline "$(CURDIR)/.github/quality/mutation.txt"

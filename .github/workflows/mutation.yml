@@ -44,13 +44,19 @@ jobs:
           go-version-file: go.mod
           check-latest: true
 
+      # Every library package needs floors in .github/quality/mutation.txt;
+      # the package lists below are read from that file.
+      - name: Check that every library package has mutation floors
+        run: go -C tools/qa run . listed -baseline "$PWD/.github/quality/mutation.txt" -packages "$(go list ./...)"
+
       - name: Run mutation testing
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          pkgs=$(git diff --name-only "$BASE"...HEAD -- '*.go' ':!*_test.go' \
-            | xargs -r -n1 dirname | sort -u \
-            | grep -xE '\.|codec|crs|lerc|internal/ccitt|source|tile' || true)
+          changed=$(git diff --name-only "$BASE"...HEAD -- '*.go' ':!*_test.go')
+          known=$(grep -v '^#' .github/quality/mutation.txt | awk 'NF { print $1 }')
+          pkgs=$(printf '%s\n' "$changed" | xargs -r -n1 dirname | sort -u \
+            | grep -xF -f <(printf '%s\n' "$known") || [ $? -eq 1 ])
           if [ -z "$pkgs" ]; then
             echo "No library package changed."
             exit 0
@@ -66,17 +72,34 @@ jobs:
           path: mutation-*
           if-no-files-found: ignore
 
-  full:
-    name: gremlins (${{ matrix.package }})
+  packages:
+    name: packages
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'schedule' && !github.event.repository.private)
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: List the packages of .github/quality/mutation.txt
+        id: list
+        run: |
+          list=$(grep -v '^#' .github/quality/mutation.txt | awk 'NF { print $1 }' | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  full:
+    name: gremlins (${{ matrix.package }})
+    needs: packages
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        package: ['.', codec, crs, lerc, internal/ccitt, source, tile]
+        package: ${{ fromJSON(needs.packages.outputs.list) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,7 +135,7 @@ jobs:
     name: ratchet
     needs: full
     if: >-
-      always() && github.ref == 'refs/heads/main' &&
+      !cancelled() && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     runs-on: ubuntu-latest
     env:

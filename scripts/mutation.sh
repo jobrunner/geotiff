@@ -54,8 +54,9 @@ while read -r pkg eff mcov; do
 	[ "$pkg" = "." ] && name=root
 	args=("${FLAGS[@]}" -o "mutation-${name}.json")
 	if [ "$pkg" = "." ]; then
-		# The root package only: its subdirectories are separate packages.
-		args+=(-E '^(codec|crs|lerc|internal|source|tile|examples|cmd)/')
+		# The root package only: every subdirectory is a separate package
+		# or, like tools/, a separate module.
+		args+=(-E '^[^/]+/')
 	fi
 	# Thresholds go through a config file: gremlins (v0.5.1 and v0.6.0)
 	# ignores the --threshold-efficacy/--threshold-mcover flags.

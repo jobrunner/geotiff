@@ -106,7 +106,7 @@ func runMutation(args []string) error {
 		return err
 	}
 	for _, w := range warnings {
-		fmt.Fprintln(os.Stderr, "warning:", w)
+		fmt.Println("warning:", w)
 	}
 	fmt.Println("| package | efficacy floor | mutator coverage floor |")
 	fmt.Println("|---|---:|---:|")
@@ -114,4 +114,48 @@ func runMutation(args []string) error {
 		fmt.Printf("| %s | %.1f → %.1f | %.1f → %.1f |\n", e.Pkg, base[i].Values[0], e.Values[0], base[i].Values[1], e.Values[1])
 	}
 	return writeBaseline(*baseline, header, out)
+}
+
+// missingPackages returns the library packages of all (relative to the
+// module) that have no entry in base.
+func missingPackages(all []string, base []Entry) []string {
+	known := map[string]bool{}
+	for _, e := range base {
+		known[e.Pkg] = true
+	}
+	var out []string
+	for _, pkg := range all {
+		if gated(pkg) && !known[pkg] {
+			out = append(out, pkg)
+		}
+	}
+	return out
+}
+
+// runListed fails when a library package of the module has no entry in the
+// baseline file, so that every new package is mutation tested.
+func runListed(args []string) error {
+	fs := flag.NewFlagSet("listed", flag.ContinueOnError)
+	baseline := fs.String("baseline", ".github/quality/mutation.txt", "baseline file")
+	packages := fs.String("packages", "", "every package of the module (go list ./...)")
+	module := fs.String("module", "github.com/jobrunner/geotiff", "module path")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	all, err := relativePackages(*packages, *module)
+	if err != nil {
+		return err
+	}
+	_, base, err := readBaseline(*baseline)
+	if err != nil {
+		return err
+	}
+	missing := missingPackages(all, base)
+	for _, pkg := range missing {
+		fmt.Printf("FAIL %s: library package missing from %s\n", pkg, *baseline)
+	}
+	if len(missing) > 0 {
+		return errGate
+	}
+	return nil
 }

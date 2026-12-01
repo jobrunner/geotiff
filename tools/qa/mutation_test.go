@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -81,3 +82,11 @@ func TestMutationUnknownPackage(t *testing.T) {
 }
 
 func ftoa(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+func TestMissingPackages(t *testing.T) {
+	base := []Entry{{Pkg: ".", Values: []float64{68, 67}}, {Pkg: "codec", Values: []float64{82, 58}}}
+	got := missingPackages([]string{".", "codec", "raster", "cmd/geotiffinfo", "examples/pointserver"}, base)
+	if !slices.Equal(got, []string{"raster"}) {
+		t.Errorf("got %q, want [raster]", got)
+	}
+}
