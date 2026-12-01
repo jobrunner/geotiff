@@ -1,0 +1,266 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+)
+
+// Surface assigns a kind of control surface to a glob of repository paths.
+type Surface struct{ Kind, Pattern string }
+
+var surfaceKinds = map[string]bool{
+	"quality": true, "workflow": true, "qa_tool": true, "script": true, "lint": true,
+	"selection": true, "policy": true, "build": true, "fixtures": true,
+}
+
+// ParseSurfaces reads lines of the form "<kind> <glob>". Text after a "#"
+// and blank lines are ignored. An unknown kind is an error.
+func ParseSurfaces(r io.Reader) ([]Surface, error) {
+	var out []Surface
+	sc := bufio.NewScanner(r)
+	for n := 1; sc.Scan(); n++ {
+		line, _, _ := strings.Cut(sc.Text(), "#")
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		if len(f) != 2 || !surfaceKinds[f[0]] {
+			return nil, fmt.Errorf("line %d: want \"<kind> <glob>\" with a known kind", n)
+		}
+		out = append(out, Surface{Kind: f[0], Pattern: f[1]})
+	}
+	return out, sc.Err()
+}
+
+// ReadFunc returns the content of path at the revision rev.
+type ReadFunc func(rev, path string) ([]byte, error)
+
+// PolicyReport is the machine readable result of qa policy.
+type PolicyReport struct {
+	SchemaVersion int       `json:"schema_version"`
+	BaseSHA       string    `json:"base_sha"`
+	HeadSHA       string    `json:"head_sha"`
+	Findings      []Finding `json:"findings"`
+	AuthorizedBy  []string  `json:"authorized_by"`
+	Conclusion    string    `json:"conclusion"`
+}
+
+var exceptionRE = regexp.MustCompile(`//\s*nolint|#nosec|//gosec:disable`)
+var skipRE = regexp.MustCompile(`\.(Skip|Skipf|SkipNow)\(`)
+
+func surfaceKind(surfaces []Surface, p string) string {
+	for _, s := range surfaces {
+		if matchGlob(s.Pattern, p) {
+			return s.Kind
+		}
+	}
+	return ""
+}
+
+// side is one path of a change together with the effective status it has
+// on that side: 'A' for the destination of a rename or copy, 'D' for the
+// source of a rename, 'M' for the source of a copy.
+type side struct {
+	path   string
+	status byte
+}
+
+// EvaluatePolicy classifies the changes against the control surfaces.
+// Quality baselines are compared semantically, other surfaces are reported
+// as changed, and lines that add a lint or test exception to a Go file are
+// found by comparing the lines of both revisions. A nil base or head
+// content stands for a file that does not exist there.
+func EvaluatePolicy(changes []Change, read ReadFunc, surfaces []Surface, base, head string) ([]Finding, error) {
+	var out []Finding
+	for _, c := range changes {
+		var sides []side
+		switch c.Status {
+		case 'R':
+			sides = []side{{c.OldPath, 'D'}, {c.Path, 'A'}}
+		case 'C':
+			sides = []side{{c.OldPath, 'M'}, {c.Path, 'A'}}
+		default:
+			sides = []side{{c.Path, c.Status}}
+		}
+		for i, s := range sides {
+			kind := surfaceKind(surfaces, s.path)
+			switch {
+			case kind == "quality":
+				if c.Status == 'C' && i == 0 {
+					continue // the source of a copy is unchanged
+				}
+				var b, h []byte
+				var err error
+				if s.status != 'A' {
+					if b, err = read(base, s.path); err != nil {
+						return nil, err
+					}
+				}
+				if s.status != 'D' {
+					if h, err = read(head, s.path); err != nil {
+						return nil, err
+					}
+				}
+				fs, err := QualityDiff(s.path, b, h)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, fs...)
+			case kind == "fixtures":
+				if s.status != 'A' {
+					out = append(out, Finding{Path: s.path, Kind: kind, Reason: "fixture_changed", Detail: string(c.Status), NeedsAuth: true})
+				}
+			case kind != "":
+				out = append(out, Finding{Path: s.path, Kind: kind, Reason: "control_surface_changed", Detail: kind, NeedsAuth: true})
+			}
+		}
+		if c.Status == 'D' || !strings.HasSuffix(c.Path, ".go") {
+			continue
+		}
+		fs, err := exceptionFindings(c, read, base, head)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, fs...)
+	}
+	return out, nil
+}
+
+func exceptionFindings(c Change, read ReadFunc, base, head string) ([]Finding, error) {
+	var b []byte
+	if c.Status != 'A' {
+		old := c.Path
+		if c.Status == 'R' || c.Status == 'C' {
+			old = c.OldPath
+		}
+		var err error
+		if b, err = read(base, old); err != nil {
+			return nil, err
+		}
+	}
+	h, err := read(head, c.Path)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]int{}
+	for l := range strings.SplitSeq(string(b), "\n") {
+		seen[l]++
+	}
+	isTest := strings.HasSuffix(c.Path, "_test.go")
+	var out []Finding
+	for l := range strings.SplitSeq(string(h), "\n") {
+		if seen[l] > 0 {
+			seen[l]--
+			continue
+		}
+		if exceptionRE.MatchString(l) || (isTest && skipRE.MatchString(l)) {
+			out = append(out, Finding{Path: c.Path, Kind: "exception", Reason: "exception_added", Detail: strings.TrimSpace(l), NeedsAuth: true})
+		}
+	}
+	return out, nil
+}
+
+func gitShow(repo string) ReadFunc {
+	return func(rev, p string) ([]byte, error) {
+		cmd := exec.CommandContext(context.Background(), "git", "-C", repo, "show", rev+":"+p) //nolint:gosec // G204: revisions and paths come from the CI workflow and the diff
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("git show %s:%s: %w: %s", rev, p, err, strings.TrimSpace(stderr.String()))
+		}
+		if out == nil {
+			out = []byte{}
+		}
+		return out, nil
+	}
+}
+
+func escapeCell(s string) string {
+	s = strings.ReplaceAll(s, "|", `\|`)
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
+}
+
+func policyMarkdown(r PolicyReport) string {
+	var b strings.Builder
+	b.WriteString("## Policy check\n\n")
+	fmt.Fprintf(&b, "base: %s\nhead: %s\n\n", r.BaseSHA, r.HeadSHA)
+	b.WriteString("| path | kind | reason | detail | needs auth |\n|---|---|---|---|---|\n")
+	for _, f := range r.Findings {
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %t |\n", escapeCell(f.Path), escapeCell(f.Kind), escapeCell(f.Reason), escapeCell(f.Detail), f.NeedsAuth)
+	}
+	fmt.Fprintf(&b, "\nConclusion: %s\n", r.Conclusion)
+	return b.String()
+}
+
+func runPolicy(args []string) error {
+	fs := flag.NewFlagSet("policy", flag.ContinueOnError)
+	base := fs.String("base", "", "base revision (required)")
+	head := fs.String("head", "", "head revision (required)")
+	changes := fs.String("changes", "", "git diff --name-status -M -z output (required)")
+	surfaces := fs.String("surfaces", "", "surfaces file, taken from the base revision (required)")
+	out := fs.String("out", "", "file for the report as JSON (required)")
+	repo := fs.String("repo", ".", "git working directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *base == "" || *head == "" || *changes == "" || *surfaces == "" || *out == "" {
+		return errors.New("policy: -base, -head, -changes, -surfaces and -out are required")
+	}
+	cf, err := os.Open(*changes) //nolint:gosec // G304: reading the changes file named on the command line is the purpose
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cf.Close() }()
+	cs, err := ParseNameStatus(cf)
+	if err != nil {
+		return fmt.Errorf("%s: %w", *changes, err)
+	}
+	sf, err := os.Open(*surfaces) //nolint:gosec // G304: reading the surfaces file named on the command line is the purpose
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sf.Close() }()
+	ss, err := ParseSurfaces(sf)
+	if err != nil {
+		return fmt.Errorf("%s: %w", *surfaces, err)
+	}
+	findings, err := EvaluatePolicy(cs, gitShow(*repo), ss, *base, *head)
+	if err != nil {
+		return err
+	}
+	if findings == nil {
+		findings = []Finding{}
+	}
+	rep := PolicyReport{SchemaVersion: 1, BaseSHA: *base, HeadSHA: *head, Findings: findings, AuthorizedBy: []string{}, Conclusion: "success"}
+	for _, f := range findings {
+		if f.NeedsAuth {
+			rep.Conclusion = "failure"
+			break
+		}
+	}
+	data, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(*out, append(data, '\n'), 0o600); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(os.Stdout, policyMarkdown(rep)); err != nil {
+		return err
+	}
+	if rep.Conclusion == "failure" {
+		return errGate
+	}
+	return nil
+}

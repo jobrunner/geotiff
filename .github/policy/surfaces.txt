@@ -1,0 +1,20 @@
+# Control surfaces: files that steer or weaken the CI quality gates.
+# Format: <kind> <glob>, one per line; text after "#" is ignored.
+# Kinds: quality workflow qa_tool script lint selection policy build fixtures.
+# The first matching line wins. "qa policy" reads this file from the base
+# revision of a pull request, so a pull request cannot edit its own rules.
+quality   .github/quality/coverage.txt
+quality   .github/quality/mutation.txt
+quality   .github/quality/bench.txt
+selection .github/quality/mutation-select.txt
+policy    .github/policy/**
+policy    .github/zizmor.yml
+policy    .github/dependabot.yml
+workflow  .github/workflows/**
+qa_tool   tools/qa/**
+script    scripts/**
+build     Makefile
+lint      .golangci.yml
+lint      .commitlintrc.yml
+fixtures  testdata/**
+fixtures  **/testdata/**
