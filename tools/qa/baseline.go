@@ -20,11 +20,11 @@ type Entry struct {
 // "<package> <value>..." with the same number of values each, and blank
 // lines are ignored.
 func readBaseline(path string) (header string, entries []Entry, err error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // G304: reading the baseline named on the command line is the purpose
 	if err != nil {
 		return "", nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var hdr strings.Builder
 	seen := map[string]bool{}
 	sc := bufio.NewScanner(f)
@@ -80,5 +80,5 @@ func writeBaseline(path, header string, entries []Entry) error {
 		}
 		b.WriteString("\n")
 	}
-	return os.WriteFile(path, []byte(b.String()), 0o644)
+	return os.WriteFile(path, []byte(b.String()), 0o600)
 }
