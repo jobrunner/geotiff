@@ -49,5 +49,5 @@ apicheck: ## Fail on incompatible API changes since the last release without a b
 coverage: ## Check the statement coverage per package against .github/quality/coverage.txt
 	go test -count=1 -skip '^TestExternalCorpus$$' -coverprofile=coverage.out \
 		$$(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./...)
-	go -C tools/qa run . coverage -profile $(CURDIR)/coverage.out -baseline $(CURDIR)/.github/quality/coverage.txt \
+	go -C tools/qa run . coverage -profile "$(CURDIR)/coverage.out" -baseline "$(CURDIR)/.github/quality/coverage.txt" \
 		-packages "$$(go list ./...)"
