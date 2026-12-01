@@ -6,8 +6,8 @@
 //	qa coverage -profile coverage.out -baseline .github/quality/coverage.txt [-update]
 //	qa mutation -baseline .github/quality/mutation.txt -reports DIR -margin N
 //	qa listed -baseline .github/quality/mutation.txt -packages "$(go list ./...)"
-//	qa select -changes FILE -rules .github/quality/mutation-select.txt -baseline .github/quality/mutation.txt [-module DIR] -out FILE
-//	qa policy -base SHA -head SHA -changes FILE -surfaces FILE -out FILE [-repo DIR]
+//	qa select -changes FILE [-rules .github/quality/mutation-select.txt] [-baseline .github/quality/mutation.txt] [-module DIR] -out FILE
+//	qa policy -base SHA -head SHA -changes FILE -surfaces FILE -authorizers FILE -reviews FILE -out FILE [-repo DIR]
 //	qa bench -base bench-base.txt -head bench-head.txt -config .github/quality/bench.txt
 //
 // Each subcommand documents its flags with -h. A gate that fails exits with

@@ -15,9 +15,10 @@
 #   - Values from events and API responses reach the shell only through env
 #     and are validated (digits, lowercase hex) before use.
 #
-# Every failure after the check run was created completes it with the
-# conclusion failure ("evaluator error"); a failure before that leaves no
-# check run, and the required check stays pending.
+# Every failure or cancellation after the check run was created completes
+# it with the conclusion failure ("evaluator error", "evaluator cancelled");
+# a failure before that leaves no check run, and the required check stays
+# pending.
 name: Policy
 
 on:
@@ -55,8 +56,15 @@ jobs:
 
       # pull_request_target names the pull request. workflow_run carries only
       # the head commit of the reviewed pull request; the open pull request
-      # with that head is looked up. Either way the pull request is read
-      # again, and the check goes on its current head commit.
+      # into main with that head is looked up. Either way the pull request is
+      # read again, and the check goes on its current head commit.
+      #
+      # Several open pull requests into main can share a head commit. A
+      # lookup by commit could then pick the wrong one and leave a stale
+      # result on the other, so that case is decided as a failure: the check
+      # run is created and completed as "ambiguous pull request".
+      #
+      # Output mode: skip (no check run), ambiguous or evaluate.
       - name: Determine the pull request
         id: pr
         env:
@@ -67,7 +75,33 @@ jobs:
           RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
+          shopt -s inherit_errexit
           hex='^([0-9a-f]{40}|[0-9a-f]{64})$'
+          num='^[1-9][0-9]*$'
+          # The open pull requests into main whose head is commit $1, one
+          # number per line in ascending order.
+          prs_for() {
+            local found m
+            found=$(gh api --paginate --slurp "repos/${REPO}/commits/${1}/pulls" |
+              jq -r --arg h "$1" '[.[][] | select(.state == "open" and .head.sha == $h and .base.ref == "main") | .number] | unique | .[]') || return 1
+            while IFS= read -r m; do
+              if [ -n "$m" ] && ! [[ "$m" =~ $num ]]; then
+                echo "::error::pull request number is not a positive integer" >&2
+                return 1
+              fi
+            done <<< "$found"
+            printf '%s\n' "$found"
+          }
+          ambiguous() {
+            local list
+            list=$(printf '%s\n' "$2" | sed 's/^/#/' | paste -sd ',' - | sed 's/,/, /g')
+            echo "Several open pull requests into main share the head commit ${1}: ${list}."
+            {
+              echo "mode=ambiguous"
+              echo "head=${1}"
+              echo "prs=${list}"
+            } >> "$GITHUB_OUTPUT"
+          }
           case "$EVENT" in
             pull_request_target)
               n="$EVENT_PR"
@@ -77,20 +111,25 @@ jobs:
                 echo "::error::workflow_run head_sha is not a lowercase hex commit id"
                 exit 1
               fi
-              n=$(gh api --paginate --slurp "repos/${REPO}/commits/${RUN_HEAD}/pulls" |
-                jq -r --arg h "$RUN_HEAD" '[.[][] | select(.state == "open" and .head.sha == $h)] | first | .number // empty')
-              if [ -z "$n" ]; then
-                echo "No open pull request has the head commit ${RUN_HEAD}; nothing to evaluate."
-                echo "proceed=false" >> "$GITHUB_OUTPUT"
+              matches=$(prs_for "$RUN_HEAD")
+              count=$(printf '%s\n' "$matches" | awk 'NF { c++ } END { print c + 0 }')
+              if [ "$count" -eq 0 ]; then
+                echo "No open pull request into main has the head commit ${RUN_HEAD}; nothing to evaluate."
+                echo "mode=skip" >> "$GITHUB_OUTPUT"
                 exit 0
               fi
+              if [ "$count" -gt 1 ]; then
+                ambiguous "$RUN_HEAD" "$matches"
+                exit 0
+              fi
+              n="$matches"
               ;;
             *)
               echo "::error::unexpected event"
               exit 1
               ;;
           esac
-          if ! [[ "$n" =~ ^[1-9][0-9]*$ ]]; then
+          if ! [[ "$n" =~ $num ]]; then
             echo "::error::pull request number is not a positive integer"
             exit 1
           fi
@@ -100,22 +139,32 @@ jobs:
           head=$(jq -r '.head.sha' "$RUNNER_TEMP/pr.json")
           if [ "$state" != "open" ] || [ "$base_ref" != "main" ]; then
             echo "Pull request #${n} is not open or does not target main; nothing to evaluate."
-            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! [[ "$head" =~ $hex ]]; then
             echo "::error::head.sha of pull request #${n} is not a lowercase hex commit id"
             exit 1
           fi
+          matches=$(prs_for "$head")
+          if [[ $'\n'"${matches}"$'\n' != *$'\n'"${n}"$'\n'* ]]; then
+            echo "::error::pull request #${n} is not listed for its head commit ${head}"
+            exit 1
+          fi
+          count=$(printf '%s\n' "$matches" | awk 'NF { c++ } END { print c + 0 }')
+          if [ "$count" -gt 1 ]; then
+            ambiguous "$head" "$matches"
+            exit 0
+          fi
           {
-            echo "proceed=true"
+            echo "mode=evaluate"
             echo "number=${n}"
             echo "head=${head}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Create the check run
         id: check
-        if: steps.pr.outputs.proceed == 'true'
+        if: steps.pr.outputs.mode == 'evaluate' || steps.pr.outputs.mode == 'ambiguous'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -135,10 +184,30 @@ jobs:
           fi
           echo "id=${id}" >> "$GITHUB_OUTPUT"
 
+      - name: Complete the check run for an ambiguous pull request
+        if: steps.pr.outputs.mode == 'ambiguous'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          CHECK_ID: ${{ steps.check.outputs.id }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          PRS: ${{ steps.pr.outputs.prs }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$CHECK_ID" =~ ^[1-9][0-9]*$ ]] || ! [[ "$HEAD_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || ! [[ "$PRS" =~ ^#[1-9][0-9]*(,\ #[1-9][0-9]*)+$ ]]; then
+            echo "::error::invalid check run id, head commit or pull request list"
+            exit 1
+          fi
+          jq -n \
+            --arg summary "Multiple open pull requests targeting main share head commit ${HEAD_SHA} (${PRS}). Close all but one." \
+            '{status: "completed", conclusion: "failure", output: {title: "ambiguous pull request", summary: $summary}}' \
+            > "$RUNNER_TEMP/check-ambiguous.json"
+          gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$RUNNER_TEMP/check-ambiguous.json" --silent
+
       # main, not the base commit of the event: the required checks are
       # strict, so a pull request must be up to date with main to merge.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.pr.outputs.proceed == 'true'
+        if: steps.pr.outputs.mode == 'evaluate'
         with:
           ref: main
           token: ${{ steps.app-token.outputs.token }}
@@ -146,7 +215,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Go
-        if: steps.pr.outputs.proceed == 'true'
+        if: steps.pr.outputs.mode == 'evaluate'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tools/qa/go.mod
@@ -157,7 +226,7 @@ jobs:
       # checked out. The credentials are passed to this one command through
       # the environment and are not stored in .git/config.
       - name: Fetch the head commit
-        if: steps.pr.outputs.proceed == 'true'
+        if: steps.pr.outputs.mode == 'evaluate'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}
@@ -182,7 +251,7 @@ jobs:
 
       - name: Collect the changes and reviews
         id: inputs
-        if: steps.pr.outputs.proceed == 'true'
+        if: steps.pr.outputs.mode == 'evaluate'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -200,14 +269,16 @@ jobs:
           gh api --paginate --slurp "repos/${REPO}/pulls/${PR_NUMBER}/reviews" > "$RUNNER_TEMP/policy/reviews.json"
           echo "base=${base}" >> "$GITHUB_OUTPUT"
 
-      # The evaluator and its rules come from the main checkout. GOTOOLCHAIN
+      # The evaluator and its rules come from the main checkout. Its output
+      # quotes paths and content of the pull request, so it goes to the step
+      # summary and the check run, not to the log. GOTOOLCHAIN
       # and GOFLAGS keep go from downloading a toolchain or changing go.mod.
       # The evaluator is built first and then run: go run reports every
       # non-zero exit of the program, and its own build errors, as status 1,
       # which would read as a failed gate instead of an evaluator error.
       - name: Evaluate the policy
         id: evaluate
-        if: steps.pr.outputs.proceed == 'true'
+        if: steps.pr.outputs.mode == 'evaluate'
         env:
           GOTOOLCHAIN: local
           GOFLAGS: -mod=readonly
@@ -227,20 +298,25 @@ jobs:
             -reviews "$dir/reviews.json" \
             -out "$dir/policy-report.json" \
             -repo "$GITHUB_WORKSPACE" \
-            > "$dir/summary.md" || status=$?
-          cat "$dir/summary.md"
-          cat "$dir/summary.md" >> "$GITHUB_STEP_SUMMARY"
+            > "$dir/summary.md" 2> "$dir/stderr.txt" || status=$?
           case "$status" in
             0) echo "conclusion=success" >> "$GITHUB_OUTPUT" ;;
             1) echo "conclusion=failure" >> "$GITHUB_OUTPUT" ;;
             *)
+              # The message can quote paths and content of the pull request;
+              # workflow commands are disabled while it is printed.
+              token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+              echo "::stop-commands::${token}"
+              cat "$dir/stderr.txt"
+              echo "::${token}::"
               echo "::error::qa policy exited with status ${status}"
               exit "$status"
               ;;
           esac
+          cat "$dir/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Complete the check run
-        if: steps.pr.outputs.proceed == 'true'
+        if: steps.pr.outputs.mode == 'evaluate'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -267,17 +343,26 @@ jobs:
           gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$dir/check.json" --silent
 
       - name: Complete the check run after an error
-        if: failure() && steps.check.outputs.id != ''
+        if: (failure() || cancelled()) && steps.check.outputs.id != ''
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
           CHECK_ID: ${{ steps.check.outputs.id }}
+          JOB_STATUS: ${{ job.status }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          if [ "$JOB_STATUS" = "cancelled" ]; then
+            title="evaluator cancelled"
+            summary="The policy evaluation was cancelled. The log is in ${RUN_URL}."
+          else
+            title="evaluator error"
+            summary="The policy evaluator failed. The log is in ${RUN_URL}."
+          fi
           jq -n \
-            --arg summary "The policy evaluator failed. The log is in ${RUN_URL}." \
-            '{status: "completed", conclusion: "failure", output: {title: "evaluator error", summary: $summary}}' \
+            --arg title "$title" \
+            --arg summary "$summary" \
+            '{status: "completed", conclusion: "failure", output: {title: $title, summary: $summary}}' \
             > "$RUNNER_TEMP/check-error.json"
           gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$RUNNER_TEMP/check-error.json" --silent
 

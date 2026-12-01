@@ -36,13 +36,18 @@ func TestPolicyWorkflowInvariants(t *testing.T) {
 	policy := string(data)
 	lines := strings.Split(policy, "\n")
 
-	for _, want := range []string{"permissions: {}", "environment: ci-controller"} {
+	// The last entry keeps the lookup of pull requests by head commit
+	// restricted to pull requests into main.
+	for _, want := range []string{"permissions: {}", "environment: ci-controller", `.base.ref == "main"`} {
 		if !strings.Contains(policy, want) {
 			t.Errorf("policy.yml: %q is missing", want)
 		}
 	}
 	if strings.Contains(policy, "ref: ${{ github.event.pull_request.head") {
 		t.Error("policy.yml: a ref points to the pull request head")
+	}
+	if strings.Contains(policy, "github.head_ref") {
+		t.Error("policy.yml: uses github.head_ref")
 	}
 
 	checkouts := 0
@@ -73,6 +78,9 @@ func TestPolicyWorkflowInvariants(t *testing.T) {
 			body := strings.Join(append([]string{l}, block(lines, i, indent(l))...), "\n")
 			if !strings.Contains(body, "set -euo pipefail") {
 				t.Errorf("policy.yml: run at line %d lacks set -euo pipefail", i+1)
+			}
+			if strings.Contains(body, "${{") {
+				t.Errorf("policy.yml: run at line %d expands an expression; pass it through env", i+1)
 			}
 		}
 	}
