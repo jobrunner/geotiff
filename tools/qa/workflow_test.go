@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -100,5 +101,64 @@ func TestPolicyWorkflowInvariants(t *testing.T) {
 	}
 	if !strings.Contains(trigger, "permissions: {}") {
 		t.Error("policy-trigger.yml: \"permissions: {}\" is missing")
+	}
+}
+
+// TestReleaseSecretsInEnvironment is a tripwire: every job that reads the
+// release app secrets must run in the environment release, whose deployment
+// branches are restricted to main, so that a pull request branch cannot read
+// them. It reads the workflow files as plain text.
+func TestReleaseSecretsInEnvironment(t *testing.T) {
+	files, err := filepath.Glob("../../.github/workflows/*.yml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflow files found: %v", err)
+	}
+	found := 0
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := filepath.Base(f)
+		if strings.Contains(string(data), "secrets.RELEASE_PLEASE_APP_ID") {
+			t.Errorf("%s: references the unused secret RELEASE_PLEASE_APP_ID", name)
+		}
+		lines := strings.Split(string(data), "\n")
+		for i, l := range lines {
+			if l != "jobs:" {
+				continue
+			}
+			// Jobs are the keys one level below "jobs:".
+			var job string
+			var body []string
+			flush := func() {
+				text := strings.Join(body, "\n")
+				if job == "" || !strings.Contains(text, "secrets.RELEASE_PLEASE_APP_") {
+					return
+				}
+				found++
+				has := false
+				for _, b := range body {
+					if indent(b) == 4 && strings.TrimSpace(b) == "environment: release" {
+						has = true
+					}
+				}
+				if !has {
+					t.Errorf("%s: job %s reads secrets.RELEASE_PLEASE_APP_* without environment: release", name, job)
+				}
+			}
+			for _, b := range block(lines, i, 0) {
+				if indent(b) == 2 && strings.HasSuffix(strings.TrimSpace(b), ":") && !strings.HasPrefix(strings.TrimSpace(b), "#") {
+					flush()
+					job, body = strings.TrimSuffix(strings.TrimSpace(b), ":"), nil
+					continue
+				}
+				body = append(body, b)
+			}
+			flush()
+		}
+	}
+	if found == 0 {
+		t.Error("no job reads secrets.RELEASE_PLEASE_APP_*; the test no longer checks anything")
 	}
 }

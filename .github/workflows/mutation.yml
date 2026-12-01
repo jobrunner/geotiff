@@ -225,6 +225,8 @@ jobs:
       !cancelled() && needs.full.result != 'skipped' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     runs-on: ubuntu-latest
+    # Holds the app secrets, restricted to main.
+    environment: release
     env:
       # Points below the measurement for the mutation floors: the largest
       # run-to-run spread measured, see .github/quality/mutation.txt.

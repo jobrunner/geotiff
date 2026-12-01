@@ -8,10 +8,11 @@
 # release; release.yml then attaches the SBOM.
 #
 # The token comes from a GitHub App (secrets RELEASE_PLEASE_APP_CLIENT_ID and
-# RELEASE_PLEASE_APP_PRIVATE_KEY). Pull requests and releases created with the
-# default GITHUB_TOKEN do not trigger workflows, so the release pull request
-# would never receive its required checks and release.yml would not run. The
-# permission inputs narrow the token to what release-please needs.
+# RELEASE_PLEASE_APP_PRIVATE_KEY of the environment release). Pull requests
+# and releases created with the default GITHUB_TOKEN do not trigger workflows,
+# so the release pull request would never receive its required checks and
+# release.yml would not run. The permission inputs narrow the token to what
+# release-please needs.
 name: Release Please
 
 on:
@@ -30,6 +31,10 @@ jobs:
   release-please:
     name: release-please
     runs-on: ubuntu-latest
+    # The app secrets live in this environment, restricted to main. The
+    # environment must exist with both secrets before this change merges,
+    # otherwise the job fails.
+    environment: release
     steps:
       - name: Create GitHub App token
         id: app-token
