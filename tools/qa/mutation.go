@@ -22,7 +22,7 @@ type MutationReport struct {
 
 func readMutationReport(path string) (MutationReport, error) {
 	var r MutationReport
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: reading the reports of the given directory is the purpose
 	if err != nil {
 		return r, err
 	}
