@@ -44,6 +44,11 @@ func TestPolicyWorkflowInvariants(t *testing.T) {
 			t.Errorf("policy.yml: %q is missing", want)
 		}
 	}
+	// Runs for the same head commit cancel each other, whichever event
+	// started them.
+	if !strings.Contains(policy, "group: policy-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}") {
+		t.Error("policy.yml: the concurrency group is not the head commit")
+	}
 	if strings.Contains(policy, "ref: ${{ github.event.pull_request.head") {
 		t.Error("policy.yml: a ref points to the pull request head")
 	}
@@ -160,5 +165,42 @@ func TestReleaseSecretsInEnvironment(t *testing.T) {
 	}
 	if found == 0 {
 		t.Error("no job reads secrets.RELEASE_PLEASE_APP_*; the test no longer checks anything")
+	}
+}
+
+// TestGateTripwire checks that the jobs which run tests of the pull request
+// before they evaluate a gate end with a step that fails when the run
+// changed a tracked file of the gates. It reads the workflow files as
+// plain text.
+func TestGateTripwire(t *testing.T) {
+	const tripwire = "git diff --exit-code -- .github/quality tools/qa scripts Makefile"
+	for file, job := range map[string]string{"ci.yml": "coverage", "bench.yml": "bench"} {
+		data, err := os.ReadFile("../../.github/workflows/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(data), "\n")
+		var steps [][]string
+		for i, l := range lines {
+			if l != "  "+job+":" {
+				continue
+			}
+			for _, b := range block(lines, i, 2) {
+				if strings.HasPrefix(b, "      - ") {
+					steps = append(steps, nil)
+				}
+				if len(steps) > 0 {
+					steps[len(steps)-1] = append(steps[len(steps)-1], b)
+				}
+			}
+		}
+		if len(steps) == 0 {
+			t.Errorf("%s: job %s has no steps", file, job)
+			continue
+		}
+		last := strings.Join(steps[len(steps)-1], "\n")
+		if !strings.Contains(last, tripwire) || !strings.Contains(last, "set -euo pipefail") || strings.Contains(last, "if:") {
+			t.Errorf("%s: the last step of job %s is not the tripwire:\n%s", file, job, last)
+		}
 	}
 }

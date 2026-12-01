@@ -6,10 +6,14 @@
 # mints a token of the controller app, which posts the check run `policy`.
 # It therefore never executes content of the pull request:
 #
-#   - The checkout is main. pull_request_target and workflow_run always run
-#     the workflow file of the default branch, so the pull request cannot
-#     change this file, the evaluator in tools/qa or the rules in
-#     .github/policy for its own evaluation.
+#   - The checkout is main. pull_request_target runs the workflow file of
+#     the base branch of the pull request, workflow_run that of the default
+#     branch. Only a run from main can use the environment ci-controller,
+#     so a pull request into another branch cannot obtain the controller
+#     key, and a check posted by another integration does not satisfy the
+#     required check policy. The pull request therefore cannot change this
+#     file, the evaluator in tools/qa or the rules in .github/policy for
+#     its own evaluation.
 #   - The head commit is fetched as git objects only and is never checked
 #     out. qa policy reads its blobs with git show and git ls-tree.
 #   - Values from events and API responses reach the shell only through env
@@ -30,8 +34,10 @@ on:
 
 permissions: {}
 
+# Grouped by head commit for both events, so that a review event cancels
+# an older run for the same commit and nothing else.
 concurrency:
-  group: policy-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}
+  group: policy-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
   cancel-in-progress: true
 
 jobs:

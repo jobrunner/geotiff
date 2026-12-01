@@ -1,3 +1,8 @@
+# Format: <full|skip> <glob>, one per line; text after "#" is ignored.
+# The first matching line wins. A glob without "/" matches the base name
+# at any depth: *.md matches README.md and docs/x.md, NOTICE matches
+# both NOTICE and lerc/NOTICE.
+#
 # full: changes that alter how mutation testing measures
 full go.mod
 full go.sum
@@ -35,3 +40,6 @@ skip scripts/apicheck.sh
 skip scripts/bench-compare.sh
 skip scripts/gate-result*.sh # decides only the aggregate result
 skip scripts/scancode_report.py
+# read only by examples/pointserver, which is not mutation tested
+skip examples/pointserver/data/**
+skip examples/pointserver/web/**

@@ -40,6 +40,8 @@ func TestSelect(t *testing.T) {
 		{"go_mod", []Change{{'M', "go.mod", ""}}, mutationPkgs, true, "rule_full"},
 		{"qa_tool", []Change{{'M', "tools/qa/bench.go", ""}}, mutationPkgs, true, "rule_full"},
 		{"docs_only", []Change{{'M', "README.md", ""}}, []string{}, false, "rule_skip"},
+		{"pointserver_data", []Change{{'M', "examples/pointserver/data/fetch-tree-species.sh", ""}}, []string{}, false, "rule_skip"},
+		{"pointserver_web", []Change{{'M', "examples/pointserver/web/index.html", ""}}, []string{}, false, "rule_skip"},
 		{"deleted_test", []Change{{'D', "codec/c_test.go", ""}}, []string{"codec"}, false, "test_changed"},
 		{"rename_across_packages", []Change{{'R', "testdata/gdal/x", "lerc/testdata/x"}}, []string{".", "codec", "lerc", "tile"}, false, "fixture_consumer"},
 		{"not_mutation_package", []Change{{'M', "cmd/x/main.go", ""}}, []string{}, false, "not_mutation_package"},
