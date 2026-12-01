@@ -141,7 +141,7 @@ jobs:
     env:
       # Points below the measurement for the mutation floors: the largest
       # run-to-run spread measured, see .github/quality/mutation.txt.
-      MUTATION_MARGIN: CALIBRATION_PENDING
+      MUTATION_MARGIN: 0
       PR_BRANCH: bot/quality-ratchet
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
