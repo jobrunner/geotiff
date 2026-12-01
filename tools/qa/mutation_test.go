@@ -90,3 +90,24 @@ func TestMissingPackages(t *testing.T) {
 		t.Errorf("got %q, want [raster]", got)
 	}
 }
+
+func TestRatchetRejectsWrongValueCount(t *testing.T) {
+	dir := t.TempDir()
+	writeReport(t, dir, "codec", 90, 80)
+	if _, _, err := ratchetAll([]Entry{{Pkg: "codec", Values: []float64{82}}}, dir, 0); err == nil || !strings.Contains(err.Error(), "codec") {
+		t.Errorf("entry with one value: error %v, want one naming codec", err)
+	}
+}
+
+func TestMutationRejectsInvalidMargin(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "m.txt")
+	os.WriteFile(p, []byte("codec 82 58\n"), 0o644)
+	for _, m := range []string{"NaN", "-1", "+Inf"} {
+		if err := runMutation([]string{"-baseline", p, "-reports", t.TempDir(), "-margin", m}); err == nil {
+			t.Errorf("-margin %s: no error", m)
+		}
+	}
+	if got, _ := os.ReadFile(p); string(got) != "codec 82 58\n" {
+		t.Errorf("baseline changed to %q", got)
+	}
+}

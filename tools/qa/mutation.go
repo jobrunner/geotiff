@@ -70,6 +70,9 @@ func ratchetAll(base []Entry, dir string, margin float64) ([]Entry, []string, er
 	var warnings []string
 	out := make([]Entry, len(base))
 	for i, e := range base {
+		if len(e.Values) != 2 {
+			return nil, nil, fmt.Errorf("%s: want a test efficacy and a mutator coverage floor, got %d values", e.Pkg, len(e.Values))
+		}
 		r, err := readMutationReport(filepath.Join(dir, reportName(e.Pkg)))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -94,8 +97,10 @@ func runMutation(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *margin < 0 {
-		return errors.New("mutation: -margin is required")
+	// The default -1 marks a missing flag; NaN and infinite margins would
+	// write invalid floors.
+	if !(*margin >= 0 && *margin <= 100) {
+		return errors.New("mutation: -margin is required and must be between 0 and 100")
 	}
 	header, base, err := readBaseline(*baseline)
 	if err != nil {
