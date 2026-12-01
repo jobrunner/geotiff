@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -27,26 +29,56 @@ type Review struct {
 // reviews in input order.
 func ParseReviews(r io.Reader) ([]Review, error) {
 	var items []json.RawMessage
-	if err := json.NewDecoder(r).Decode(&items); err != nil {
+	dec := json.NewDecoder(r)
+	if err := dec.Decode(&items); err != nil {
 		return nil, fmt.Errorf("reviews: %w", err)
 	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("reviews: trailing data after the JSON value (use gh api --paginate --slurp)")
+	}
 	out := []Review{}
-	for _, it := range items {
-		if bytes.HasPrefix(bytes.TrimSpace(it), []byte("[")) {
-			var page []Review
-			if err := json.Unmarshal(it, &page); err != nil {
-				return nil, fmt.Errorf("reviews: %w", err)
-			}
-			out = append(out, page...)
-			continue
+	one := func(raw json.RawMessage) error {
+		if string(bytes.TrimSpace(raw)) == "null" {
+			return errors.New("reviews: null entry")
 		}
 		var rv Review
-		if err := json.Unmarshal(it, &rv); err != nil {
-			return nil, fmt.Errorf("reviews: %w", err)
+		if err := json.Unmarshal(raw, &rv); err != nil {
+			return fmt.Errorf("reviews: %w", err)
 		}
 		out = append(out, rv)
+		return nil
+	}
+	for _, it := range items {
+		if !bytes.HasPrefix(bytes.TrimSpace(it), []byte("[")) {
+			if err := one(it); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		var page []json.RawMessage
+		if err := json.Unmarshal(it, &page); err != nil {
+			return nil, fmt.Errorf("reviews: %w", err)
+		}
+		for _, raw := range page {
+			if err := one(raw); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return out, nil
+}
+
+var loginRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+
+// asciiLower folds ASCII letters only, so that no other character can
+// match a login by Unicode case folding.
+func asciiLower(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, s)
 }
 
 // ParseAuthorizers reads one GitHub login per line. Text after a "#" and
@@ -60,6 +92,9 @@ func ParseAuthorizers(r io.Reader) ([]string, error) {
 		switch len(f) {
 		case 0:
 		case 1:
+			if !loginRE.MatchString(f[0]) {
+				return nil, fmt.Errorf("line %d: %q is not a GitHub login", n, f[0])
+			}
 			out = append(out, f[0])
 		default:
 			return nil, fmt.Errorf("line %d: want one login per line", n)
@@ -85,14 +120,14 @@ func Authorized(reviews []Review, headSHA string, authorizers []string) []string
 		if r.SubmittedAt.IsZero() {
 			continue
 		}
-		k := strings.ToLower(r.User.Login)
+		k := asciiLower(r.User.Login)
 		if p, ok := last[k]; !ok || !r.SubmittedAt.Before(p.SubmittedAt) {
 			last[k] = r
 		}
 	}
 	out := []string{}
 	for _, a := range authorizers {
-		if r, ok := last[strings.ToLower(a)]; ok && r.State == "APPROVED" && r.CommitID == headSHA && !slices.Contains(out, a) {
+		if r, ok := last[asciiLower(a)]; ok && r.State == "APPROVED" && r.CommitID == headSHA && !slices.Contains(out, a) {
 			out = append(out, a)
 		}
 	}

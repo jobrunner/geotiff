@@ -67,6 +67,11 @@ func TestParseReviews(t *testing.T) {
 		{"invalid", "{not json", 0, true},
 		{"empty_input", "", 0, true},
 		{"object", one, 0, true},
+		{"unslurped_pages", "[" + one + "][" + two + "]", 0, true},
+		{"trailing_garbage", "[] x", 0, true},
+		{"null_page", "[[" + one + "],null]", 0, true},
+		{"null_item", "[null]", 0, true},
+		{"null_in_page", "[[null]]", 0, true},
 		{"bad_time", `[{"submitted_at":"yesterday"}]`, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -105,5 +110,33 @@ func TestRepoAuthorizersFile(t *testing.T) {
 	got, err := ParseAuthorizers(f)
 	if err != nil || !reflect.DeepEqual(got, []string{"jobrunner"}) {
 		t.Errorf("%v %v", got, err)
+	}
+}
+
+func TestSlurpedLaterPageRevokes(t *testing.T) {
+	in := `[[{"user":{"login":"jobrunner"},"state":"APPROVED","commit_id":"` + headSHA + `","submitted_at":"2026-12-01T10:00:00Z"}],
+[{"user":{"login":"jobrunner"},"state":"CHANGES_REQUESTED","commit_id":"` + headSHA + `","submitted_at":"2026-12-01T11:00:00Z"}]]`
+	rs, err := ParseReviews(strings.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Authorized(rs, headSHA, []string{"jobrunner"}); len(got) != 0 {
+		t.Errorf("got %v", got)
+	}
+}
+
+func TestParseAuthorizersInvalidLogin(t *testing.T) {
+	for _, l := range []string{"@jobrunner", "jobrunner[bot]", "-x", strings.Repeat("a", 40), "jö"} {
+		if _, err := ParseAuthorizers(strings.NewReader(l + "\n")); err == nil {
+			t.Errorf("%q accepted", l)
+		}
+	}
+}
+
+func TestAuthorizedNonASCIILoginNeverMatches(t *testing.T) {
+	// U+212A KELVIN SIGN folds to "k" under Unicode case folding.
+	got := Authorized([]Review{rev("\u212Aate", "APPROVED", headSHA, 1)}, headSHA, []string{"kate"})
+	if len(got) != 0 {
+		t.Errorf("got %v", got)
 	}
 }
