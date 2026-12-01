@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -135,7 +136,9 @@ func compareBench(base, head map[string][]Sample, cfg BenchConfig) (report strin
 		if hb > bb*(1+cfg.BytesTolerancePct/100) {
 			failures = append(failures, fmt.Sprintf("%s: B/op %.0f → %.0f (more than %.1f %%)", n, bb, hb, cfg.BytesTolerancePct))
 		}
-		if cfg.TimeBlocking && dt > cfg.TimeTolerancePct {
+		// Compared like B/op, against the scaled base: dt carries rounding
+		// errors (a rise of exactly 12 % gives 12.000000000000014).
+		if cfg.TimeBlocking && ht > bt*(1+cfg.TimeTolerancePct/100) {
 			failures = append(failures, fmt.Sprintf("%s: ns/op %+.1f %% (more than %.1f %%)", n, dt, cfg.TimeTolerancePct))
 		}
 	}
@@ -159,9 +162,9 @@ func readBenchConfig(path string) (BenchConfig, error) {
 		}
 		switch k, v := fields[0], fields[1]; k {
 		case "bytes-tolerance-pct":
-			cfg.BytesTolerancePct, err = strconv.ParseFloat(v, 64)
+			cfg.BytesTolerancePct, err = parseTolerance(v)
 		case "time-tolerance-pct":
-			cfg.TimeTolerancePct, err = strconv.ParseFloat(v, 64)
+			cfg.TimeTolerancePct, err = parseTolerance(v)
 		case "time-blocking":
 			cfg.TimeBlocking, err = strconv.ParseBool(v)
 		case "exclude":
@@ -174,6 +177,20 @@ func readBenchConfig(path string) (BenchConfig, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// parseTolerance parses a tolerance in percent. NaN would make every
+// comparison false and disable the check; negative or infinite values are
+// configuration errors as well.
+func parseTolerance(v string) (float64, error) {
+	t, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return 0, err
+	}
+	if !(t >= 0 && !math.IsInf(t, 1)) {
+		return 0, fmt.Errorf("tolerance %s is not a finite, non-negative percentage", v)
+	}
+	return t, nil
 }
 
 // runBench compares two files of benchmark output.
@@ -199,6 +216,11 @@ func runBench(args []string) error {
 		_ = f.Close()
 		if err != nil {
 			return err
+		}
+		// An empty side would turn every benchmark into "new" or "removed"
+		// and pass the gate without a comparison.
+		if len(sides[i]) == 0 {
+			return fmt.Errorf("%s holds no benchmark results", p)
 		}
 	}
 	report, fails := compareBench(sides[0], sides[1], cfg)

@@ -34,7 +34,7 @@ git worktree add --quiet --detach "$tmp/base" "$base_ref"
 # has benchmarks and lists package directory and binary in $tmp/SIDE.pkgs,
 # separated by NUL bytes, so that paths may contain spaces.
 build() {
-	local side=$1 tree=$2 pkgs pkg dir bin
+	local side=$1 tree=$2 pkgs pkg dir bin list
 	: > "$tmp/$side.pkgs"
 	# A separate assignment, so that a failing go list stops the script;
 	# inside the for list its status would be ignored.
@@ -43,7 +43,12 @@ build() {
 		dir=$(cd "$tree" && go list -f '{{.Dir}}' "$pkg")
 		bin="$tmp/$side-$(echo "$pkg" | tr '/.' '__').test"
 		(cd "$tree" && go test -c -o "$bin" "$pkg") > /dev/null
-		if [ -x "$bin" ] && [ -n "$("$bin" -test.list '^Benchmark')" ]; then
+		# go test -c writes no binary for a package without test files.
+		[ -x "$bin" ] || continue
+		# A separate assignment, so that a failing listing stops the script;
+		# run in the package directory like the measured runs.
+		list=$(cd "$dir" && "$bin" -test.list '^Benchmark')
+		if [ -n "$list" ]; then
 			printf '%s\0%s\0' "$dir" "$bin" >> "$tmp/$side.pkgs"
 		fi
 	done

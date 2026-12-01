@@ -137,3 +137,40 @@ func TestReadBenchConfig(t *testing.T) {
 		t.Error("unknown key: no error")
 	}
 }
+
+func TestTimeAtToleranceBoundary(t *testing.T) {
+	cfg := BenchConfig{BytesTolerancePct: 1, TimeTolerancePct: 12, TimeBlocking: true}
+	_, fails := compareBench(map[string][]Sample{g4: samples("ns", 1000)}, map[string][]Sample{g4: samples("ns", 1120)}, cfg)
+	if len(fails) != 0 {
+		t.Errorf("rise of exactly 12 %%: failures %q, want none", fails)
+	}
+	_, fails = compareBench(map[string][]Sample{g4: samples("ns", 1000)}, map[string][]Sample{g4: samples("ns", 1121)}, cfg)
+	if len(fails) != 1 {
+		t.Errorf("rise of 12.1 %%: failures %q, want one", fails)
+	}
+}
+
+func TestBenchConfigRejectsInvalidTolerances(t *testing.T) {
+	p := t.TempDir() + "/bench.txt"
+	for _, line := range []string{"bytes-tolerance-pct NaN", "time-tolerance-pct +Inf", "bytes-tolerance-pct -1"} {
+		os.WriteFile(p, []byte(line+"\n"), 0o644)
+		if _, err := readBenchConfig(p); err == nil {
+			t.Errorf("%q: no error", line)
+		}
+	}
+}
+
+func TestRunBenchRejectsEmptySide(t *testing.T) {
+	dir := t.TempDir()
+	cfg := dir + "/bench.txt"
+	os.WriteFile(cfg, []byte("bytes-tolerance-pct 1\ntime-tolerance-pct 12\n"), 0o644)
+	full := dir + "/full.txt"
+	os.WriteFile(full, []byte("pkg: example.org/p\nBenchmarkX-2  10  100 ns/op  0 B/op  0 allocs/op\n"), 0o644)
+	empty := dir + "/empty.txt"
+	os.WriteFile(empty, nil, 0o644)
+	for _, pair := range [][2]string{{empty, empty}, {empty, full}, {full, empty}} {
+		if err := runBench([]string{"-base", pair[0], "-head", pair[1], "-config", cfg}); err == nil {
+			t.Errorf("base %s, head %s: no error", pair[0], pair[1])
+		}
+	}
+}
