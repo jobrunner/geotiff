@@ -135,7 +135,7 @@ jobs:
     name: ratchet
     needs: full
     if: >-
-      !cancelled() && github.ref == 'refs/heads/main' &&
+      !cancelled() && needs.full.result != 'skipped' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     runs-on: ubuntu-latest
     env:
