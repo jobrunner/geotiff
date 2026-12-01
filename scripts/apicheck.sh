@@ -33,7 +33,7 @@ cd "$root"
 base=${1:-}
 if [ -z "$base" ]; then
 	if ! base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null); then
-		echo "no release tag yet, nothing to compare"
+		echo "::notice::no release tag yet, nothing to compare"
 		exit 0
 	fi
 fi
