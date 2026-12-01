@@ -167,7 +167,7 @@ func paramEqual(a, b any) bool {
 	key := func(l []any) []string {
 		out := make([]string, len(l))
 		for i, e := range l {
-			out[i] = fmt.Sprint(e)
+			out[i] = fmt.Sprintf("%T:%v", e, e)
 		}
 		slices.Sort(out)
 		return out

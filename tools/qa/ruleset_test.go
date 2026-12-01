@@ -276,6 +276,15 @@ func TestParamEqual(t *testing.T) {
 	if paramEqual([]any{"merge", "merge"}, []any{"merge", "squash"}) {
 		t.Error("different multisets are equal")
 	}
+	if paramEqual([]any{"1"}, []any{1.0}) {
+		t.Error(`["1"] equals [1]`)
+	}
+	if paramEqual([]any{true}, []any{"true"}) {
+		t.Error(`[true] equals ["true"]`)
+	}
+	if paramEqual([]any{nil}, []any{"<nil>"}) {
+		t.Error(`[null] equals ["<nil>"]`)
+	}
 	if paramEqual([]any{map[string]any{"a": 1.0}}, []any{map[string]any{"a": 2.0}}) {
 		t.Error("different objects are equal")
 	}
