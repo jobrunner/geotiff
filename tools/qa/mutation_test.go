@@ -111,3 +111,22 @@ func TestMutationRejectsInvalidMargin(t *testing.T) {
 		t.Errorf("baseline changed to %q", got)
 	}
 }
+
+func TestRatchetIgnoresInvalidReport(t *testing.T) {
+	dir := t.TempDir()
+	writeReport(t, dir, "codec", 120, 80)
+	writeReport(t, dir, "crs", 90, -1)
+	base := []Entry{{Pkg: "codec", Values: []float64{82, 58}}, {Pkg: "crs", Values: []float64{83, 90}}}
+	got, warnings, err := ratchetAll(base, dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range got {
+		if e.Values[0] != base[i].Values[0] || e.Values[1] != base[i].Values[1] {
+			t.Errorf("%s: floors %v, want unchanged %v", e.Pkg, e.Values, base[i].Values)
+		}
+	}
+	if len(warnings) != 2 {
+		t.Errorf("warnings %q, want two", warnings)
+	}
+}

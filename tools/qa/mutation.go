@@ -80,6 +80,9 @@ func ratchetAll(base []Entry, dir string, margin float64) ([]Entry, []string, er
 			out[i] = e
 		case err != nil:
 			return nil, nil, err
+		case !validPercent(r.TestEfficacy) || !validPercent(r.MutationsCoverage):
+			warnings = append(warnings, fmt.Sprintf("%s: report values %v and %v are not percentages, floors unchanged", e.Pkg, r.TestEfficacy, r.MutationsCoverage))
+			out[i] = e
 		default:
 			out[i] = ratchetMutation(e, r, margin)
 		}
@@ -163,4 +166,10 @@ func runListed(args []string) error {
 		return errGate
 	}
 	return nil
+}
+
+// validPercent reports whether v is a percentage between 0 and 100; NaN is
+// not.
+func validPercent(v float64) bool {
+	return v >= 0 && v <= 100
 }
