@@ -31,6 +31,17 @@ expect 1 success skipped '["codec"]'
 expect 1 success failure '["codec"]'
 expect 1 success cancelled '["codec"]'
 expect 1 failure skipped '[]'
+expect 1 cancelled skipped '[]'
+expect 1 skipped skipped '[]'
+expect 1 success success ''
+
+# Called directly with the wrong number of arguments: usage error.
+total=$((total + 1))
+bash "$here/gate-result.sh" success skipped >/dev/null 2>&1
+if [ $? -ne 2 ]; then
+  failed=$((failed + 1))
+  echo "FAIL: gate-result.sh with two arguments did not exit 2"
+fi
 
 if [ "$failed" -ne 0 ]; then
   echo "not ok $((total - failed))/$total"

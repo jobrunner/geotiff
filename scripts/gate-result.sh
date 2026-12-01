@@ -17,6 +17,7 @@ gate_result() {
   local select=$1 run=$2 list=$3
   echo "select: $select, run: $run, packages: $list"
   [ "$select" = success ] || return 1
+  [ -n "$list" ] || return 1 # no list output: fail closed
   [ "$run" = success ] && return 0
   [ "$run" = skipped ] && [ "$list" = '[]' ] && return 0
   return 1

@@ -71,14 +71,18 @@ jobs:
             -baseline "$PWD/.github/quality/mutation.txt" \
             -module "$PWD" \
             -out "$PWD/selection.json" \
-            > packages.txt 2> decisions.md
+            > packages.txt 2> decisions.md || {
+            cat decisions.md
+            exit 1
+          }
           cat decisions.md
           {
             echo "### Mutation selection"
             echo
             cat decisions.md
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "list=$(jq -R -s -c 'split("\n") | map(select(length > 0))' packages.txt)" >> "$GITHUB_OUTPUT"
+          list=$(jq -R -s -c 'split("\n") | map(select(length > 0))' packages.txt)
+          echo "list=$list" >> "$GITHUB_OUTPUT"
           echo "full=$(jq -r '.full' selection.json)" >> "$GITHUB_OUTPUT"
 
       - name: Upload the selection
@@ -120,7 +124,10 @@ jobs:
         if: always()
         env:
           PKG: ${{ matrix.package }}
-        run: echo "name=$(echo "$PKG" | tr './' 'r-')" >> "$GITHUB_OUTPUT"
+        run: |
+          name=$(echo "$PKG" | tr '/' '-')
+          [ "$PKG" = "." ] && name=root
+          echo "name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Upload report
         if: always()
