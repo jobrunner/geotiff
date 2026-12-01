@@ -1,19 +1,26 @@
-# Mutation testing floors per package, read by scripts/mutation.sh:
+# Mutation testing floors per package, read by scripts/mutation.sh and the
+# workflow .github/workflows/mutation.yml:
 # <package> <min test efficacy> <min mutator coverage>, both in percent.
 # Test efficacy is killed / (killed + lived), mutator coverage is
 # (killed + lived) / all mutants. A package below a floor fails its
-# gremlins job. The floors sit a few points below the last measurement to
-# absorb run-to-run noise; raise them when tests improve.
+# gremlins job; every library package needs a line here.
 #
-# Last measured (2026-11-28, gremlins v0.6.0): root 70.6/69.3, codec
-# 84.9/60.4, crs 85.6/92.2, internal/ccitt 78.8/94.9, source 71.0/87.9,
-# tile 70.6/96.3; lerc 95.3/96.4 (2026-11-30). The remaining lerc mutants
-# are equivalent: limits that cannot be reached or checks whose failure
-# ends in the same error.
-.              68 67
-codec          82 58
-crs            83 90
-lerc           92 93
-internal/ccitt 76 92
-source         68 85
-tile           68 94
+# The floors only rise: after each full run on main, the ratchet job sets
+# them to the measured value rounded down to a whole percent, minus
+# MUTATION_MARGIN (mutation.yml), and opens a pull request. Lowering a
+# floor is a deliberate change of this file, with the reason in the commit
+# message.
+#
+# Calibration (2026-12-01, gremlins v0.6.0, ubuntu-latest): three full runs
+# on main (46540371535, 46544639281, 46548173360) gave identical values for
+# every package: root 75.05/75.90, codec 82.49/70.75, crs 85.63/92.36,
+# internal/ccitt 78.83/94.87, lerc 95.32/96.37, source 80.26/89.41, tile
+# 72.65/98.64. The largest run-to-run spread is 0.00, so MUTATION_MARGIN
+# is 0; rounding down leaves less than one point of headroom.
+.               75.0  75.0
+codec           82.0  70.0
+crs             85.0  92.0
+lerc            95.0  96.0
+internal/ccitt  78.0  94.0
+source          80.0  89.0
+tile            72.0  98.0

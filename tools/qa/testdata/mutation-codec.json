@@ -1,0 +1,18 @@
+{
+  "go_module": "github.com/jobrunner/geotiff",
+  "test_efficacy": 82.48945147679325,
+  "mutations_coverage": 70.74626865671641,
+  "mutants_total": 474,
+  "mutants_killed": 391,
+  "mutants_lived": 83,
+  "mutants_not_viable": 0,
+  "mutants_not_covered": 196,
+  "elapsed_time": 155.857238291,
+  "mutator_statistics": {
+    "arithmetic_base": 284,
+    "conditionals_negation": 196,
+    "conditionals_boundary": 100,
+    "increment_decrement": 43,
+    "invert_negatives": 48
+  }
+}

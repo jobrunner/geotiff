@@ -4,6 +4,8 @@
 //
 //	qa breaking < messages
 //	qa coverage -profile coverage.out -baseline .github/quality/coverage.txt [-update]
+//	qa mutation -baseline .github/quality/mutation.txt -reports DIR -margin N
+//	qa listed -baseline .github/quality/mutation.txt -packages "$(go list ./...)"
 //
 // Each subcommand documents its flags with -h. A gate that fails exits with
 // status 1; a usage or input error exits with status 2.
@@ -22,11 +24,13 @@ var errGate = errors.New("gate failed")
 var commands = map[string]func(args []string) error{
 	"breaking": runBreaking,
 	"coverage": runCoverage,
+	"listed":   runListed,
+	"mutation": runMutation,
 }
 
 func main() {
 	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: qa breaking|coverage [flags]")
+		fmt.Fprintln(os.Stderr, "usage: qa breaking|coverage|listed|mutation [flags]")
 		os.Exit(2)
 	}
 	err := commands[os.Args[1]](os.Args[2:])
