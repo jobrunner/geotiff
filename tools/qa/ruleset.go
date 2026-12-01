@@ -43,16 +43,18 @@ func checkIntegration(c map[string]any) (float64, bool) {
 	return v, ok
 }
 
-func checkMap(params map[string]any) (map[string]map[string]any, error) {
+// checkMap groups the required status checks by context. The entries of one
+// context are kept together so that duplicates are not masked.
+func checkMap(params map[string]any) (map[string][]map[string]any, error) {
 	list, _ := params["required_status_checks"].([]any)
-	out := map[string]map[string]any{}
+	out := map[string][]map[string]any{}
 	for _, e := range list {
 		m, ok := e.(map[string]any)
 		ctx, _ := m["context"].(string)
 		if !ok || ctx == "" {
 			return nil, errors.New("required_status_checks: entry without context")
 		}
-		out[ctx] = m
+		out[ctx] = append(out[ctx], m)
 	}
 	return out, nil
 }
@@ -71,6 +73,9 @@ func RulesetDrift(want, got []byte) ([]string, error) {
 	w, err := parseRuleset(want)
 	if err != nil {
 		return nil, fmt.Errorf("want: %w", err)
+	}
+	if w.Name == "" || w.Target == "" || w.Rules == nil {
+		return nil, errors.New("want: name, target and rules are required")
 	}
 	g, err := parseRuleset(got)
 	if err != nil {
@@ -93,14 +98,21 @@ func RulesetDrift(want, got []byte) ([]string, error) {
 		diffs = append(diffs, "bypass_actors differ")
 	}
 
+	// A rule type must occur once: with a duplicate, the first entry could
+	// hide a weaker second one.
 	gotRules := map[string]rulesetRule{}
 	for _, r := range g.Rules {
-		if _, dup := gotRules[r.Type]; !dup {
-			gotRules[r.Type] = r
+		if _, dup := gotRules[r.Type]; dup {
+			diffs = append(diffs, "duplicate rule "+r.Type)
+			continue
 		}
+		gotRules[r.Type] = r
 	}
 	wantTypes := map[string]bool{}
 	for _, wr := range w.Rules {
+		if wantTypes[wr.Type] {
+			return nil, fmt.Errorf("want: duplicate rule %s", wr.Type)
+		}
 		wantTypes[wr.Type] = true
 		gr, ok := gotRules[wr.Type]
 		if !ok {
@@ -111,7 +123,7 @@ func RulesetDrift(want, got []byte) ([]string, error) {
 			if k == "required_status_checks" {
 				continue
 			}
-			if !reflect.DeepEqual(wv, gr.Parameters[k]) {
+			if !paramEqual(wv, gr.Parameters[k]) {
 				diffs = append(diffs, fmt.Sprintf("rule %s: parameter %s differs", wr.Type, k))
 			}
 		}
@@ -132,6 +144,37 @@ func RulesetDrift(want, got []byte) ([]string, error) {
 	return diffs, nil
 }
 
+// paramEqual compares two parameter values. A list of scalars, such as
+// allowed_merge_methods, is a set: its order carries no meaning and GitHub
+// does not keep it stable. Everything else is compared as decoded JSON.
+func paramEqual(a, b any) bool {
+	la, aok := a.([]any)
+	lb, bok := b.([]any)
+	if !aok || !bok {
+		return reflect.DeepEqual(a, b)
+	}
+	if len(la) != len(lb) {
+		return false
+	}
+	for _, l := range [][]any{la, lb} {
+		for _, e := range l {
+			switch e.(type) {
+			case map[string]any, []any:
+				return reflect.DeepEqual(la, lb)
+			}
+		}
+	}
+	key := func(l []any) []string {
+		out := make([]string, len(l))
+		for i, e := range l {
+			out[i] = fmt.Sprint(e)
+		}
+		slices.Sort(out)
+		return out
+	}
+	return slices.Equal(key(la), key(lb))
+}
+
 func checkDrift(want, got map[string]any) ([]string, error) {
 	wc, err := checkMap(want)
 	if err != nil {
@@ -142,16 +185,26 @@ func checkDrift(want, got map[string]any) ([]string, error) {
 		return nil, fmt.Errorf("got: %w", err)
 	}
 	var diffs []string
-	for ctx, w := range wc {
-		g, ok := gc[ctx]
+	for ctx, ws := range wc {
+		if len(ws) > 1 {
+			return nil, fmt.Errorf("want: duplicate required check %s", ctx)
+		}
+		w := ws[0]
+		gs, ok := gc[ctx]
 		if !ok {
 			diffs = append(diffs, "missing required check "+ctx)
 			continue
 		}
+		if len(gs) > 1 {
+			diffs = append(diffs, "duplicate required check "+ctx)
+		}
 		wid, wok := checkIntegration(w)
-		gid, gok := checkIntegration(g)
-		if wok && (!gok || wid != gid) {
-			diffs = append(diffs, fmt.Sprintf("check %s not bound to integration %.0f", ctx, wid))
+		for _, g := range gs {
+			gid, gok := checkIntegration(g)
+			if wok && (!gok || wid != gid) {
+				diffs = append(diffs, fmt.Sprintf("check %s not bound to integration %.0f", ctx, wid))
+				break
+			}
 		}
 	}
 	for ctx := range gc {

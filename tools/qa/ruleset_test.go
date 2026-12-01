@@ -139,6 +139,13 @@ func TestRulesetDrift(t *testing.T) {
 		{"conditions", mutate(func(m map[string]any) {
 			m["conditions"] = map[string]any{"ref_name": map[string]any{"include": []any{"refs/heads/x"}, "exclude": []any{}}}
 		}), []string{"conditions differ"}},
+		{"duplicate check hides unbound entry", mutate(func(m map[string]any) {
+			p := checksOf(t, m)
+			p["required_status_checks"] = append([]any{map[string]any{"context": "coverage"}}, p["required_status_checks"].([]any)...)
+		}), []string{"check coverage not bound to integration 15368", "duplicate required check coverage"}},
+		{"duplicate rule", mutate(func(m map[string]any) {
+			m["rules"] = append(m["rules"].([]any), map[string]any{"type": "deletion"})
+		}), []string{"duplicate rule deletion"}},
 		{"missing rule", mutate(func(m map[string]any) { dropRule(m, "deletion") }), []string{"missing rule deletion"}},
 		{"unexpected rule", mutate(func(m map[string]any) {
 			m["rules"] = append(m["rules"].([]any), map[string]any{"type": "required_signatures"})
@@ -228,5 +235,48 @@ func TestRunRuleset(t *testing.T) {
 	}
 	if err := runRuleset([]string{"-want", want, "-got", "nonexistent.json"}); err == nil || err == errGate {
 		t.Errorf("unreadable: err = %v", err)
+	}
+}
+
+func TestRulesetDriftWantErrors(t *testing.T) {
+	live := readTestFile(t, "testdata/ruleset/got.json")
+	shipped := rulesetDoc(t, readTestFile(t, "../../.github/policy/ruleset.json"))
+	withChecks := func(extra any) []byte {
+		m := rulesetDoc(t, encodeDoc(t, shipped))
+		p := checksOf(t, m)
+		p["required_status_checks"] = append(p["required_status_checks"].([]any), extra)
+		return encodeDoc(t, m)
+	}
+	dupRule := rulesetDoc(t, encodeDoc(t, shipped))
+	dupRule["rules"] = append(dupRule["rules"].([]any), map[string]any{"type": "deletion"})
+	tests := map[string][]byte{
+		"empty object":     []byte("{}"),
+		"null":             []byte("null"),
+		"no rules":         []byte(`{"name":"x","target":"branch"}`),
+		"non-object check": withChecks("coverage"),
+		"duplicate check":  withChecks(map[string]any{"context": "coverage", "integration_id": 15368}),
+		"duplicate rule":   encodeDoc(t, dupRule),
+	}
+	for name, want := range tests {
+		t.Run(name, func(t *testing.T) {
+			if d, err := RulesetDrift(want, live); err == nil {
+				t.Errorf("no error, differences %q", d)
+			}
+		})
+	}
+}
+
+func TestParamEqual(t *testing.T) {
+	if !paramEqual([]any{"merge", "squash"}, []any{"squash", "merge"}) {
+		t.Error("scalar lists in another order differ")
+	}
+	if paramEqual([]any{"merge"}, []any{"merge", "squash"}) {
+		t.Error("lists of different length are equal")
+	}
+	if paramEqual([]any{"merge", "merge"}, []any{"merge", "squash"}) {
+		t.Error("different multisets are equal")
+	}
+	if paramEqual([]any{map[string]any{"a": 1.0}}, []any{map[string]any{"a": 2.0}}) {
+		t.Error("different objects are equal")
 	}
 }
