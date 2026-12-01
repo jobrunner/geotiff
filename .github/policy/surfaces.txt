@@ -3,6 +3,8 @@
 # Kinds: quality workflow qa_tool script lint selection policy build fixtures.
 # The first matching line wins. "qa policy" reads this file from the base
 # revision of a pull request, so a pull request cannot edit its own rules.
+# A glob without "/" matches the base name at any depth: NOTICE matches
+# both NOTICE and lerc/NOTICE.
 quality   .github/quality/coverage.txt
 quality   .github/quality/mutation.txt
 quality   .github/quality/bench.txt
@@ -10,6 +12,9 @@ selection .github/quality/mutation-select.txt
 policy    .github/policy/**
 policy    .github/zizmor.yml
 policy    .github/dependabot.yml
+policy    licensing_test.go
+policy    LICENSES/**
+policy    NOTICE
 workflow  .github/workflows/**
 workflow  .github/actions/**
 qa_tool   tools/qa/**

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -127,6 +129,8 @@ func TestRulesetDrift(t *testing.T) {
 		{"bypass actors", mutate(func(m map[string]any) {
 			m["bypass_actors"] = []any{map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}}
 		}), []string{"bypass_actors differ"}},
+		{"bypass actors key missing", mutate(func(m map[string]any) { delete(m, "bypass_actors") }), []string{"bypass_actors missing"}},
+		{"bypass actors null", mutate(func(m map[string]any) { m["bypass_actors"] = nil }), []string{"bypass_actors missing"}},
 		{"strict policy off", mutate(func(m map[string]any) {
 			checksOf(t, m)["strict_required_status_checks_policy"] = false
 		}), []string{"rule required_status_checks: parameter strict_required_status_checks_policy differs"}},
@@ -224,17 +228,29 @@ func TestShippedRuleset(t *testing.T) {
 
 func TestRunRuleset(t *testing.T) {
 	want := "../../.github/policy/ruleset.json"
-	if err := runRuleset([]string{"-want", want, "-got", want}); err != nil {
+	var out bytes.Buffer
+	if err := runRuleset([]string{"-want", want, "-got", want}, &out); err != nil {
 		t.Errorf("matching: %v", err)
 	}
-	if err := runRuleset([]string{"-want", want, "-got", "testdata/ruleset/got.json"}); err != errGate {
+	if out.String() != "ruleset matches\n" {
+		t.Errorf("matching: output %q", out.String())
+	}
+	out.Reset()
+	if err := runRuleset([]string{"-want", want, "-got", "testdata/ruleset/got.json"}, &out); err != errGate {
 		t.Errorf("drift: err = %v, want errGate", err)
 	}
-	if err := runRuleset([]string{"-want", want}); err == nil || err == errGate {
+	if lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n"); len(lines) != 15 || lines[0] != "check SBOM not bound to integration 15368" {
+		t.Errorf("drift: output %q", out.String())
+	}
+	out.Reset()
+	if err := runRuleset([]string{"-want", want}, &out); err == nil || err == errGate {
 		t.Errorf("missing -got: err = %v", err)
 	}
-	if err := runRuleset([]string{"-want", want, "-got", "nonexistent.json"}); err == nil || err == errGate {
+	if err := runRuleset([]string{"-want", want, "-got", "nonexistent.json"}, &out); err == nil || err == errGate {
 		t.Errorf("unreadable: err = %v", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("errors: output %q", out.String())
 	}
 }
 

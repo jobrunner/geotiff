@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"reflect"
 	"slices"
@@ -29,9 +30,6 @@ func parseRuleset(b []byte) (*rulesetFile, error) {
 	var d rulesetFile
 	if err := json.Unmarshal(b, &d); err != nil {
 		return nil, err
-	}
-	if d.Bypass == nil {
-		d.Bypass = []any{}
 	}
 	return &d, nil
 }
@@ -63,7 +61,8 @@ func checkMap(params map[string]any) (map[string][]map[string]any, error) {
 // with the ruleset as returned by the GitHub API (got) and returns the
 // differences as sorted, readable lines; none means no drift.
 //
-// Name, target, enforcement, conditions and bypass_actors must be equal.
+// Name, target, enforcement, conditions and bypass_actors must be equal;
+// a got without bypass_actors, or with null, is drift.
 // For every rule of want, got must have a rule of the same type whose
 // parameters named in want are equal; required status checks are compared
 // as a set by context, including their integration_id. Fields and
@@ -73,6 +72,9 @@ func RulesetDrift(want, got []byte) ([]string, error) {
 	w, err := parseRuleset(want)
 	if err != nil {
 		return nil, fmt.Errorf("want: %w", err)
+	}
+	if w.Bypass == nil {
+		w.Bypass = []any{}
 	}
 	if w.Name == "" || w.Target == "" || w.Rules == nil {
 		return nil, errors.New("want: name, target and rules are required")
@@ -94,7 +96,12 @@ func RulesetDrift(want, got []byte) ([]string, error) {
 	if !reflect.DeepEqual(w.Conditions, g.Conditions) {
 		diffs = append(diffs, "conditions differ")
 	}
-	if !reflect.DeepEqual(w.Bypass, g.Bypass) {
+	// A missing or null bypass_actors is not read as an empty list: the
+	// live ruleset always carries the field, so its absence is a change.
+	switch {
+	case g.Bypass == nil:
+		diffs = append(diffs, "bypass_actors missing")
+	case !reflect.DeepEqual(w.Bypass, g.Bypass):
 		diffs = append(diffs, "bypass_actors differ")
 	}
 
@@ -215,7 +222,8 @@ func checkDrift(want, got map[string]any) ([]string, error) {
 	return diffs, nil
 }
 
-func runRuleset(args []string) error {
+// runRuleset writes the result to stdout.
+func runRuleset(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("ruleset", flag.ContinueOnError)
 	want := fs.String("want", "", "desired ruleset as JSON (required)")
 	got := fs.String("got", "", "live ruleset as JSON from gh api repos/OWNER/REPO/rulesets/ID (required)")
@@ -241,11 +249,13 @@ func runRuleset(args []string) error {
 		return fmt.Errorf("ruleset: %w", err)
 	}
 	if len(diffs) == 0 {
-		fmt.Println("ruleset matches")
-		return nil
+		_, err := fmt.Fprintln(stdout, "ruleset matches")
+		return err
 	}
 	for _, d := range diffs {
-		fmt.Println(d)
+		if _, err := fmt.Fprintln(stdout, d); err != nil {
+			return err
+		}
 	}
 	return errGate
 }

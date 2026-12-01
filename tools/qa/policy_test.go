@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -163,6 +164,33 @@ func TestEvaluatePolicy(t *testing.T) {
 		{"rename_quality", []Change{{'R', "x.txt", ".github/quality/coverage.txt"}},
 			map[string]string{"B:.github/quality/coverage.txt": "a 1\n", "H:x.txt": "a 1\n"},
 			[]string{"file_removed"}, true, false},
+		{"gomod_require_bump", []Change{{'M', "go.mod", ""}},
+			map[string]string{"B:go.mod": "module m\n\nrequire x.org/a v1.0.0\n", "H:go.mod": "module m\n\nrequire x.org/a v1.1.0\n"},
+			nil, false, false},
+		{"gomod_require_block_bump", []Change{{'M', "go.mod", ""}},
+			map[string]string{"B:go.mod": "module m\n\nrequire (\n\tx.org/a v1.0.0\n)\n", "H:go.mod": "module m\n\nrequire (\n\tx.org/a v1.1.0\n\tx.org/b v0.1.0\n)\ngo 1.26\n"},
+			nil, false, false},
+		{"gomod_replace_added", []Change{{'M', "go.mod", ""}},
+			map[string]string{"B:go.mod": "module m\n", "H:go.mod": "module m\n\nreplace x.org/a => ../a\n"},
+			[]string{"exception_added"}, true, false},
+		{"gomod_toolchain_added", []Change{{'M', "go.mod", ""}},
+			map[string]string{"B:go.mod": "module m\n", "H:go.mod": "module m\ntoolchain go1.26.1\n"},
+			[]string{"exception_added"}, true, false},
+		{"gomod_directives_added", []Change{{'A', "sub/go.mod", ""}},
+			map[string]string{"H:sub/go.mod": "module m\nexclude x.org/a v1.0.0\nretract v0.1.0\ngodebug default=go1.20\ntool x.org/t\n"},
+			[]string{"exception_added", "exception_added", "exception_added", "exception_added"}, true, false},
+		{"gomod_replace_block_added", []Change{{'M', "go.mod", ""}},
+			map[string]string{"B:go.mod": "module m\n", "H:go.mod": "module m\nreplace (\n\tx.org/a => ../a\n)\n"},
+			[]string{"exception_added", "exception_added"}, true, false},
+		{"gomod_entry_in_existing_block", []Change{{'M', "go.mod", ""}},
+			map[string]string{"B:go.mod": "module m\ngodebug (\n\tpanicnil=1\n)\n", "H:go.mod": "module m\ngodebug (\n\tpanicnil=1\n\thttp2client=0\n)\n"},
+			[]string{"exception_added"}, true, false},
+		{"gomod_replace_kept", []Change{{'M', "go.mod", ""}},
+			map[string]string{"B:go.mod": "module m\nreplace x.org/a => ../a\nrequire x.org/b v1.0.0\n", "H:go.mod": "module m\nreplace x.org/a => ../a\nrequire x.org/b v1.2.0\n"},
+			nil, false, false},
+		{"gomod_lookalike_not_go_mod", []Change{{'M', "docs/go.mod.txt", ""}},
+			map[string]string{"B:docs/go.mod.txt": "a\n", "H:docs/go.mod.txt": "replace x => y\n"},
+			nil, false, false},
 		{"read_error", []Change{{'M', "codec/lzw.go", ""}}, map[string]string{}, nil, false, true},
 	}
 	for _, tt := range tests {
@@ -280,7 +308,8 @@ func TestRunPolicyGit(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "report.json")
 			auth, reviews := authFiles(t, "JobRunner", tc.approve, head)
 
-			err := runPolicy([]string{"-repo", dir, "-base", base, "-head", head, "-changes", changes, "-surfaces", surf, "-out", out, "-authorizers", auth, "-reviews", reviews})
+			var summary bytes.Buffer
+			err := runPolicy([]string{"-repo", dir, "-base", base, "-head", head, "-changes", changes, "-surfaces", surf, "-out", out, "-authorizers", auth, "-reviews", reviews}, &summary)
 			if tc.wantGate != errors.Is(err, errGate) || (!tc.wantGate && err != nil) {
 				t.Fatalf("err = %v", err)
 			}
@@ -301,6 +330,9 @@ func TestRunPolicyGit(t *testing.T) {
 			}
 			if len(tc.authorized) == 0 && !strings.Contains(string(data), `"authorized_by": []`) {
 				t.Errorf("authorized_by not []: %s", data)
+			}
+			if summary.String() != policyMarkdown(rep) || !strings.Contains(summary.String(), "Conclusion: "+tc.conclusion+"\n") {
+				t.Errorf("summary %q", summary.String())
 			}
 		})
 	}
@@ -339,9 +371,13 @@ func TestRunPolicyGitSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth, reviews := authFiles(t, "", "", head)
-	err := runPolicy([]string{"-repo", dir, "-base", base, "-head", head, "-changes", changes, "-surfaces", surf, "-out", out, "-authorizers", auth, "-reviews", reviews})
+	var summary bytes.Buffer
+	err := runPolicy([]string{"-repo", dir, "-base", base, "-head", head, "-changes", changes, "-surfaces", surf, "-out", out, "-authorizers", auth, "-reviews", reviews}, &summary)
 	if !errors.Is(err, errGate) {
 		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(summary.String(), "symlink_changed") {
+		t.Errorf("summary %q", summary.String())
 	}
 	data, rerr := os.ReadFile(out) //nolint:gosec // G304: path built by the test
 	if rerr != nil || !strings.Contains(string(data), "symlink_changed") || !strings.Contains(string(data), "testdata/impl.txt") {
@@ -351,26 +387,27 @@ func TestRunPolicyGitSymlink(t *testing.T) {
 
 func TestRunPolicyErrors(t *testing.T) {
 	sha := strings.Repeat("a", 40)
-	err := runPolicy([]string{"-base", "a"})
+	var stdout bytes.Buffer
+	err := runPolicy([]string{"-base", "a"}, &stdout)
 	if err == nil || errors.Is(err, errGate) {
 		t.Errorf("want usage error, got %v", err)
 	}
-	err = runPolicy([]string{"-base", "a", "-head", "b", "-changes", "x", "-surfaces", "y", "-out", "z", "-authorizers", "a", "-reviews", "r"})
+	err = runPolicy([]string{"-base", "a", "-head", "b", "-changes", "x", "-surfaces", "y", "-out", "z", "-authorizers", "a", "-reviews", "r"}, &stdout)
 	if err == nil || !strings.Contains(err.Error(), "hex") {
 		t.Errorf("want hex error, got %v", err)
 	}
-	err = runPolicy([]string{"-base", sha, "-head", sha, "-changes", "x", "-surfaces", "y", "-out", "z", "-authorizers", "a", "-reviews", "r", "extra"})
+	err = runPolicy([]string{"-base", sha, "-head", sha, "-changes", "x", "-surfaces", "y", "-out", "z", "-authorizers", "a", "-reviews", "r", "extra"}, &stdout)
 	if err == nil || !strings.Contains(err.Error(), "unexpected") {
 		t.Errorf("want positional error, got %v", err)
 	}
-	err = runPolicy([]string{"-base", sha, "-head", sha, "-changes", "/nonexistent", "-surfaces", "/nonexistent", "-out", "/nonexistent/x", "-authorizers", "/nonexistent", "-reviews", "/nonexistent"})
+	err = runPolicy([]string{"-base", sha, "-head", sha, "-changes", "/nonexistent", "-surfaces", "/nonexistent", "-out", "/nonexistent/x", "-authorizers", "/nonexistent", "-reviews", "/nonexistent"}, &stdout)
 	if err == nil || errors.Is(err, errGate) {
 		t.Errorf("want read error, got %v", err)
 	}
 	for _, miss := range []string{"-authorizers", "-reviews"} {
 		args := []string{"-base", sha, "-head", sha, "-changes", "x", "-surfaces", "y", "-out", "z", "-authorizers", "a", "-reviews", "r"}
 		i := slices.Index(args, miss)
-		err = runPolicy(slices.Delete(args, i, i+2))
+		err = runPolicy(slices.Delete(args, i, i+2), &stdout)
 		if err == nil || !strings.Contains(err.Error(), "required") {
 			t.Errorf("missing %s: want required error, got %v", miss, err)
 		}
@@ -389,12 +426,15 @@ func TestRunPolicyErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth, reviews := authFiles(t, "", "", sha)
-	err = runPolicy([]string{"-repo", dir, "-base", sha, "-head", sha, "-changes", changes, "-surfaces", surf, "-out", out, "-authorizers", auth, "-reviews", reviews})
+	err = runPolicy([]string{"-repo", dir, "-base", sha, "-head", sha, "-changes", changes, "-surfaces", surf, "-out", out, "-authorizers", auth, "-reviews", reviews}, &stdout)
 	if err == nil || errors.Is(err, errGate) {
 		t.Errorf("want git error, got %v", err)
 	}
 	if _, serr := os.Stat(out); serr == nil {
 		t.Error("report written despite error")
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("output despite errors: %q", stdout.String())
 	}
 }
 
@@ -408,7 +448,13 @@ func TestRepoSurfacesFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for p, want := range map[string]string{".golangci.yml": "lint", ".golangci.yaml": "lint", "go.work": "build", "go.work.sum": "build", ".github/actions/x/action.yml": "workflow"} {
+	for p, want := range map[string]string{
+		".golangci.yml": "lint", ".golangci.yaml": "lint", "go.work": "build", "go.work.sum": "build",
+		".github/actions/x/action.yml": "workflow",
+		"licensing_test.go":            "policy", "LICENSES/Apache-2.0.txt": "policy", "LICENSES/sub/x.txt": "policy",
+		"NOTICE": "policy", "lerc/NOTICE": "policy",
+		"codec/lzw.go": "", "LICENSE": "",
+	} {
 		if got := surfaceKind(s, p); got != want {
 			t.Errorf("%s: kind %q, want %q", p, got, want)
 		}

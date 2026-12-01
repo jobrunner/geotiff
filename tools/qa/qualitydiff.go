@@ -102,7 +102,7 @@ func diffBaseline(p string, cols []string, base, head []byte, f func(reason, det
 			out = append(out, f("package_removed", pkg, true))
 			continue
 		case !inBase:
-			out = append(out, f("package_added", pkg, false))
+			out = append(out, f("package_added", pkg, true))
 			continue
 		}
 		if len(bv) != len(hv) {

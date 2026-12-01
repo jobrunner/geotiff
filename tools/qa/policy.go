@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -82,8 +83,9 @@ type side struct {
 
 // EvaluatePolicy classifies the changes against the control surfaces.
 // Quality baselines are compared semantically, other surfaces are reported
-// as changed, and lines that add a lint or test exception to a Go file are
-// found by comparing the lines of both revisions. A nil base or head
+// as changed, and lines that add a lint or test exception to a Go file or
+// a replace, exclude, retract, toolchain, godebug or tool directive to a
+// go.mod file are found by comparing the lines of both revisions. A nil base or head
 // content stands for a file that does not exist there.
 func EvaluatePolicy(changes []Change, read ReadFunc, mode ModeFunc, surfaces []Surface, base, head string) ([]Finding, error) {
 	var out []Finding
@@ -144,10 +146,16 @@ func EvaluatePolicy(changes []Change, read ReadFunc, mode ModeFunc, surfaces []S
 			out = append(out, Finding{Path: c.Path, Kind: "symlink", Reason: "symlink_changed", Detail: strings.TrimSpace(string(target)), NeedsAuth: true})
 			continue // a link has no lines to scan
 		}
-		if !strings.HasSuffix(c.Path, ".go") {
+		var check func(lines []string) []bool
+		switch {
+		case strings.HasSuffix(c.Path, ".go"):
+			check = goExceptions(strings.HasSuffix(c.Path, "_test.go"))
+		case path.Base(c.Path) == "go.mod":
+			check = goModExceptions
+		default:
 			continue
 		}
-		fs, err := exceptionFindings(c, read, base, head)
+		fs, err := exceptionFindings(c, read, base, head, check)
 		if err != nil {
 			return nil, err
 		}
@@ -156,7 +164,12 @@ func EvaluatePolicy(changes []Change, read ReadFunc, mode ModeFunc, surfaces []S
 	return out, nil
 }
 
-func exceptionFindings(c Change, read ReadFunc, base, head string) ([]Finding, error) {
+// exceptionFindings yields exception_added for every line of the head
+// that is new and that check marks. check receives all lines of the head
+// and returns one mark per line. A line is new unless it exists unchanged
+// in the base, anywhere in the file; each base line accounts for one head
+// line.
+func exceptionFindings(c Change, read ReadFunc, base, head string, check func(lines []string) []bool) ([]Finding, error) {
 	var b []byte
 	if c.Status != 'A' {
 		old := c.Path
@@ -176,18 +189,70 @@ func exceptionFindings(c Change, read ReadFunc, base, head string) ([]Finding, e
 	for l := range strings.SplitSeq(string(b), "\n") {
 		seen[l]++
 	}
-	isTest := strings.HasSuffix(c.Path, "_test.go")
+	lines := strings.Split(string(h), "\n")
+	marked := check(lines)
 	var out []Finding
-	for l := range strings.SplitSeq(string(h), "\n") {
+	for i, l := range lines {
 		if seen[l] > 0 {
 			seen[l]--
 			continue
 		}
-		if exceptionRE.MatchString(l) || (isTest && skipRE.MatchString(l)) {
+		if marked[i] {
 			out = append(out, Finding{Path: c.Path, Kind: "exception", Reason: "exception_added", Detail: strings.TrimSpace(l), NeedsAuth: true})
 		}
 	}
 	return out, nil
+}
+
+// goExceptions marks the lines of a Go file that disable a linter or, in a
+// test file, skip a test.
+func goExceptions(isTest bool) func(lines []string) []bool {
+	return func(lines []string) []bool {
+		out := make([]bool, len(lines))
+		for i, l := range lines {
+			out[i] = exceptionRE.MatchString(l) || (isTest && skipRE.MatchString(l))
+		}
+		return out
+	}
+}
+
+// goModDirectives are the go.mod directives that change which code or
+// toolchain is built, or how it behaves, beyond a version requirement.
+var goModDirectives = map[string]bool{
+	"replace": true, "exclude": true, "retract": true, "toolchain": true, "godebug": true, "tool": true,
+}
+
+// goModBlocks are the directives whose block form "<directive> (" marks
+// every line up to the closing ")".
+var goModBlocks = map[string]bool{"replace": true, "exclude": true, "godebug": true, "tool": true}
+
+// goModExceptions marks the lines of a go.mod file that start with one of
+// goModDirectives, and the lines inside a block of goModBlocks. Changes of
+// require and go lines stay unmarked.
+func goModExceptions(lines []string) []bool {
+	out := make([]bool, len(lines))
+	inBlock := false
+	for i, l := range lines {
+		t := strings.TrimSpace(l)
+		if inBlock {
+			if t == ")" {
+				inBlock = false
+				continue
+			}
+			out[i] = true
+			continue
+		}
+		f := strings.Fields(t)
+		if len(f) == 0 {
+			continue
+		}
+		directive, open := strings.CutSuffix(f[0], "(")
+		out[i] = goModDirectives[directive]
+		if goModBlocks[directive] && (open || (len(f) > 1 && strings.HasPrefix(f[1], "("))) {
+			inBlock = true
+		}
+	}
+	return out
 }
 
 func gitShow(repo string) ReadFunc {
@@ -248,7 +313,8 @@ func policyMarkdown(r PolicyReport) string {
 	return b.String()
 }
 
-func runPolicy(args []string) error {
+// runPolicy writes the summary as Markdown to stdout.
+func runPolicy(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("policy", flag.ContinueOnError)
 	base := fs.String("base", "", "base revision (required)")
 	head := fs.String("head", "", "head revision (required)")
@@ -324,7 +390,7 @@ func runPolicy(args []string) error {
 	if err := os.WriteFile(*out, append(data, '\n'), 0o600); err != nil {
 		return err
 	}
-	if _, err := io.WriteString(os.Stdout, policyMarkdown(rep)); err != nil {
+	if _, err := io.WriteString(stdout, policyMarkdown(rep)); err != nil {
 		return err
 	}
 	if rep.Conclusion == "failure" {

@@ -31,8 +31,8 @@ var commands = map[string]func(args []string) error{
 	"coverage": runCoverage,
 	"listed":   runListed,
 	"mutation": runMutation,
-	"policy":   runPolicy,
-	"ruleset":  runRuleset,
+	"policy":   func(args []string) error { return runPolicy(args, os.Stdout) },
+	"ruleset":  func(args []string) error { return runRuleset(args, os.Stdout) },
 	"select":   runSelect,
 }
 
