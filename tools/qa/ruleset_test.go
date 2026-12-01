@@ -1,0 +1,232 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"testing"
+)
+
+func readTestFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// rulesetDoc decodes a ruleset into a generic document, so that tests derive
+// their inputs from the realistic fixture by manipulation.
+func rulesetDoc(t *testing.T, b []byte) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func encodeDoc(t *testing.T, m map[string]any) []byte {
+	t.Helper()
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func ruleOf(t *testing.T, m map[string]any, typ string) map[string]any {
+	t.Helper()
+	for _, r := range m["rules"].([]any) {
+		if rm := r.(map[string]any); rm["type"] == typ {
+			return rm
+		}
+	}
+	t.Fatalf("no rule %s", typ)
+	return nil
+}
+
+func checksOf(t *testing.T, m map[string]any) map[string]any {
+	return ruleOf(t, m, "required_status_checks")["parameters"].(map[string]any)
+}
+
+func dropRule(m map[string]any, typ string) {
+	var keep []any
+	for _, r := range m["rules"].([]any) {
+		if r.(map[string]any)["type"] != typ {
+			keep = append(keep, r)
+		}
+	}
+	m["rules"] = keep
+}
+
+func TestRulesetDrift(t *testing.T) {
+	want := readTestFile(t, "../../.github/policy/ruleset.json")
+	live := readTestFile(t, "testdata/ruleset/got.json")
+
+	// The live ruleset carries no integration_id yet; the fixture for the
+	// matching cases binds every check as the desired state does.
+	bound := func(t *testing.T) map[string]any {
+		m := rulesetDoc(t, live)
+		p := checksOf(t, m)
+		cs := p["required_status_checks"].([]any)
+		for _, c := range cs {
+			c.(map[string]any)["integration_id"] = float64(15368)
+		}
+		return m
+	}
+	mutate := func(f func(m map[string]any)) func(t *testing.T) []byte {
+		return func(t *testing.T) []byte {
+			m := bound(t)
+			f(m)
+			return encodeDoc(t, m)
+		}
+	}
+
+	tests := []struct {
+		name string
+		got  func(t *testing.T) []byte
+		diff []string
+	}{
+		{"equal", mutate(func(map[string]any) {}), nil},
+		{"live metadata and unknown fields are ignored", mutate(func(m map[string]any) {
+			m["id"] = 1
+			m["updated_at"] = "x"
+			ruleOf(t, m, "pull_request")["parameters"].(map[string]any)["new_field"] = true
+		}), nil},
+		{"missing check", mutate(func(m map[string]any) {
+			p := checksOf(t, m)
+			var keep []any
+			for _, c := range p["required_status_checks"].([]any) {
+				if c.(map[string]any)["context"] != "coverage" {
+					keep = append(keep, c)
+				}
+			}
+			p["required_status_checks"] = keep
+		}), []string{"missing required check coverage"}},
+		{"check without integration", mutate(func(m map[string]any) {
+			for _, c := range checksOf(t, m)["required_status_checks"].([]any) {
+				if c.(map[string]any)["context"] == "zizmor" {
+					delete(c.(map[string]any), "integration_id")
+				}
+			}
+		}), []string{"check zizmor not bound to integration 15368"}},
+		{"check bound to another integration", mutate(func(m map[string]any) {
+			for _, c := range checksOf(t, m)["required_status_checks"].([]any) {
+				if c.(map[string]any)["context"] == "zizmor" {
+					c.(map[string]any)["integration_id"] = float64(7)
+				}
+			}
+		}), []string{"check zizmor not bound to integration 15368"}},
+		{"unexpected check", mutate(func(m map[string]any) {
+			p := checksOf(t, m)
+			p["required_status_checks"] = append(p["required_status_checks"].([]any),
+				map[string]any{"context": "extra", "integration_id": float64(15368)})
+		}), []string{"unexpected required check extra"}},
+		{"bypass actors", mutate(func(m map[string]any) {
+			m["bypass_actors"] = []any{map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}}
+		}), []string{"bypass_actors differ"}},
+		{"strict policy off", mutate(func(m map[string]any) {
+			checksOf(t, m)["strict_required_status_checks_policy"] = false
+		}), []string{"rule required_status_checks: parameter strict_required_status_checks_policy differs"}},
+		{"approval count", mutate(func(m map[string]any) {
+			ruleOf(t, m, "pull_request")["parameters"].(map[string]any)["required_approving_review_count"] = float64(1)
+		}), []string{"rule pull_request: parameter required_approving_review_count differs"}},
+		{"enforcement", mutate(func(m map[string]any) { m["enforcement"] = "evaluate" }), []string{"enforcement differs"}},
+		{"name", mutate(func(m map[string]any) { m["name"] = "x" }), []string{"name differs"}},
+		{"target", mutate(func(m map[string]any) { m["target"] = "tag" }), []string{"target differs"}},
+		{"conditions", mutate(func(m map[string]any) {
+			m["conditions"] = map[string]any{"ref_name": map[string]any{"include": []any{"refs/heads/x"}, "exclude": []any{}}}
+		}), []string{"conditions differ"}},
+		{"missing rule", mutate(func(m map[string]any) { dropRule(m, "deletion") }), []string{"missing rule deletion"}},
+		{"unexpected rule", mutate(func(m map[string]any) {
+			m["rules"] = append(m["rules"].([]any), map[string]any{"type": "required_signatures"})
+		}), []string{"unexpected rule required_signatures"}},
+		{"several differences are sorted", mutate(func(m map[string]any) {
+			dropRule(m, "deletion")
+			m["enforcement"] = "disabled"
+		}), []string{"enforcement differs", "missing rule deletion"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := RulesetDrift(want, tt.got(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tt.diff) && (len(got) != 0 || len(tt.diff) != 0) {
+				t.Errorf("RulesetDrift = %q, want %q", got, tt.diff)
+			}
+		})
+	}
+
+	t.Run("live ruleset has no integration binding yet", func(t *testing.T) {
+		got, err := RulesetDrift(want, live)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 15 || got[0] != "check SBOM not bound to integration 15368" {
+			t.Errorf("RulesetDrift = %q", got)
+		}
+	})
+}
+
+func TestRulesetDriftInvalidJSON(t *testing.T) {
+	ok := readTestFile(t, "testdata/ruleset/got.json")
+	if _, err := RulesetDrift([]byte("{"), ok); err == nil {
+		t.Error("invalid want: no error")
+	}
+	if _, err := RulesetDrift(ok, []byte("not json")); err == nil {
+		t.Error("invalid got: no error")
+	}
+}
+
+func TestShippedRuleset(t *testing.T) {
+	m := rulesetDoc(t, readTestFile(t, "../../.github/policy/ruleset.json"))
+	cs := checksOf(t, m)["required_status_checks"].([]any)
+	live := rulesetDoc(t, readTestFile(t, "testdata/ruleset/got.json"))
+	var wantCtx []string
+	for _, c := range checksOf(t, live)["required_status_checks"].([]any) {
+		wantCtx = append(wantCtx, c.(map[string]any)["context"].(string))
+	}
+	if len(wantCtx) != 15 || len(cs) != 15 {
+		t.Fatalf("checks: shipped %d, live %d, want 15", len(cs), len(wantCtx))
+	}
+	have := map[string]bool{}
+	for _, c := range cs {
+		cm := c.(map[string]any)
+		if cm["integration_id"] != float64(15368) {
+			t.Errorf("%v: integration_id = %v, want 15368", cm["context"], cm["integration_id"])
+		}
+		have[cm["context"].(string)] = true
+	}
+	for _, c := range wantCtx {
+		if !have[c] {
+			t.Errorf("shipped ruleset lacks check %s", c)
+		}
+	}
+	if have["policy"] {
+		t.Error("shipped ruleset must not contain the policy check yet")
+	}
+	for _, k := range []string{"id", "created_at", "updated_at", "_links", "node_id", "source", "source_type", "current_user_can_bypass"} {
+		if _, ok := m[k]; ok {
+			t.Errorf("shipped ruleset contains %s", k)
+		}
+	}
+}
+
+func TestRunRuleset(t *testing.T) {
+	want := "../../.github/policy/ruleset.json"
+	if err := runRuleset([]string{"-want", want, "-got", want}); err != nil {
+		t.Errorf("matching: %v", err)
+	}
+	if err := runRuleset([]string{"-want", want, "-got", "testdata/ruleset/got.json"}); err != errGate {
+		t.Errorf("drift: err = %v, want errGate", err)
+	}
+	if err := runRuleset([]string{"-want", want}); err == nil || err == errGate {
+		t.Errorf("missing -got: err = %v", err)
+	}
+	if err := runRuleset([]string{"-want", want, "-got", "nonexistent.json"}); err == nil || err == errGate {
+		t.Errorf("unreadable: err = %v", err)
+	}
+}
