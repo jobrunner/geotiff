@@ -31,7 +31,8 @@ trap cleanup EXIT
 git worktree add --quiet --detach "$tmp/base" "$base_ref"
 
 # build SIDE TREE: compiles the test binary of every package of TREE that
-# has benchmarks and lists the package directories in $tmp/SIDE.pkgs.
+# has benchmarks and lists package directory and binary in $tmp/SIDE.pkgs,
+# separated by NUL bytes, so that paths may contain spaces.
 build() {
 	local side=$1 tree=$2 pkg dir bin
 	: > "$tmp/$side.pkgs"
@@ -40,7 +41,7 @@ build() {
 		bin="$tmp/$side-$(echo "$pkg" | tr '/.' '__').test"
 		(cd "$tree" && go test -c -o "$bin" "$pkg") > /dev/null
 		if [ -x "$bin" ] && [ -n "$("$bin" -test.list '^Benchmark')" ]; then
-			echo "$dir $bin" >> "$tmp/$side.pkgs"
+			printf '%s\0%s\0' "$dir" "$bin" >> "$tmp/$side.pkgs"
 		fi
 	done
 }
@@ -52,7 +53,7 @@ build head "$root"
 for ((i = 1; i <= ROUNDS; i++)); do
 	echo "round $i of $ROUNDS"
 	for side in base head; do
-		while read -r dir bin; do
+		while IFS= read -r -d '' dir && IFS= read -r -d '' bin; do
 			(cd "$dir" && "$bin" -test.run '^$' -test.bench . -test.benchmem \
 				-test.count 1 -test.benchtime "$BENCHTIME") >> "bench-$side.txt"
 		done < "$tmp/$side.pkgs"
