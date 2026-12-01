@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -238,6 +239,11 @@ func policyMarkdown(r PolicyReport) string {
 	for _, f := range r.Findings {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %t |\n", escapeCell(f.Path), escapeCell(f.Kind), escapeCell(f.Reason), escapeCell(f.Detail), f.NeedsAuth)
 	}
+	if len(r.AuthorizedBy) == 0 {
+		b.WriteString("\nAuthorized by: none\n")
+	} else {
+		fmt.Fprintf(&b, "\nAuthorized by: %s\n", strings.Join(r.AuthorizedBy, ", "))
+	}
 	fmt.Fprintf(&b, "\nConclusion: %s\n", r.Conclusion)
 	return b.String()
 }
@@ -248,6 +254,8 @@ func runPolicy(args []string) error {
 	head := fs.String("head", "", "head revision (required)")
 	changes := fs.String("changes", "", "git diff --name-status -M -z output (required)")
 	surfaces := fs.String("surfaces", "", "surfaces file, taken from the base revision (required)")
+	authorizers := fs.String("authorizers", "", "authorizers file, taken from the base revision (required)")
+	reviews := fs.String("reviews", "", "pull request reviews as JSON from gh api --paginate --slurp (required)")
 	out := fs.String("out", "", "file for the report as JSON (required)")
 	repo := fs.String("repo", ".", "git working directory")
 	if err := fs.Parse(args); err != nil {
@@ -259,8 +267,8 @@ func runPolicy(args []string) error {
 	if !hexRE.MatchString(*base) || !hexRE.MatchString(*head) {
 		return errors.New("policy: -base and -head must be full lowercase hex commit ids")
 	}
-	if *base == "" || *head == "" || *changes == "" || *surfaces == "" || *out == "" {
-		return errors.New("policy: -base, -head, -changes, -surfaces and -out are required")
+	if *base == "" || *head == "" || *changes == "" || *surfaces == "" || *out == "" || *authorizers == "" || *reviews == "" {
+		return errors.New("policy: -base, -head, -changes, -surfaces, -authorizers, -reviews and -out are required")
 	}
 	cf, err := os.Open(*changes) //nolint:gosec // G304: reading the changes file named on the command line is the purpose
 	if err != nil {
@@ -280,6 +288,24 @@ func runPolicy(args []string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", *surfaces, err)
 	}
+	af, err := os.Open(*authorizers) //nolint:gosec // G304: reading the authorizers file named on the command line is the purpose
+	if err != nil {
+		return err
+	}
+	defer func() { _ = af.Close() }()
+	auth, err := ParseAuthorizers(af)
+	if err != nil {
+		return fmt.Errorf("%s: %w", *authorizers, err)
+	}
+	rf, err := os.Open(*reviews) //nolint:gosec // G304: reading the reviews file named on the command line is the purpose
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rf.Close() }()
+	rvs, err := ParseReviews(rf)
+	if err != nil {
+		return fmt.Errorf("%s: %w", *reviews, err)
+	}
 	findings, err := EvaluatePolicy(cs, gitShow(*repo), gitMode(*repo), ss, *base, *head)
 	if err != nil {
 		return err
@@ -287,12 +313,9 @@ func runPolicy(args []string) error {
 	if findings == nil {
 		findings = []Finding{}
 	}
-	rep := PolicyReport{SchemaVersion: 1, BaseSHA: *base, HeadSHA: *head, Findings: findings, AuthorizedBy: []string{}, Conclusion: "success"}
-	for _, f := range findings {
-		if f.NeedsAuth {
-			rep.Conclusion = "failure"
-			break
-		}
+	rep := PolicyReport{SchemaVersion: 1, BaseSHA: *base, HeadSHA: *head, Findings: findings, AuthorizedBy: Authorized(rvs, *head, auth), Conclusion: "success"}
+	if slices.ContainsFunc(findings, func(f Finding) bool { return f.NeedsAuth }) && len(rep.AuthorizedBy) == 0 {
+		rep.Conclusion = "failure"
 	}
 	data, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {

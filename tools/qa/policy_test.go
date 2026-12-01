@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -82,6 +83,20 @@ func TestPolicyMarkdown(t *testing.T) {
 	}
 	if !strings.HasSuffix(md, "Conclusion: failure\n") {
 		t.Errorf("no conclusion: %q", md)
+	}
+}
+
+func TestPolicyMarkdownAuthorized(t *testing.T) {
+	for _, tc := range []struct {
+		by   []string
+		want string
+	}{
+		{nil, "Authorized by: none\n"},
+		{[]string{"a", "b"}, "Authorized by: a, b\n"},
+	} {
+		if md := policyMarkdown(PolicyReport{AuthorizedBy: tc.by, Conclusion: "success"}); !strings.Contains(md, tc.want) {
+			t.Errorf("%q lacks %q", md, tc.want)
+		}
 	}
 }
 
@@ -200,6 +215,26 @@ func gitRev(t *testing.T, dir string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// authFiles writes an authorizers file naming jobrunner and a reviews file
+// with one review by login in the given state on commit; state "" means no
+// review at all.
+func authFiles(t *testing.T, login, state, commit string) (auth, reviews string) {
+	t.Helper()
+	tmp := t.TempDir()
+	auth, reviews = filepath.Join(tmp, "authorizers.txt"), filepath.Join(tmp, "reviews.json")
+	if err := os.WriteFile(auth, []byte("# test\njobrunner\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := "[[]]"
+	if state != "" {
+		body = `[[{"user":{"login":"` + login + `"},"state":"` + state + `","commit_id":"` + commit + `","submitted_at":"2026-12-01T10:00:00Z"}]]`
+	}
+	if err := os.WriteFile(reviews, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return auth, reviews
+}
+
 func TestRunPolicyGit(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not in PATH")
@@ -209,9 +244,14 @@ func TestRunPolicyGit(t *testing.T) {
 		wantGate   bool
 		conclusion string
 		reason     string
+		approve    string // review state on the head commit, "" for none
+		authorized []string
 	}{
-		{"lowered", "codec 79 70\n", true, "failure", "floor_lowered"},
-		{"raised", "codec 81 70\n", false, "success", "floor_raised"},
+		{"lowered", "codec 79 70\n", true, "failure", "floor_lowered", "", []string{}},
+		{"lowered_approved_on_head", "codec 79 70\n", false, "success", "floor_lowered", "APPROVED", []string{"jobrunner"}},
+		{"lowered_approval_dismissed", "codec 79 70\n", true, "failure", "floor_lowered", "DISMISSED", []string{}},
+		{"raised", "codec 81 70\n", false, "success", "floor_raised", "", []string{}},
+		{"raised_approved", "codec 81 70\n", false, "success", "floor_raised", "APPROVED", []string{"jobrunner"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -238,8 +278,9 @@ func TestRunPolicyGit(t *testing.T) {
 			surf := filepath.Join(t.TempDir(), "surfaces.txt")
 			write(surf, testSurfaces)
 			out := filepath.Join(t.TempDir(), "report.json")
+			auth, reviews := authFiles(t, "JobRunner", tc.approve, head)
 
-			err := runPolicy([]string{"-repo", dir, "-base", base, "-head", head, "-changes", changes, "-surfaces", surf, "-out", out})
+			err := runPolicy([]string{"-repo", dir, "-base", base, "-head", head, "-changes", changes, "-surfaces", surf, "-out", out, "-authorizers", auth, "-reviews", reviews})
 			if tc.wantGate != errors.Is(err, errGate) || (!tc.wantGate && err != nil) {
 				t.Fatalf("err = %v", err)
 			}
@@ -255,7 +296,10 @@ func TestRunPolicyGit(t *testing.T) {
 				rep.SchemaVersion != 1 || rep.BaseSHA != base || rep.HeadSHA != head {
 				t.Errorf("%+v", rep)
 			}
-			if !strings.Contains(string(data), `"authorized_by": []`) {
+			if !reflect.DeepEqual(rep.AuthorizedBy, tc.authorized) {
+				t.Errorf("authorized_by = %#v, want %#v", rep.AuthorizedBy, tc.authorized)
+			}
+			if len(tc.authorized) == 0 && !strings.Contains(string(data), `"authorized_by": []`) {
 				t.Errorf("authorized_by not []: %s", data)
 			}
 		})
@@ -294,7 +338,8 @@ func TestRunPolicyGitSymlink(t *testing.T) {
 	if err := os.WriteFile(surf, []byte(testSurfaces), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := runPolicy([]string{"-repo", dir, "-base", base, "-head", head, "-changes", changes, "-surfaces", surf, "-out", out})
+	auth, reviews := authFiles(t, "", "", head)
+	err := runPolicy([]string{"-repo", dir, "-base", base, "-head", head, "-changes", changes, "-surfaces", surf, "-out", out, "-authorizers", auth, "-reviews", reviews})
 	if !errors.Is(err, errGate) {
 		t.Fatalf("err = %v", err)
 	}
@@ -310,17 +355,25 @@ func TestRunPolicyErrors(t *testing.T) {
 	if err == nil || errors.Is(err, errGate) {
 		t.Errorf("want usage error, got %v", err)
 	}
-	err = runPolicy([]string{"-base", "a", "-head", "b", "-changes", "x", "-surfaces", "y", "-out", "z"})
+	err = runPolicy([]string{"-base", "a", "-head", "b", "-changes", "x", "-surfaces", "y", "-out", "z", "-authorizers", "a", "-reviews", "r"})
 	if err == nil || !strings.Contains(err.Error(), "hex") {
 		t.Errorf("want hex error, got %v", err)
 	}
-	err = runPolicy([]string{"-base", sha, "-head", sha, "-changes", "x", "-surfaces", "y", "-out", "z", "extra"})
+	err = runPolicy([]string{"-base", sha, "-head", sha, "-changes", "x", "-surfaces", "y", "-out", "z", "-authorizers", "a", "-reviews", "r", "extra"})
 	if err == nil || !strings.Contains(err.Error(), "unexpected") {
 		t.Errorf("want positional error, got %v", err)
 	}
-	err = runPolicy([]string{"-base", sha, "-head", sha, "-changes", "/nonexistent", "-surfaces", "/nonexistent", "-out", "/nonexistent/x"})
+	err = runPolicy([]string{"-base", sha, "-head", sha, "-changes", "/nonexistent", "-surfaces", "/nonexistent", "-out", "/nonexistent/x", "-authorizers", "/nonexistent", "-reviews", "/nonexistent"})
 	if err == nil || errors.Is(err, errGate) {
 		t.Errorf("want read error, got %v", err)
+	}
+	for _, miss := range []string{"-authorizers", "-reviews"} {
+		args := []string{"-base", sha, "-head", sha, "-changes", "x", "-surfaces", "y", "-out", "z", "-authorizers", "a", "-reviews", "r"}
+		i := slices.Index(args, miss)
+		err = runPolicy(slices.Delete(args, i, i+2))
+		if err == nil || !strings.Contains(err.Error(), "required") {
+			t.Errorf("missing %s: want required error, got %v", miss, err)
+		}
 	}
 	if _, lerr := exec.LookPath("git"); lerr != nil {
 		return
@@ -335,7 +388,8 @@ func TestRunPolicyErrors(t *testing.T) {
 	if err := os.WriteFile(surf, []byte(testSurfaces), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = runPolicy([]string{"-repo", dir, "-base", sha, "-head", sha, "-changes", changes, "-surfaces", surf, "-out", out})
+	auth, reviews := authFiles(t, "", "", sha)
+	err = runPolicy([]string{"-repo", dir, "-base", sha, "-head", sha, "-changes", changes, "-surfaces", surf, "-out", out, "-authorizers", auth, "-reviews", reviews})
 	if err == nil || errors.Is(err, errGate) {
 		t.Errorf("want git error, got %v", err)
 	}
