@@ -42,6 +42,10 @@ func ParseSurfaces(r io.Reader) ([]Surface, error) {
 	return out, sc.Err()
 }
 
+// ModeFunc returns the git file mode of path at the revision rev, such as
+// "100644" or "120000" for a symbolic link.
+type ModeFunc func(rev, path string) (string, error)
+
 // ReadFunc returns the content of path at the revision rev.
 type ReadFunc func(rev, path string) ([]byte, error)
 
@@ -55,7 +59,7 @@ type PolicyReport struct {
 	Conclusion    string    `json:"conclusion"`
 }
 
-var exceptionRE = regexp.MustCompile(`//\s*nolint|#nosec|//gosec:disable`)
+var exceptionRE = regexp.MustCompile(`//\s*nolint|#nosec|//gosec:disable|//lint:ignore`)
 var skipRE = regexp.MustCompile(`\.(Skip|Skipf|SkipNow)\(`)
 
 func surfaceKind(surfaces []Surface, p string) string {
@@ -80,7 +84,7 @@ type side struct {
 // as changed, and lines that add a lint or test exception to a Go file are
 // found by comparing the lines of both revisions. A nil base or head
 // content stands for a file that does not exist there.
-func EvaluatePolicy(changes []Change, read ReadFunc, surfaces []Surface, base, head string) ([]Finding, error) {
+func EvaluatePolicy(changes []Change, read ReadFunc, mode ModeFunc, surfaces []Surface, base, head string) ([]Finding, error) {
 	var out []Finding
 	for _, c := range changes {
 		var sides []side
@@ -124,7 +128,22 @@ func EvaluatePolicy(changes []Change, read ReadFunc, surfaces []Surface, base, h
 				out = append(out, Finding{Path: s.path, Kind: kind, Reason: "control_surface_changed", Detail: kind, NeedsAuth: true})
 			}
 		}
-		if c.Status == 'D' || !strings.HasSuffix(c.Path, ".go") {
+		if c.Status == 'D' {
+			continue
+		}
+		m, err := mode(head, c.Path)
+		if err != nil {
+			return nil, err
+		}
+		if m == "120000" {
+			target, err := read(head, c.Path)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, Finding{Path: c.Path, Kind: "symlink", Reason: "symlink_changed", Detail: strings.TrimSpace(string(target)), NeedsAuth: true})
+			continue // a link has no lines to scan
+		}
+		if !strings.HasSuffix(c.Path, ".go") {
 			continue
 		}
 		fs, err := exceptionFindings(c, read, base, head)
@@ -186,7 +205,27 @@ func gitShow(repo string) ReadFunc {
 	}
 }
 
+var hexRE = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
+func gitMode(repo string) ModeFunc {
+	return func(rev, p string) (string, error) {
+		cmd := exec.CommandContext(context.Background(), "git", "-C", repo, "ls-tree", "-z", rev, "--", p) //nolint:gosec // G204: revisions are validated hex, paths come from the diff
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("git ls-tree %s %s: %w: %s", rev, p, err, strings.TrimSpace(stderr.String()))
+		}
+		m, _, ok := strings.Cut(string(out), " ")
+		if !ok || m == "" {
+			return "", fmt.Errorf("git ls-tree %s %s: no entry", rev, p)
+		}
+		return m, nil
+	}
+}
+
 func escapeCell(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, "|", `\|`)
 	return strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
 }
@@ -214,6 +253,12 @@ func runPolicy(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("policy: unexpected arguments %q", fs.Args())
+	}
+	if !hexRE.MatchString(*base) || !hexRE.MatchString(*head) {
+		return errors.New("policy: -base and -head must be full lowercase hex commit ids")
+	}
 	if *base == "" || *head == "" || *changes == "" || *surfaces == "" || *out == "" {
 		return errors.New("policy: -base, -head, -changes, -surfaces and -out are required")
 	}
@@ -235,7 +280,7 @@ func runPolicy(args []string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", *surfaces, err)
 	}
-	findings, err := EvaluatePolicy(cs, gitShow(*repo), ss, *base, *head)
+	findings, err := EvaluatePolicy(cs, gitShow(*repo), gitMode(*repo), ss, *base, *head)
 	if err != nil {
 		return err
 	}

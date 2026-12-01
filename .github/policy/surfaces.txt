@@ -11,10 +11,13 @@ policy    .github/policy/**
 policy    .github/zizmor.yml
 policy    .github/dependabot.yml
 workflow  .github/workflows/**
+workflow  .github/actions/**
 qa_tool   tools/qa/**
 script    scripts/**
 build     Makefile
-lint      .golangci.yml
+build     go.work
+build     go.work.sum
+lint      .golangci.*
 lint      .commitlintrc.yml
 fixtures  testdata/**
 fixtures  **/testdata/**

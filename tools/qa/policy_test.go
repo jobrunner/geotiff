@@ -34,6 +34,57 @@ func memRead(files map[string]string) ReadFunc {
 	}
 }
 
+func regularMode(string, string) (string, error) { return "100644", nil }
+
+func TestSymlinks(t *testing.T) {
+	surfaces, _ := ParseSurfaces(strings.NewReader(testSurfaces))
+	files := map[string]string{"H:codec/impl.go": "testdata/impl.txt\n", "B:codec/impl.go": "package codec\n"}
+	link := func(string, string) (string, error) { return "120000", nil }
+	for _, st := range []byte{'A', 'T', 'M'} {
+		got, err := EvaluatePolicy([]Change{{st, "codec/impl.go", ""}}, memRead(files), link, surfaces, "B", "H")
+		if err != nil || len(got) != 1 || got[0].Reason != "symlink_changed" || got[0].Kind != "symlink" || !got[0].NeedsAuth || got[0].Detail != "testdata/impl.txt" {
+			t.Errorf("%c: %+v %v", st, got, err)
+		}
+	}
+	got, err := EvaluatePolicy([]Change{{'T', "codec/impl.go", ""}}, memRead(files), regularMode, surfaces, "B", "H")
+	if err != nil || len(got) != 0 {
+		t.Errorf("regular file: %+v %v", got, err)
+	}
+	bad := func(string, string) (string, error) { return "", errors.New("boom") }
+	if _, err := EvaluatePolicy([]Change{{'A', "codec/impl.go", ""}}, memRead(files), bad, surfaces, "B", "H"); err == nil {
+		t.Error("mode error: want error")
+	}
+	got, err = EvaluatePolicy([]Change{{'D', "codec/impl.go", ""}}, memRead(files), bad, surfaces, "B", "H")
+	if err != nil || len(got) != 0 {
+		t.Errorf("deleted file reads no mode: %+v %v", got, err)
+	}
+}
+
+func TestLintIgnoreAdded(t *testing.T) {
+	surfaces, _ := ParseSurfaces(strings.NewReader(testSurfaces))
+	got, err := EvaluatePolicy([]Change{{'A', "a.go", ""}}, memRead(map[string]string{"H:a.go": "//lint:ignore SA1019 x\n"}), regularMode, surfaces, "B", "H")
+	if err != nil || len(got) != 1 || got[0].Reason != "exception_added" {
+		t.Errorf("%+v %v", got, err)
+	}
+}
+
+func TestPolicyMarkdown(t *testing.T) {
+	md := policyMarkdown(PolicyReport{BaseSHA: "b", HeadSHA: "h", Conclusion: "failure",
+		Findings: []Finding{{Path: "a.go", Kind: "exception", Reason: "exception_added", Detail: `x |\| y\` + "\n" + `z`, NeedsAuth: true}}})
+	var row string
+	for _, l := range strings.Split(md, "\n") {
+		if strings.HasPrefix(l, "| a.go") {
+			row = l
+		}
+	}
+	if row == "" || strings.Contains(row, "\n") || !strings.Contains(row, `x \|\\\| y\\ z`) {
+		t.Errorf("row %q", row)
+	}
+	if !strings.HasSuffix(md, "Conclusion: failure\n") {
+		t.Errorf("no conclusion: %q", md)
+	}
+}
+
 func TestParseSurfaces(t *testing.T) {
 	s, err := ParseSurfaces(strings.NewReader(testSurfaces))
 	if err != nil || len(s) != 9 || s[0] != (Surface{"quality", ".github/quality/coverage.txt"}) {
@@ -101,7 +152,7 @@ func TestEvaluatePolicy(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := EvaluatePolicy(tt.changes, memRead(tt.files), surfaces, "B", "H")
+			got, err := EvaluatePolicy(tt.changes, memRead(tt.files), regularMode, surfaces, "B", "H")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v", err)
 			}
@@ -124,7 +175,7 @@ func TestEvaluatePolicy(t *testing.T) {
 func TestExceptionDetail(t *testing.T) {
 	surfaces, _ := ParseSurfaces(strings.NewReader(testSurfaces))
 	got, err := EvaluatePolicy([]Change{{'M', "a.go", ""}},
-		memRead(map[string]string{"B:a.go": "", "H:a.go": "\t x := y //nolint:gosec  \n"}), surfaces, "B", "H")
+		memRead(map[string]string{"B:a.go": "", "H:a.go": "\t x := y //nolint:gosec  \n"}), regularMode, surfaces, "B", "H")
 	if err != nil || len(got) != 1 || got[0].Detail != "x := y //nolint:gosec" || got[0].Kind != "exception" {
 		t.Fatalf("%+v %v", got, err)
 	}
@@ -211,13 +262,101 @@ func TestRunPolicyGit(t *testing.T) {
 	}
 }
 
+func TestRunPolicyGitSymlink(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not in PATH")
+	}
+	dir := t.TempDir()
+	gitCmd(t, dir, "init", "-q")
+	if err := os.WriteFile(filepath.Join(dir, "README"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, dir, "add", ".")
+	gitCmd(t, dir, "commit", "-q", "-m", "a")
+	base := gitRev(t, dir)
+	if err := os.MkdirAll(filepath.Join(dir, "codec/testdata"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "codec/testdata/impl.txt"), []byte("x := 1 //nolint:all\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("testdata/impl.txt", filepath.Join(dir, "codec/impl.go")); err != nil {
+		t.Skip("symlinks not supported: " + err.Error())
+	}
+	gitCmd(t, dir, "add", ".")
+	gitCmd(t, dir, "commit", "-q", "-m", "b")
+	head := gitRev(t, dir)
+	tmp := t.TempDir()
+	changes, surf, out := filepath.Join(tmp, "c"), filepath.Join(tmp, "s"), filepath.Join(tmp, "r.json")
+	if err := os.WriteFile(changes, []byte("A\x00codec/impl.go\x00A\x00codec/testdata/impl.txt\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(surf, []byte(testSurfaces), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runPolicy([]string{"-repo", dir, "-base", base, "-head", head, "-changes", changes, "-surfaces", surf, "-out", out})
+	if !errors.Is(err, errGate) {
+		t.Fatalf("err = %v", err)
+	}
+	data, rerr := os.ReadFile(out) //nolint:gosec // G304: path built by the test
+	if rerr != nil || !strings.Contains(string(data), "symlink_changed") || !strings.Contains(string(data), "testdata/impl.txt") {
+		t.Errorf("%v %s", rerr, data)
+	}
+}
+
 func TestRunPolicyErrors(t *testing.T) {
+	sha := strings.Repeat("a", 40)
 	err := runPolicy([]string{"-base", "a"})
 	if err == nil || errors.Is(err, errGate) {
 		t.Errorf("want usage error, got %v", err)
 	}
-	err = runPolicy([]string{"-base", "a", "-head", "b", "-changes", "/nonexistent", "-surfaces", "/nonexistent", "-out", "/nonexistent/x"})
+	err = runPolicy([]string{"-base", "a", "-head", "b", "-changes", "x", "-surfaces", "y", "-out", "z"})
+	if err == nil || !strings.Contains(err.Error(), "hex") {
+		t.Errorf("want hex error, got %v", err)
+	}
+	err = runPolicy([]string{"-base", sha, "-head", sha, "-changes", "x", "-surfaces", "y", "-out", "z", "extra"})
+	if err == nil || !strings.Contains(err.Error(), "unexpected") {
+		t.Errorf("want positional error, got %v", err)
+	}
+	err = runPolicy([]string{"-base", sha, "-head", sha, "-changes", "/nonexistent", "-surfaces", "/nonexistent", "-out", "/nonexistent/x"})
 	if err == nil || errors.Is(err, errGate) {
 		t.Errorf("want read error, got %v", err)
+	}
+	if _, lerr := exec.LookPath("git"); lerr != nil {
+		return
+	}
+	dir := t.TempDir()
+	gitCmd(t, dir, "init", "-q")
+	tmp := t.TempDir()
+	changes, surf, out := filepath.Join(tmp, "c"), filepath.Join(tmp, "s"), filepath.Join(tmp, "r.json")
+	if err := os.WriteFile(changes, []byte("M\x00codec/lzw.go\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(surf, []byte(testSurfaces), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = runPolicy([]string{"-repo", dir, "-base", sha, "-head", sha, "-changes", changes, "-surfaces", surf, "-out", out})
+	if err == nil || errors.Is(err, errGate) {
+		t.Errorf("want git error, got %v", err)
+	}
+	if _, serr := os.Stat(out); serr == nil {
+		t.Error("report written despite error")
+	}
+}
+
+func TestRepoSurfacesFile(t *testing.T) {
+	f, err := os.Open("../../.github/policy/surfaces.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	s, err := ParseSurfaces(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{".golangci.yml": "lint", ".golangci.yaml": "lint", "go.work": "build", "go.work.sum": "build", ".github/actions/x/action.yml": "workflow"} {
+		if got := surfaceKind(s, p); got != want {
+			t.Errorf("%s: kind %q, want %q", p, got, want)
+		}
 	}
 }
