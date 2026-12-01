@@ -19,5 +19,5 @@
 #     california). Tolerance: twice the largest deviation, rounded up.
 bytes-tolerance-pct 1
 time-tolerance-pct 12
-time-blocking false
+time-blocking true
 exclude github.com/jobrunner/geotiff/BenchmarkReadWindowUncached
