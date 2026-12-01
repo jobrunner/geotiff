@@ -34,12 +34,13 @@ jobs:
           go-version-file: go.mod
           check-latest: true
 
+      # The checkout is the merge commit of the pull request; its first
+      # parent is the base it was merged onto, also on a re-run after main
+      # has moved on.
       - name: Compare benchmarks with the base
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -o pipefail
-          make bench-compare BASE="$BASE" | tee bench-report.txt
+          make bench-compare BASE="$(git rev-parse HEAD^1)" | tee bench-report.txt
 
       - name: Summary
         if: always()
