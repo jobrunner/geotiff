@@ -1,0 +1,290 @@
+# Policy check (CI-001): decides whether a pull request changes a control
+# surface (.github/policy/surfaces.txt) without an approving review on its
+# exact head commit by a login in .github/policy/authorizers.txt.
+#
+# This workflow is privileged: it runs in the environment ci-controller and
+# mints a token of the controller app, which posts the check run `policy`.
+# It therefore never executes content of the pull request:
+#
+#   - The checkout is main. pull_request_target and workflow_run always run
+#     the workflow file of the default branch, so the pull request cannot
+#     change this file, the evaluator in tools/qa or the rules in
+#     .github/policy for its own evaluation.
+#   - The head commit is fetched as git objects only and is never checked
+#     out. qa policy reads its blobs with git show and git ls-tree.
+#   - Values from events and API responses reach the shell only through env
+#     and are validated (digits, lowercase hex) before use.
+#
+# Every failure after the check run was created completes it with the
+# conclusion failure ("evaluator error"); a failure before that leaves no
+# check run, and the required check stays pending.
+name: Policy
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: [Policy Review Trigger]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: policy-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
+jobs:
+  evaluate:
+    name: evaluate policy
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request_review')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ci-controller
+    steps:
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.CI_CONTROLLER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_CONTROLLER_APP_PRIVATE_KEY }}
+          permission-checks: write # create and complete the check run
+          permission-pull-requests: read # read the pull request and its reviews
+          permission-contents: read # check out main and fetch the head commit
+
+      # pull_request_target names the pull request. workflow_run carries only
+      # the head commit of the reviewed pull request; the open pull request
+      # with that head is looked up. Either way the pull request is read
+      # again, and the check goes on its current head commit.
+      - name: Determine the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          hex='^([0-9a-f]{40}|[0-9a-f]{64})$'
+          case "$EVENT" in
+            pull_request_target)
+              n="$EVENT_PR"
+              ;;
+            workflow_run)
+              if ! [[ "$RUN_HEAD" =~ $hex ]]; then
+                echo "::error::workflow_run head_sha is not a lowercase hex commit id"
+                exit 1
+              fi
+              n=$(gh api --paginate --slurp "repos/${REPO}/commits/${RUN_HEAD}/pulls" |
+                jq -r --arg h "$RUN_HEAD" '[.[][] | select(.state == "open" and .head.sha == $h)] | first | .number // empty')
+              if [ -z "$n" ]; then
+                echo "No open pull request has the head commit ${RUN_HEAD}; nothing to evaluate."
+                echo "proceed=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              ;;
+            *)
+              echo "::error::unexpected event"
+              exit 1
+              ;;
+          esac
+          if ! [[ "$n" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::pull request number is not a positive integer"
+            exit 1
+          fi
+          gh api "repos/${REPO}/pulls/${n}" > "$RUNNER_TEMP/pr.json"
+          state=$(jq -r '.state' "$RUNNER_TEMP/pr.json")
+          base_ref=$(jq -r '.base.ref' "$RUNNER_TEMP/pr.json")
+          head=$(jq -r '.head.sha' "$RUNNER_TEMP/pr.json")
+          if [ "$state" != "open" ] || [ "$base_ref" != "main" ]; then
+            echo "Pull request #${n} is not open or does not target main; nothing to evaluate."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! [[ "$head" =~ $hex ]]; then
+            echo "::error::head.sha of pull request #${n} is not a lowercase hex commit id"
+            exit 1
+          fi
+          {
+            echo "proceed=true"
+            echo "number=${n}"
+            echo "head=${head}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create the check run
+        id: check
+        if: steps.pr.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          id=$(gh api -X POST "repos/${REPO}/check-runs" \
+            -f name=policy \
+            -f head_sha="$HEAD_SHA" \
+            -f status=in_progress \
+            -f details_url="$RUN_URL" \
+            --jq '.id')
+          if ! [[ "$id" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::check run id is not a positive integer"
+            exit 1
+          fi
+          echo "id=${id}" >> "$GITHUB_OUTPUT"
+
+      # main, not the base commit of the event: the required checks are
+      # strict, so a pull request must be up to date with main to merge.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.pr.outputs.proceed == 'true'
+        with:
+          ref: main
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Go
+        if: steps.pr.outputs.proceed == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/qa/go.mod
+          check-latest: false
+          cache: false
+
+      # The head commit becomes available as git objects; nothing of it is
+      # checked out. The credentials are passed to this one command through
+      # the environment and are not stored in .git/config.
+      - name: Fetch the head commit
+        if: steps.pr.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || ! [[ "$HEAD_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error::invalid pull request number or head commit"
+            exit 1
+          fi
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::${auth}"
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" \
+            git fetch --no-tags origin "refs/pull/${PR_NUMBER}/head"
+          fetched=$(git rev-parse FETCH_HEAD)
+          if [ "$fetched" != "$HEAD_SHA" ]; then
+            echo "::error::fetched ${fetched}, but the pull request head is ${HEAD_SHA}"
+            exit 1
+          fi
+
+      - name: Collect the changes and reviews
+        id: inputs
+        if: steps.pr.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || ! [[ "$HEAD_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error::invalid pull request number or head commit"
+            exit 1
+          fi
+          base=$(git merge-base HEAD "$HEAD_SHA")
+          mkdir -p "$RUNNER_TEMP/policy"
+          git diff --no-ext-diff --name-status -M -z "$base" "$HEAD_SHA" > "$RUNNER_TEMP/policy/changes.z"
+          gh api --paginate --slurp "repos/${REPO}/pulls/${PR_NUMBER}/reviews" > "$RUNNER_TEMP/policy/reviews.json"
+          echo "base=${base}" >> "$GITHUB_OUTPUT"
+
+      # The evaluator and its rules come from the main checkout. GOTOOLCHAIN
+      # and GOFLAGS keep go from downloading a toolchain or changing go.mod.
+      # The evaluator is built first and then run: go run reports every
+      # non-zero exit of the program, and its own build errors, as status 1,
+      # which would read as a failed gate instead of an evaluator error.
+      - name: Evaluate the policy
+        id: evaluate
+        if: steps.pr.outputs.proceed == 'true'
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+          BASE_SHA: ${{ steps.inputs.outputs.base }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/policy"
+          go -C tools/qa build -o "$dir/qa" .
+          status=0
+          "$dir/qa" policy \
+            -base "$BASE_SHA" \
+            -head "$HEAD_SHA" \
+            -changes "$dir/changes.z" \
+            -surfaces "$GITHUB_WORKSPACE/.github/policy/surfaces.txt" \
+            -authorizers "$GITHUB_WORKSPACE/.github/policy/authorizers.txt" \
+            -reviews "$dir/reviews.json" \
+            -out "$dir/policy-report.json" \
+            -repo "$GITHUB_WORKSPACE" \
+            > "$dir/summary.md" || status=$?
+          cat "$dir/summary.md"
+          cat "$dir/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          case "$status" in
+            0) echo "conclusion=success" >> "$GITHUB_OUTPUT" ;;
+            1) echo "conclusion=failure" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "::error::qa policy exited with status ${status}"
+              exit "$status"
+              ;;
+          esac
+
+      - name: Complete the check run
+        if: steps.pr.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          CHECK_ID: ${{ steps.check.outputs.id }}
+          CONCLUSION: ${{ steps.evaluate.outputs.conclusion }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/policy"
+          case "$CONCLUSION" in
+            success) title="No unauthorized control surface changes" ;;
+            failure) title="Control surface changes need an approving review" ;;
+            *)
+              echo "::error::unexpected conclusion"
+              exit 1
+              ;;
+          esac
+          head -c 65000 "$dir/summary.md" > "$dir/summary.trunc.md"
+          jq -n \
+            --arg conclusion "$CONCLUSION" \
+            --arg title "$title" \
+            --rawfile summary "$dir/summary.trunc.md" \
+            '{status: "completed", conclusion: $conclusion, output: {title: $title, summary: $summary}}' \
+            > "$dir/check.json"
+          gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$dir/check.json" --silent
+
+      - name: Complete the check run after an error
+        if: failure() && steps.check.outputs.id != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          CHECK_ID: ${{ steps.check.outputs.id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          jq -n \
+            --arg summary "The policy evaluator failed. The log is in ${RUN_URL}." \
+            '{status: "completed", conclusion: "failure", output: {title: "evaluator error", summary: $summary}}' \
+            > "$RUNNER_TEMP/check-error.json"
+          gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$RUNNER_TEMP/check-error.json" --silent
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: policy-report
+          path: ${{ runner.temp }}/policy/policy-report.json
+          if-no-files-found: ignore
