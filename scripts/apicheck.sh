@@ -17,7 +17,9 @@
 #     change on stdout ("- ./tile.FromColorMap: removed") and nothing when
 #     there is none. The exit status is 0 in both cases.
 #   - Commands (package main under cmd/ and examples/) are included; they
-#     cannot be imported, so their lines are dropped here.
+#     cannot be imported, so their lines are dropped here. A changed
+#     identifier is reported as "- ./cmd/x.Name: ...", a removed or added
+#     package as "- package github.com/jobrunner/geotiff/cmd/x: removed".
 set -euo pipefail
 
 APIDIFF_VERSION=${APIDIFF_VERSION:-v0.0.0-20261128033645-f63ec7c7eed0}
@@ -54,8 +56,11 @@ git worktree add --quiet --detach "$tmp/base" "$base"
 "${APIDIFF[@]}" -m "$tmp/base.export" "$tmp/head.export" > "$tmp/all.raw"
 "${APIDIFF[@]}" -m -incompatible "$tmp/base.export" "$tmp/head.export" > "$tmp/incompatible.raw"
 for f in all incompatible; do
-	grep -vE '^- \./(cmd|examples)/' "$tmp/$f.raw" > "$tmp/$f.txt" || [ $? -eq 1 ]
+	grep -vE "^- (\\./|package ${MODULE//./\\.}/)(cmd|examples)/" "$tmp/$f.raw" > "$tmp/$f.txt" || [ $? -eq 1 ]
 done
+# Drop section headings whose entries were all filtered out.
+awk '/^- /{ if (h != "") print h; h = ""; print; next } { h = $0 }' "$tmp/all.txt" > "$tmp/all.tmp"
+mv "$tmp/all.tmp" "$tmp/all.txt"
 
 {
 	echo "### API changes since ${base}"
