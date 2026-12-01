@@ -1,0 +1,119 @@
+package main
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestQualityDiff(t *testing.T) {
+	const (
+		cov = ".github/quality/coverage.txt"
+		mut = ".github/quality/mutation.txt"
+		ben = ".github/quality/bench.txt"
+	)
+	tests := []struct {
+		name         string
+		path         string
+		base, head   string
+		nilBase      bool
+		nilHead      bool
+		wantReasons  []string
+		wantDetails  []string
+		wantNeedAuth []bool
+	}{
+		{name: "identical", path: mut, base: "codec 82 70\n", head: "codec 82 70\n"},
+		{name: "floor raised", path: mut, base: "codec 82 70\n", head: "codec 83 70\n",
+			wantReasons: []string{"floor_raised"}, wantDetails: []string{"codec efficacy 82 -> 83"}, wantNeedAuth: []bool{false}},
+		{name: "floor lowered", path: mut, base: "codec 82 70\n", head: "codec 81 70\n",
+			wantReasons: []string{"floor_lowered"}, wantDetails: []string{"codec efficacy 82 -> 81"}, wantNeedAuth: []bool{true}},
+		{name: "one up one down", path: mut, base: "codec 82 70\n", head: "codec 83 69\n",
+			wantReasons:  []string{"floor_raised", "floor_lowered"},
+			wantDetails:  []string{"codec efficacy 82 -> 83", "codec mutant-coverage 70 -> 69"},
+			wantNeedAuth: []bool{false, true}},
+		{name: "package removed", path: mut, base: "codec 82 70\ncrs 85 92\n", head: "crs 85 92\n",
+			wantReasons: []string{"package_removed"}, wantDetails: []string{"codec"}, wantNeedAuth: []bool{true}},
+		{name: "package added", path: mut, base: "codec 82 70\n", head: "codec 82 70\nnewpkg 60 60\n",
+			wantReasons: []string{"package_added"}, wantDetails: []string{"newpkg"}, wantNeedAuth: []bool{false}},
+		{name: "coverage raised", path: cov, base: "lerc 96.7\n", head: "lerc 96.8\n",
+			wantReasons: []string{"floor_raised"}, wantDetails: []string{"lerc coverage 96.7 -> 96.8"}, wantNeedAuth: []bool{false}},
+		{name: "coverage lowered", path: cov, base: "lerc 96.7\n", head: "lerc 96.6\n",
+			wantReasons: []string{"floor_lowered"}, wantDetails: []string{"lerc coverage 96.7 -> 96.6"}, wantNeedAuth: []bool{true}},
+		{name: "path is cleaned", path: "./.github/quality/../quality/coverage.txt", base: "lerc 96.7\n", head: "lerc 96.6\n",
+			wantReasons: []string{"floor_lowered"}, wantDetails: []string{"lerc coverage 96.7 -> 96.6"}, wantNeedAuth: []bool{true}},
+		{name: "bytes tolerance widened", path: ben, base: "bytes-tolerance-pct 1\n", head: "bytes-tolerance-pct 2\n",
+			wantReasons: []string{"tolerance_widened"}, wantDetails: []string{"bytes-tolerance-pct 1 -> 2"}, wantNeedAuth: []bool{true}},
+		{name: "time tolerance widened", path: ben, base: "time-tolerance-pct 12\n", head: "time-tolerance-pct 15\n",
+			wantReasons: []string{"tolerance_widened"}, wantDetails: []string{"time-tolerance-pct 12 -> 15"}, wantNeedAuth: []bool{true}},
+		{name: "tolerance narrowed", path: ben, base: "bytes-tolerance-pct 2\n", head: "bytes-tolerance-pct 1\n",
+			wantReasons: []string{"tolerance_narrowed"}, wantDetails: []string{"bytes-tolerance-pct 2 -> 1"}, wantNeedAuth: []bool{false}},
+		{name: "exclusion added", path: ben, base: "exclude a\n", head: "exclude a\nexclude b\n",
+			wantReasons: []string{"exclusion_added"}, wantDetails: []string{"b"}, wantNeedAuth: []bool{true}},
+		{name: "exclusion removed", path: ben, base: "exclude a\nexclude b\n", head: "exclude a\n",
+			wantReasons: []string{"exclusion_removed"}, wantDetails: []string{"b"}, wantNeedAuth: []bool{false}},
+		{name: "time blocking disabled", path: ben, base: "time-blocking true\n", head: "time-blocking false\n",
+			wantReasons: []string{"time_blocking_disabled"}, wantDetails: []string{"time-blocking true -> false"}, wantNeedAuth: []bool{true}},
+		{name: "time blocking enabled", path: ben, base: "time-blocking false\n", head: "time-blocking true\n",
+			wantReasons: []string{"time_blocking_enabled"}, wantDetails: []string{"time-blocking false -> true"}, wantNeedAuth: []bool{false}},
+		{name: "comment only", path: mut, base: "# a\ncodec 82 70\n", head: "# b\ncodec 82 70\n",
+			wantReasons: []string{"comment_only"}, wantDetails: []string{""}, wantNeedAuth: []bool{false}},
+		{name: "comment only bench", path: ben, base: "# a\nexclude x\n", head: "exclude x\n",
+			wantReasons: []string{"comment_only"}, wantDetails: []string{""}, wantNeedAuth: []bool{false}},
+		{name: "file added", path: ben, nilBase: true, head: "exclude x\n",
+			wantReasons: []string{"file_added"}, wantDetails: []string{ben}, wantNeedAuth: []bool{false}},
+		{name: "file removed", path: cov, base: "lerc 96.7\n", nilHead: true,
+			wantReasons: []string{"file_removed"}, wantDetails: []string{cov}, wantNeedAuth: []bool{true}},
+		{name: "order by package then column", path: mut, base: "b 50 50\na 50 50\n", head: "b 49 49\na 49 49\n",
+			wantReasons:  []string{"floor_lowered", "floor_lowered", "floor_lowered", "floor_lowered"},
+			wantDetails:  []string{"a efficacy 50 -> 49", "a mutant-coverage 50 -> 49", "b efficacy 50 -> 49", "b mutant-coverage 50 -> 49"},
+			wantNeedAuth: []bool{true, true, true, true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var base, head []byte
+			if !tc.nilBase {
+				base = []byte(tc.base)
+			}
+			if !tc.nilHead {
+				head = []byte(tc.head)
+			}
+			got, err := QualityDiff(tc.path, base, head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var reasons, details []string
+			var auth []bool
+			for _, f := range got {
+				if f.Kind != "quality" || !strings.HasPrefix(f.Path, ".github/quality/") {
+					t.Errorf("finding %+v: want kind quality and a cleaned path", f)
+				}
+				reasons = append(reasons, f.Reason)
+				details = append(details, f.Detail)
+				auth = append(auth, f.NeedsAuth)
+			}
+			if !slices.Equal(reasons, tc.wantReasons) || !slices.Equal(details, tc.wantDetails) || !slices.Equal(auth, tc.wantNeedAuth) {
+				t.Errorf("got reasons %v details %q auth %v\nwant reasons %v details %q auth %v",
+					reasons, details, auth, tc.wantReasons, tc.wantDetails, tc.wantNeedAuth)
+			}
+		})
+	}
+}
+
+func TestQualityDiffErrors(t *testing.T) {
+	tests := []struct {
+		name, path, base, head string
+	}{
+		{"unparseable_head", ".github/quality/mutation.txt", "codec 75.0 70\n", "codec 75,0 70\n"},
+		{"unparseable_base", ".github/quality/coverage.txt", "lerc x\n", "lerc 90\n"},
+		{"bench unknown key", ".github/quality/bench.txt", "exclude a\n", "bogus 1\n"},
+		{"unknown path", "README.md", "a\n", "b\n"},
+		{"quality dir other file", ".github/quality/other.txt", "a 1\n", "a 2\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := QualityDiff(tc.path, []byte(tc.base), []byte(tc.head)); err == nil {
+				t.Errorf("got %+v, want an error", got)
+			}
+		})
+	}
+}

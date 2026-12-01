@@ -147,8 +147,19 @@ func compareBench(base, head map[string][]Sample, cfg BenchConfig) (report strin
 
 // readBenchConfig reads "key value" lines; "exclude" may repeat.
 func readBenchConfig(path string) (BenchConfig, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: reading the configuration named on the command line is the purpose
+	if err != nil {
+		return BenchConfig{}, err
+	}
+	defer func() { _ = f.Close() }()
+	return parseBenchConfig(path, f)
+}
+
+// parseBenchConfig parses the format of readBenchConfig from r; name
+// appears in error messages.
+func parseBenchConfig(name string, r io.Reader) (BenchConfig, error) {
 	var cfg BenchConfig
-	data, err := os.ReadFile(path) //nolint:gosec // G304: reading the configuration named on the command line is the purpose
+	data, err := io.ReadAll(r)
 	if err != nil {
 		return cfg, err
 	}
@@ -158,7 +169,7 @@ func readBenchConfig(path string) (BenchConfig, error) {
 			continue
 		}
 		if len(fields) != 2 {
-			return cfg, fmt.Errorf("%s:%d: want a key and a value", path, n+1)
+			return cfg, fmt.Errorf("%s:%d: want a key and a value", name, n+1)
 		}
 		switch k, v := fields[0], fields[1]; k {
 		case "bytes-tolerance-pct":
@@ -173,7 +184,7 @@ func readBenchConfig(path string) (BenchConfig, error) {
 			err = fmt.Errorf("unknown key %q", k)
 		}
 		if err != nil {
-			return cfg, fmt.Errorf("%s:%d: %w", path, n+1, err)
+			return cfg, fmt.Errorf("%s:%d: %w", name, n+1, err)
 		}
 	}
 	return cfg, nil

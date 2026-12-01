@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -25,9 +26,15 @@ func readBaseline(path string) (header string, entries []Entry, err error) {
 		return "", nil, err
 	}
 	defer func() { _ = f.Close() }()
+	return parseBaseline(path, f)
+}
+
+// parseBaseline parses the format of readBaseline from r; name appears in
+// error messages.
+func parseBaseline(name string, r io.Reader) (header string, entries []Entry, err error) {
 	var hdr strings.Builder
 	seen := map[string]bool{}
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(r)
 	for n := 1; sc.Scan(); n++ {
 		line := sc.Text()
 		if strings.HasPrefix(line, "#") {
@@ -41,27 +48,27 @@ func readBaseline(path string) (header string, entries []Entry, err error) {
 			continue
 		}
 		if len(fields) < 2 {
-			return "", nil, fmt.Errorf("%s:%d: want a package and at least one value", path, n)
+			return "", nil, fmt.Errorf("%s:%d: want a package and at least one value", name, n)
 		}
 		if seen[fields[0]] {
-			return "", nil, fmt.Errorf("%s:%d: package %s listed twice", path, n, fields[0])
+			return "", nil, fmt.Errorf("%s:%d: package %s listed twice", name, n, fields[0])
 		}
 		seen[fields[0]] = true
 		e := Entry{Pkg: fields[0]}
 		for _, s := range fields[1:] {
 			v, err := strconv.ParseFloat(s, 64)
 			if err != nil {
-				return "", nil, fmt.Errorf("%s:%d: %w", path, n, err)
+				return "", nil, fmt.Errorf("%s:%d: %w", name, n, err)
 			}
 			// A NaN floor would make every comparison false and disable
 			// the gate; floors are percentages.
 			if !(v >= 0 && v <= 100) {
-				return "", nil, fmt.Errorf("%s:%d: %s is not a percentage between 0 and 100", path, n, s)
+				return "", nil, fmt.Errorf("%s:%d: %s is not a percentage between 0 and 100", name, n, s)
 			}
 			e.Values = append(e.Values, v)
 		}
 		if len(entries) > 0 && len(e.Values) != len(entries[0].Values) {
-			return "", nil, fmt.Errorf("%s:%d: want %d values", path, n, len(entries[0].Values))
+			return "", nil, fmt.Errorf("%s:%d: want %d values", name, n, len(entries[0].Values))
 		}
 		entries = append(entries, e)
 	}
