@@ -27,9 +27,12 @@ MODULE=github.com/jobrunner/geotiff
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
+# The latest release before HEAD: describing HEAD^ instead of HEAD skips a
+# tag on HEAD itself, so that a release tag is compared with the previous
+# release rather than with itself.
 base=${1:-}
 if [ -z "$base" ]; then
-	if ! base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null); then
+	if ! base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^ 2>/dev/null); then
 		echo "no release tag yet, nothing to compare"
 		exit 0
 	fi
@@ -46,10 +49,13 @@ git worktree add --quiet --detach "$tmp/base" "$base"
 (cd "$tmp/base" && "${APIDIFF[@]}" -m -w "$tmp/base.export" "$MODULE")
 "${APIDIFF[@]}" -m -w "$tmp/head.export" "$MODULE"
 
-"${APIDIFF[@]}" -m "$tmp/base.export" "$tmp/head.export" |
-	grep -vE '^- \./(cmd|examples)/' > "$tmp/all.txt" || true
-"${APIDIFF[@]}" -m -incompatible "$tmp/base.export" "$tmp/head.export" |
-	grep -vE '^- \./(cmd|examples)/' > "$tmp/incompatible.txt" || true
+# apidiff writes to files first, so that a failure of apidiff stops the
+# script; grep then exits 1 when no line is left, which is not an error.
+"${APIDIFF[@]}" -m "$tmp/base.export" "$tmp/head.export" > "$tmp/all.raw"
+"${APIDIFF[@]}" -m -incompatible "$tmp/base.export" "$tmp/head.export" > "$tmp/incompatible.raw"
+for f in all incompatible; do
+	grep -vE '^- \./(cmd|examples)/' "$tmp/$f.raw" > "$tmp/$f.txt" || [ $? -eq 1 ]
+done
 
 {
 	echo "### API changes since ${base}"
