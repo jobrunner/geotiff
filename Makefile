@@ -6,12 +6,13 @@ GOVULNCHECK_VERSION   ?= v1.10.0
 GREMLINS_VERSION      ?= v0.6.0
 CYCLONEDX_VERSION     ?= v1.12.0
 GO_LICENSES_VERSION   ?= v2.0.1
+X_EXP_VERSION         ?= v0.0.0-20261128033645-f63ec7c7eed0
 # Licenses dependencies may use: compatible with distributing the module under
 # the Apache License 2.0 (no GPL, LGPL, AGPL, SSPL or unknown licenses).
 ALLOWED_LICENSES      ?= Apache-2.0,MIT,BSD-2-Clause,BSD-3-Clause,ISC,Zlib,CC0-1.0,Unlicense,MPL-2.0
 FUZZTIME              ?= 1m
 
-.PHONY: all test race lint vuln licenses fuzz mutation sbom
+.PHONY: all test race lint vuln licenses fuzz mutation sbom apicheck
 
 all: test lint vuln licenses
 
@@ -41,3 +42,6 @@ sbom: ## Write the CycloneDX SBOM of the module to sbom.cdx.json
 
 mutation: ## Mutation testing per package with the thresholds in scripts/mutation.sh
 	bash scripts/mutation.sh
+
+apicheck: ## Fail on incompatible API changes since the last release without a breaking change marker
+	APIDIFF_VERSION=$(X_EXP_VERSION) bash scripts/apicheck.sh

@@ -3,7 +3,8 @@
 # The library supports the Go releases that are still maintained, so tests run
 # on both; lint runs on the oldest supported release (the go directive in
 # go.mod). The licenses job rejects dependencies whose license is not
-# compatible with Apache-2.0. Security scans live in security.yml, mutation
+# compatible with Apache-2.0. The api job compares the exported API with the
+# latest release. Security scans live in security.yml, mutation
 # testing in mutation.yml and commit message checks in commitlint.yml.
 name: CI
 
@@ -56,6 +57,15 @@ jobs:
       - name: Test with race detector
         run: go test -race -count=1 ./...
 
+      # tools/qa is a separate module that evaluates the quality gates; the
+      # commands above do not include it.
+      - name: Check, vet and test tools/qa
+        run: |
+          go -C tools/qa mod tidy
+          git diff --exit-code -- tools/qa/go.mod
+          go -C tools/qa vet ./...
+          go -C tools/qa test -count=1 ./...
+
   lint:
     name: golangci-lint
     runs-on: ubuntu-latest
@@ -74,6 +84,34 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+
+      - name: Run golangci-lint on tools/qa
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          working-directory: tools/qa
+
+  api:
+    name: api compatibility
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Tags and history: the gate compares with the latest release tag
+          # and reads the commit messages since then.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      # An incompatible change of the exported API since the latest release
+      # needs a commit with a breaking change marker; see scripts/apicheck.sh.
+      - name: Check API compatibility
+        run: make apicheck
 
   licenses:
     name: licenses
