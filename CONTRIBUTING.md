@@ -39,6 +39,17 @@ be rebased onto the current `main` (locally with `git rebase`, or with
 branch fails the `rebased` check. Pull requests are merged with a merge
 commit; squash merges are disabled.
 
+## Quality gates
+
+Pull requests are checked against the floors and tolerances in
+`.github/quality`: coverage per package (`make coverage`), mutation testing
+of the changed packages (`make mutation`), API compatibility with the latest
+release (`make apicheck`) and benchmarks against the base
+(`make bench-compare BASE=main`). The floors rise automatically after the
+weekly full mutation run. Lowering a floor or widening a tolerance is a
+deliberate change of the file in the pull request, with the reason in the
+commit message.
+
 ## Code derived from other projects
 
 The library must stay free of cgo and bindings to C, C++ or Rust. Code that

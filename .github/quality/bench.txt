@@ -1,0 +1,23 @@
+# Tolerances of the benchmark gate (.github/workflows/bench.yml, make
+# bench-compare, tools/qa bench). Base and head run in turns on the same
+# runner; medians are compared for B/op and ns/op, maxima for allocs/op.
+#
+#   allocs/op: no rise at all.
+#   B/op:      rise of at most bytes-tolerance-pct.
+#   ns/op:     rise of at most time-tolerance-pct; enforced only while
+#              time-blocking is true, reported otherwise.
+#   exclude:   benchmark reported only, never failed.
+#
+# Calibration (2026-12-01): five A/A runs on ubuntu-latest (base = head,
+# 10 rounds of 200ms, Intel Xeon 6975P-C), largest deviation of the
+# medians per run:
+#   - allocs/op differed only in BenchmarkReadWindowUncached (207 to 215
+#     within one side: parallel prefetch), which is therefore excluded.
+#   - B/op: 0.183 % (BenchmarkOpenRemote); next 0.132 % (DecodeG3), 0.120 %
+#     (DecodeG4). Tolerance: rounded up to 1 %.
+#   - ns/op: 5.6 % (DecodeG4); next 3.2 % (DecodeG3), 3.0 % (lerc
+#     california). Tolerance: twice the largest deviation, rounded up.
+bytes-tolerance-pct 1
+time-tolerance-pct 12
+time-blocking true
+exclude github.com/jobrunner/geotiff/BenchmarkReadWindowUncached
