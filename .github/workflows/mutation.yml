@@ -47,7 +47,9 @@ jobs:
       # Every library package needs floors in .github/quality/mutation.txt;
       # the package lists below are read from that file.
       - name: Check that every library package has mutation floors
-        run: go -C tools/qa run . listed -baseline "$PWD/.github/quality/mutation.txt" -packages "$(go list ./...)"
+        run: |
+          pkgs=$(go list ./...)
+          go -C tools/qa run . listed -baseline "$PWD/.github/quality/mutation.txt" -packages "$pkgs"
 
       - name: Run mutation testing
         env:

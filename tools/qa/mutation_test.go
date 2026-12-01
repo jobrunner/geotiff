@@ -130,3 +130,11 @@ func TestRatchetIgnoresInvalidReport(t *testing.T) {
 		t.Errorf("warnings %q, want two", warnings)
 	}
 }
+
+func TestListedRejectsEmptyPackageList(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "m.txt")
+	os.WriteFile(p, []byte("codec 82 58\n"), 0o644)
+	if err := runListed([]string{"-baseline", p, "-packages", ""}); err == nil {
+		t.Error("empty package list: no error")
+	}
+}

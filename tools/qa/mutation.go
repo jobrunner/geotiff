@@ -154,6 +154,9 @@ func runListed(args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(all) == 0 {
+		return errors.New("listed: -packages is empty; did go list fail?")
+	}
 	_, base, err := readBaseline(*baseline)
 	if err != nil {
 		return err
