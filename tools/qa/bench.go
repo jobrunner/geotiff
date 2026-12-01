@@ -145,7 +145,7 @@ func compareBench(base, head map[string][]Sample, cfg BenchConfig) (report strin
 // readBenchConfig reads "key value" lines; "exclude" may repeat.
 func readBenchConfig(path string) (BenchConfig, error) {
 	var cfg BenchConfig
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: reading the configuration named on the command line is the purpose
 	if err != nil {
 		return cfg, err
 	}
@@ -191,12 +191,12 @@ func runBench(args []string) error {
 	}
 	var sides [2]map[string][]Sample
 	for i, p := range []string{*basePath, *headPath} {
-		f, err := os.Open(p)
+		f, err := os.Open(p) //nolint:gosec // G304: reading the benchmark output named on the command line is the purpose
 		if err != nil {
 			return err
 		}
 		sides[i], err = parseBench(f)
-		f.Close()
+		_ = f.Close()
 		if err != nil {
 			return err
 		}
