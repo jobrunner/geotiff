@@ -355,13 +355,34 @@ make licenses  # dependency licenses compatible with Apache-2.0
 make fuzz      # every fuzz target (FUZZTIME=1m)
 make mutation  # mutation testing per package (gremlins)
 make sbom      # CycloneDX SBOM in sbom.cdx.json
+make coverage  # statement coverage per package against its floor
+make apicheck  # API changes since the last release
+make bench-compare BASE=main  # benchmarks against another revision
 sh testdata/fetch.sh && go test -run TestExternalCorpus -v .
 ```
 
 CI runs the tests on the maintained Go releases, golangci-lint, a license
 check of the dependencies and of code derived from other projects, govulncheck,
 gitleaks, zizmor, short fuzz runs, mutation testing of changed packages and
-commit message checks, and attaches the SBOM to every release.
+commit message checks. Pull requests also pass these quality gates; their
+floors and tolerances live in `.github/quality` and were derived from
+repeated measurements on the CI runner:
+
+- Coverage: the statement coverage of every package must not fall below its
+  floor in `coverage.txt`.
+- Mutation testing: test efficacy and mutator coverage of every changed
+  package must not fall below the floors in `mutation.txt`.
+- API compatibility: an incompatible change of the exported API since the
+  latest release requires a commit marked as a breaking change.
+- Benchmarks: the benchmarks of the pull request and of its base run in turns
+  on the same runner; allocs/op must not rise, B/op and ns/op may rise by at
+  most the tolerances in `bench.txt`.
+
+After the weekly full mutation run, the coverage and mutation floors are
+raised to the new measurements in a pull request; they are never lowered
+automatically. release-please versions the module, keeps
+[CHANGELOG.md](CHANGELOG.md) and publishes the releases; the SBOM is attached
+to every release.
 
 - `testdata/gdal` holds 288 files written by GDAL 3.13 that cover every
   combination of compression, data type, predictor, layout, byte order and
