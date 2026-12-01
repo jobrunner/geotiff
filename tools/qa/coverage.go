@@ -91,10 +91,29 @@ func gated(pkg string) bool {
 	return !strings.HasPrefix(pkg, "cmd/") && !strings.HasPrefix(pkg, "examples/")
 }
 
+// relativePackages converts the import paths in list (separated by white
+// space, as printed by go list ./...) to paths relative to module.
+func relativePackages(list, module string) ([]string, error) {
+	var out []string
+	for _, p := range strings.Fields(list) {
+		switch rel, ok := strings.CutPrefix(p, module); {
+		case !ok || (rel != "" && !strings.HasPrefix(rel, "/")):
+			return nil, fmt.Errorf("package %s is outside module %s", p, module)
+		case rel == "":
+			out = append(out, ".")
+		default:
+			out = append(out, rel[1:])
+		}
+	}
+	return out, nil
+}
+
 // checkCoverage compares the measured coverage with the baseline and
 // returns one message per failure: a package below its floor, a library
-// package without a baseline entry, or an entry without a measurement.
-func checkCoverage(base []Entry, measured map[string]Counts) []string {
+// package without a baseline entry, an entry without a measurement, or a
+// library package in all (every package of the module) that was not
+// measured because it has no tests.
+func checkCoverage(base []Entry, measured map[string]Counts, all []string) []string {
 	var fails []string
 	known := map[string]bool{}
 	for _, e := range base {
@@ -111,6 +130,11 @@ func checkCoverage(base []Entry, measured map[string]Counts) []string {
 	for _, pkg := range slices.Sorted(maps.Keys(measured)) {
 		if gated(pkg) && !known[pkg] {
 			fails = append(fails, fmt.Sprintf("%s: measured but missing from the baseline; add it", pkg))
+		}
+	}
+	for _, pkg := range all {
+		if _, ok := measured[pkg]; !ok && gated(pkg) && !known[pkg] {
+			fails = append(fails, fmt.Sprintf("%s: not measured (no test files?) and missing from the baseline", pkg))
 		}
 	}
 	return fails
@@ -136,6 +160,7 @@ func runCoverage(args []string) error {
 	profile := fs.String("profile", "coverage.out", "coverage profile of go test -coverprofile")
 	baseline := fs.String("baseline", ".github/quality/coverage.txt", "baseline file")
 	module := fs.String("module", "github.com/jobrunner/geotiff", "module path")
+	packages := fs.String("packages", "", "every package of the module (go list ./...), to find library packages without tests")
 	update := fs.Bool("update", false, "raise the baseline to the measurement instead of checking it")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -149,6 +174,10 @@ func runCoverage(args []string) error {
 	if err != nil {
 		return err
 	}
+	all, err := relativePackages(*packages, *module)
+	if err != nil {
+		return err
+	}
 	header, base, err := readBaseline(*baseline)
 	if err != nil {
 		return err
@@ -156,13 +185,17 @@ func runCoverage(args []string) error {
 	fmt.Println("| package | statements | covered | coverage | baseline |")
 	fmt.Println("|---|---:|---:|---:|---:|")
 	for _, e := range base {
-		c := measured[e.Pkg]
+		c, ok := measured[e.Pkg]
+		if !ok {
+			fmt.Printf("| %s | | | not measured | %.1f %% |\n", e.Pkg, e.Values[0])
+			continue
+		}
 		fmt.Printf("| %s | %d | %d | %.1f %% | %.1f %% |\n", e.Pkg, c.Total, c.Covered, percent(c), e.Values[0])
 	}
 	if *update {
 		return writeBaseline(*baseline, header, raiseCoverage(base, measured))
 	}
-	fails := checkCoverage(base, measured)
+	fails := checkCoverage(base, measured, all)
 	for _, msg := range fails {
 		fmt.Println("FAIL", msg)
 	}

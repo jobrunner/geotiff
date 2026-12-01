@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -75,22 +76,22 @@ func TestPercentTruncates(t *testing.T) {
 
 func TestCoverageCheck(t *testing.T) {
 	base := []Entry{{Pkg: "codec", Values: []float64{75.0}}}
-	if fails := checkCoverage(base, map[string]Counts{"codec": {749, 1000}}); len(fails) != 1 ||
+	if fails := checkCoverage(base, map[string]Counts{"codec": {749, 1000}}, nil); len(fails) != 1 ||
 		!strings.Contains(fails[0], "codec") || !strings.Contains(fails[0], "74.9") || !strings.Contains(fails[0], "75.0") {
 		t.Errorf("74.9 below 75.0: failures %q", fails)
 	}
-	if fails := checkCoverage(base, map[string]Counts{"codec": {750, 1000}}); len(fails) != 0 {
+	if fails := checkCoverage(base, map[string]Counts{"codec": {750, 1000}}, nil); len(fails) != 0 {
 		t.Errorf("75.0 at 75.0: failures %q", fails)
 	}
 }
 
 func TestCoverageUnknownPackage(t *testing.T) {
 	base := []Entry{{Pkg: "codec", Values: []float64{75.0}}}
-	fails := checkCoverage(base, map[string]Counts{"codec": {800, 1000}, "sidecar": {1, 2}})
+	fails := checkCoverage(base, map[string]Counts{"codec": {800, 1000}, "sidecar": {1, 2}}, nil)
 	if len(fails) != 1 || !strings.Contains(fails[0], "sidecar") {
 		t.Errorf("measured package without baseline: failures %q", fails)
 	}
-	fails = checkCoverage(append(base, Entry{Pkg: "crs", Values: []float64{80}}), map[string]Counts{"codec": {800, 1000}})
+	fails = checkCoverage(append(base, Entry{Pkg: "crs", Values: []float64{80}}), map[string]Counts{"codec": {800, 1000}}, nil)
 	if len(fails) != 1 || !strings.Contains(fails[0], "crs") {
 		t.Errorf("baseline without measurement: failures %q", fails)
 	}
@@ -104,5 +105,29 @@ func TestCoverageUpdateNeverLowers(t *testing.T) {
 	}
 	if base[1].Values[0] != 80.0 {
 		t.Errorf("raiseCoverage modified its input")
+	}
+}
+
+func TestCoverageUntestedPackage(t *testing.T) {
+	// raster has no test files, so the profile has no entry for it; cmd/x
+	// is not gated.
+	base := []Entry{{Pkg: "codec", Values: []float64{75.0}}}
+	all := []string{"codec", "raster", "cmd/x", "examples/y"}
+	fails := checkCoverage(base, map[string]Counts{"codec": {800, 1000}}, all)
+	if len(fails) != 1 || !strings.Contains(fails[0], "raster") || !strings.Contains(fails[0], "not measured") {
+		t.Errorf("failures %q, want one for raster", fails)
+	}
+}
+
+func TestRelativePackages(t *testing.T) {
+	got, err := relativePackages("github.com/m github.com/m/codec\ngithub.com/m/internal/ccitt", "github.com/m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{".", "codec", "internal/ccitt"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if _, err := relativePackages("other.org/x", "github.com/m"); err == nil {
+		t.Error("package outside the module: no error")
 	}
 }
