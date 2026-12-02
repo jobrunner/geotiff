@@ -119,8 +119,10 @@ the following yields `exception_added` and needs an approval:
 - in Go files: `//nolint`, `#nosec`, `//gosec:disable`, `//lint:ignore`
 - in files ending in `_test.go`: calls of `Skip`, `Skipf` and `SkipNow`
 - in `go.mod` files: a line that starts with `replace`, `exclude`,
-  `retract`, `toolchain`, `godebug` or `tool`, and a line inside a block
-  `replace (`, `exclude (`, `godebug (` or `tool (`
+  `retract`, `toolchain`, `godebug`, `tool` or `ignore`, and a line inside a
+  block `replace (`, `exclude (`, `godebug (`, `tool (` or `ignore (`;
+  `ignore` removes directories from package patterns such as `./...`, so
+  tests, coverage and mutation would skip them
 
 A line that exists unchanged in the base, anywhere in the file, is not new.
 Changes of `require` and `go` lines in `go.mod` need no approval.

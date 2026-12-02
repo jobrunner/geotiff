@@ -217,14 +217,16 @@ func goExceptions(isTest bool) func(lines []string) []bool {
 }
 
 // goModDirectives are the go.mod directives that change which code or
-// toolchain is built, or how it behaves, beyond a version requirement.
+// toolchain is built, or how it behaves, beyond a version requirement. The
+// ignore directive removes directories from package patterns such as ./...,
+// so tests, coverage and mutation would skip them.
 var goModDirectives = map[string]bool{
-	"replace": true, "exclude": true, "retract": true, "toolchain": true, "godebug": true, "tool": true,
+	"replace": true, "exclude": true, "retract": true, "toolchain": true, "godebug": true, "tool": true, "ignore": true,
 }
 
 // goModBlocks are the directives whose block form "<directive> (" marks
 // every line up to the closing ")".
-var goModBlocks = map[string]bool{"replace": true, "exclude": true, "godebug": true, "tool": true}
+var goModBlocks = map[string]bool{"replace": true, "exclude": true, "godebug": true, "tool": true, "ignore": true}
 
 // goModExceptions marks the lines of a go.mod file that start with one of
 // goModDirectives, and the lines inside a block of goModBlocks. Changes of
