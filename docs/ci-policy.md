@@ -232,10 +232,9 @@ expired private key and a failed workflow before the check run is created.
   Any workflow of the repository can create a check run with the name of a
   required check. The missing workflows permission of `agent-mihi` keeps
   agents from adding such a workflow. A merge gate of the controller that
-  verifies the origin of these checks is planned (task 2.4 of the internal
-  plan of the agent-only CI). Case P3 of the verification checks that
-  `agent-mihi` can still push a branch rebased onto a `main` whose
-  workflows changed.
+  verifies the origin of these checks is planned. Case P3 of the
+  verification checks that `agent-mihi` can still push a branch rebased onto
+  a `main` whose workflows changed.
 - The measurement jobs (coverage, benchmarks, mutation) run the tests of the
   pull request in the same job as the evaluator and the baselines. A
   deliberately hostile test can change `.github/quality/*` or `tools/qa` in
@@ -245,8 +244,7 @@ expired private key and a failed workflow before the check run is created.
   fail if the run changed one of these tracked files. This step does not
   detect untracked files or a file restored before the step, and the
   mutation job has no such step. Planned remedy: the verdicts are computed
-  in a separate job with the tooling of the base revision (phase 2 of the
-  agent-only CI).
+  in a separate job with the tooling of the base revision.
 - Every version update of GitHub Actions by Dependabot changes
   `.github/workflows/**` and therefore needs an approval.
 - Pull requests from forks: `policy.yml` accepts a pull request only if
