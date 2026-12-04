@@ -4,7 +4,11 @@
 
 package geotiff
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+	"time"
+)
 
 // checkAllocs fails when f allocates more than budget times per call on
 // average over runs calls. testing.AllocsPerRun runs f once before measuring
@@ -69,4 +73,22 @@ func TestAllocsReadWindowUncached(t *testing.T) {
 	ds := openTest(t, "cog_uint16_deflate.tif", WithCache(NewCache(0)))
 	win := Window{Width: ds.Width(), Height: ds.Height()}
 	checkAllocs(t, 188+4, func() { _, _ = ds.ReadWindow(bg, win) }) // measured 188
+}
+
+// TestAllocsReadWindowLatency pins the workload of
+// BenchmarkReadWindowLatency: 16 block rows read in parallel from a source
+// with 1 ms latency per block read. The benchmark reports 189 or 190
+// allocs/op at low iteration counts, depending on scheduling. Under
+// AllocsPerRun the count was 189 in each of 5 x 50 runs with Go 1.26.0,
+// 1.26.11 and 1.27.4, in 20 repetitions each.
+func TestAllocsReadWindowLatency(t *testing.T) {
+	data, end := tallTiled(t, 64, 16)
+	g := &gatedReader{r: bytes.NewReader(data), lo: 8, hi: end, delay: time.Millisecond}
+	ds, err := Open(bg, g, int64(len(data)), WithCache(NewCache(0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ds.Close()
+	win := Window{Width: 64, Height: 64 * 16}
+	checkAllocs(t, 189, func() { _, _ = ds.ReadWindow(bg, win) }) // measured 189
 }

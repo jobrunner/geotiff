@@ -22,9 +22,11 @@
 #   gh workflow run bench.yml --ref main -f base=HEAD
 # (base = head unless another base is given).
 #
-# The exclusion of BenchmarkReadWindowUncached is to be re-evaluated after
-# A/A runs with the b.Loop benchmarks; its allocations are now pinned by
-# TestAllocsReadWindowUncached (alloc_budget_test.go).
+# After A/A runs with the b.Loop benchmarks, BenchmarkReadWindowUncached
+# (excluded) and BenchmarkReadWindowLatency (about 75 iterations per round,
+# allocs/op depending on scheduling) are to be re-evaluated; the allocations
+# of both workloads are now pinned by TestAllocsReadWindowUncached and
+# TestAllocsReadWindowLatency (alloc_budget_test.go).
 bytes-tolerance-pct 1
 time-tolerance-pct 12
 time-blocking true
