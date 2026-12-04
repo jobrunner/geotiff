@@ -11,7 +11,7 @@ import (
 )
 
 // checkAllocs fails when f allocates more than budget times per call on
-// average over runs calls. testing.AllocsPerRun runs f once before measuring
+// average over 100 calls. testing.AllocsPerRun runs f once before measuring
 // and sets GOMAXPROCS to 1 while it measures, so that the counts do not
 // depend on the iteration count or on parallel scheduling.
 //
@@ -19,7 +19,14 @@ import (
 // the budget to the new value; a rise needs a reason.
 func checkAllocs(t *testing.T, budget float64, f func()) {
 	t.Helper()
-	if got := testing.AllocsPerRun(100, f); got > budget {
+	checkAllocsRuns(t, 100, budget, f)
+}
+
+// checkAllocsRuns is checkAllocs over the given number of calls, for slow
+// workloads whose count does not vary.
+func checkAllocsRuns(t *testing.T, runs int, budget float64, f func()) {
+	t.Helper()
+	if got := testing.AllocsPerRun(runs, f); got > budget {
 		t.Errorf("%v allocations per call, budget %v: find the new allocation or, if it is intended, raise the budget to %v", got, budget, got)
 	}
 }
@@ -79,7 +86,12 @@ func TestAllocsReadWindowUncached(t *testing.T) {
 // with 1 ms latency per block read. The benchmark reports 189 or 190
 // allocs/op at low iteration counts, depending on scheduling. Under
 // AllocsPerRun the count was 189 in each of 5 x 50 runs with Go 1.26.0,
-// 1.26.11 and 1.27.4, in 20 repetitions each.
+// 1.26.11 and 1.27.4, in 20 repetitions each. Single calls occasionally
+// allocate a few more (190 to 193, about once in 40 calls), which averages
+// out over enough calls: over 5 calls the test failed in about 1 of 50
+// repetitions, over 20 calls it passed 200 of 200 with Go 1.26.0 and 1.27.4
+// and 100 of 100 under parallel load. Each call waits for the simulated
+// latency, so the test measures 20 calls instead of 100.
 func TestAllocsReadWindowLatency(t *testing.T) {
 	data, end := tallTiled(t, 64, 16)
 	g := &gatedReader{r: bytes.NewReader(data), lo: 8, hi: end, delay: time.Millisecond}
@@ -89,5 +101,5 @@ func TestAllocsReadWindowLatency(t *testing.T) {
 	}
 	defer ds.Close()
 	win := Window{Width: 64, Height: 64 * 16}
-	checkAllocs(t, 189, func() { _, _ = ds.ReadWindow(bg, win) }) // measured 189
+	checkAllocsRuns(t, 20, 189, func() { _, _ = ds.ReadWindow(bg, win) }) // measured 189
 }
