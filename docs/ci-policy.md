@@ -124,13 +124,19 @@ the following yields `exception_added` and needs an approval:
   `ignore` removes directories from package patterns such as `./...`, so
   tests, coverage and mutation would skip them
 
-A line is new unless the line diff between the base and the head keeps it in
-place. The line diff is a longest common subsequence of the lines of both
-revisions. Moving a marker line past two or more other lines therefore counts
-as adding it. A move past a single line is ambiguous: the diff may keep the
-marker line and report the other line as added instead. Lines are
-compared byte for byte, including a carriage return before the line feed.
-Changes of `require` and `go` lines in `go.mod` need no approval.
+A matching line is new unless the line diff between the base and the head
+keeps it and its neighbours are unchanged. The line diff is a longest common
+subsequence of the lines of both revisions. The line before and the line
+after the matching line in the head must equal the lines before and after
+its counterpart in the base; the start and the end of the file count as
+equal neighbours. Moving a matching line therefore counts as adding it, even
+by a single line. Editing, adding or removing a line directly next to a
+matching line also counts as adding it and needs an approval, although the
+marker itself is unchanged. Lines are compared byte for byte, including a
+carriage return before the line feed.
+
+Changes of `require` and `go` lines in `go.mod` need no approval unless they
+are directly next to a matching line.
 
 ### Symbolic links
 
@@ -219,6 +225,9 @@ expired private key and a failed workflow before the check run is created.
 
 ## Known limits
 
+- The exception markers are found line by line. A selector split across
+  lines, such as `t.` at the end of one line and `SkipNow()` on the next, is
+  valid Go, and gofmt keeps it. `qa policy` does not detect such a call.
 - The owner is an administrator. The boundary protects against agents. It
   does not protect against a compromised owner account.
 - If `policy.yml` fails before the check run is created while it evaluates

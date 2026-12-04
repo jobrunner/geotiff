@@ -7,25 +7,39 @@ package main
 // common subsequence is found with the linear space variant of the Myers
 // O((N+M)D) difference algorithm.
 func keptLines(a, b []string) []bool {
-	d := lineDiff{a: a, b: b, kept: make([]bool, len(b))}
+	kept := make([]bool, len(b))
+	for i, j := range matchLines(a, b) {
+		kept[i] = j >= 0
+	}
+	return kept
+}
+
+// matchLines returns for every line of b the index of the line of a that
+// the common subsequence of keptLines pairs it with, or -1 for a line of
+// b that is not kept.
+func matchLines(a, b []string) []int {
+	d := lineDiff{a: a, b: b, match: make([]int, len(b))}
+	for i := range d.match {
+		d.match[i] = -1
+	}
 	d.compare(0, len(a), 0, len(b))
-	return d.kept
+	return d.match
 }
 
 type lineDiff struct {
-	a, b []string
-	kept []bool
+	a, b  []string
+	match []int
 }
 
-// compare marks the kept lines of b[b0:b1] against a[a0:a1].
+// compare pairs the kept lines of b[b0:b1] with lines of a[a0:a1].
 func (d *lineDiff) compare(a0, a1, b0, b1 int) {
 	for a0 < a1 && b0 < b1 && d.a[a0] == d.b[b0] {
-		d.kept[b0] = true
+		d.match[b0] = a0
 		a0++
 		b0++
 	}
 	for a0 < a1 && b0 < b1 && d.a[a1-1] == d.b[b1-1] {
-		d.kept[b1-1] = true
+		d.match[b1-1] = a1 - 1
 		a1--
 		b1--
 	}
@@ -34,7 +48,7 @@ func (d *lineDiff) compare(a0, a1, b0, b1 int) {
 	}
 	x0, y0, x1, y1 := d.middleSnake(a0, a1, b0, b1)
 	for y := y0; y < y1; y++ {
-		d.kept[y] = true
+		d.match[y] = x0 + y - y0
 	}
 	d.compare(a0, x0, b0, y0)
 	d.compare(x1, a1, y1, b1)

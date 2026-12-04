@@ -169,10 +169,14 @@ func EvaluatePolicy(changes []Change, read ReadFunc, mode ModeFunc, surfaces []S
 
 // exceptionFindings yields exception_added for every line of the head
 // that is new and that check marks. check receives all lines of the head
-// and returns one mark per line. A line is new unless the line diff
-// between the base and the head keeps it, so a marked line that moves to
-// another place counts as added. Lines are compared byte for byte; a
-// carriage return before the line feed is part of the line.
+// and returns one mark per line. A marked line is new unless the line
+// diff between the base and the head keeps it and its neighbours are
+// unchanged: the line before and the line after it in the head must equal
+// the lines before and after its counterpart in the base, where the start
+// and the end of the file count as equal. A marked line that moves, or a
+// line next to it that is edited, therefore counts as added. Lines are
+// compared byte for byte; a carriage return before the line feed is part
+// of the line.
 func exceptionFindings(c Change, read ReadFunc, base, head string, check func(lines []string) []bool) ([]Finding, error) {
 	var b []byte
 	if c.Status != 'A' {
@@ -189,16 +193,31 @@ func exceptionFindings(c Change, read ReadFunc, base, head string, check func(li
 	if err != nil {
 		return nil, err
 	}
+	baseLines := strings.Split(string(b), "\n")
 	lines := strings.Split(string(h), "\n")
-	kept := keptLines(strings.Split(string(b), "\n"), lines)
+	match := matchLines(baseLines, lines)
 	marked := check(lines)
 	var out []Finding
 	for i, l := range lines {
-		if !kept[i] && marked[i] {
+		if marked[i] && !unchangedInPlace(baseLines, lines, i, match[i]) {
 			out = append(out, Finding{Path: c.Path, Kind: "exception", Reason: "exception_added", Detail: strings.TrimSpace(l), NeedsAuth: true})
 		}
 	}
 	return out, nil
+}
+
+// unchangedInPlace reports whether line i of the head, paired with line j
+// of the base (-1 for none), has the same neighbours on both sides. A
+// missing neighbour at the start or the end of a file equals only another
+// missing neighbour.
+func unchangedInPlace(base, head []string, i, j int) bool {
+	if j < 0 {
+		return false
+	}
+	before := (i == 0) == (j == 0) && (i == 0 || head[i-1] == base[j-1])
+	last, baseLast := i == len(head)-1, j == len(base)-1
+	after := last == baseLast && (last || head[i+1] == base[j+1])
+	return before && after
 }
 
 // goExceptions marks the lines of a Go file that disable a linter or, in a

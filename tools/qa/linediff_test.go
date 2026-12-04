@@ -123,3 +123,31 @@ func TestKeptLinesExhaustive(t *testing.T) {
 		}
 	}
 }
+
+// TestMatchLines checks that matchLines pairs every kept head line with an
+// equal base line, in increasing order on both sides.
+func TestMatchLines(t *testing.T) {
+	a := split("p a x b x c q")
+	b := split("x a p b x c q z")
+	got := matchLines(a, b)
+	if len(got) != len(b) {
+		t.Fatalf("got %d entries for %d lines", len(got), len(b))
+	}
+	last, kept := -1, 0
+	for i, j := range got {
+		if j < 0 {
+			continue
+		}
+		kept++
+		if j <= last || a[j] != b[i] {
+			t.Fatalf("entry %d -> %d invalid in %v", i, j, got)
+		}
+		last = j
+	}
+	if kept != lcsLength(a, b) {
+		t.Errorf("matched %d lines, longest common subsequence has %d", kept, lcsLength(a, b))
+	}
+	if !slices.Equal(matchLines(split("a b"), split("a b")), []int{0, 1}) {
+		t.Error("identical sequences must match one to one")
+	}
+}
