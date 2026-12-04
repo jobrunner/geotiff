@@ -13,8 +13,9 @@ func TestSelect(t *testing.T) {
 		"lerc":  {Dir: "lerc"},
 		"tile":  {Dir: "tile", Deps: []string{"."}, TestdataRefs: []string{"testdata/gdal"}},
 		"cmd/x": {Dir: "cmd/x", Deps: []string{"."}},
+		"glob":  {Dir: "glob", TestdataRefs: []string{"lerc/testdata/gdal"}},
 	}
-	mutationPkgs := []string{".", "codec", "lerc", "tile"}
+	mutationPkgs := []string{".", "codec", "glob", "lerc", "tile"}
 	f, err := os.Open("../../.github/quality/mutation-select.txt")
 	if err != nil {
 		t.Fatal(err)
@@ -36,6 +37,7 @@ func TestSelect(t *testing.T) {
 		{"source_reverse", []Change{{'M', "lerc/x.go", ""}}, []string{".", "codec", "lerc", "tile"}, false, "source_changed"},
 		{"fixture_consumers", []Change{{'M', "testdata/gdal/a.tif", ""}}, []string{".", "codec", "tile"}, false, "fixture_consumer"},
 		{"fixture_own_package", []Change{{'A', "lerc/testdata/gen/z.lerc2", ""}}, []string{"lerc"}, false, "fixture_consumer"},
+		{"glob_fixture_consumer", []Change{{'M', "lerc/testdata/gdal/x.tif", ""}}, []string{"glob", "lerc"}, false, "fixture_consumer"},
 		{"fixture_unowned", []Change{{'M', "foo/testdata/q.bin", ""}}, mutationPkgs, true, "fixture_unowned"},
 		{"go_mod", []Change{{'M', "go.mod", ""}}, mutationPkgs, true, "rule_full"},
 		{"qa_tool", []Change{{'M', "tools/qa/bench.go", ""}}, mutationPkgs, true, "rule_full"},
@@ -106,10 +108,27 @@ func TestLoadPackages(t *testing.T) {
 	if got := pkgs["b"].Deps; !slices.Equal(got, []string{"a"}) {
 		t.Errorf("b deps %v, want [a]", got)
 	}
-	if got := pkgs["c"].TestdataRefs; !slices.Equal(got, []string{"a/testdata/f.bin"}) {
-		t.Errorf("c testdata refs %v, want [a/testdata/f.bin]", got)
+	if got, want := pkgs["c"].TestdataRefs, []string{"a/testdata/f.bin", "a/testdata/sub"}; !slices.Equal(got, want) {
+		t.Errorf("c testdata refs %v, want %v", got, want)
 	}
 	if len(pkgs["a"].Deps) != 0 || len(pkgs["a"].TestdataRefs) != 0 {
 		t.Errorf("a = %+v, want no deps and refs", pkgs["a"])
+	}
+}
+
+func TestGlobPrefix(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"testdata/a.tif", "testdata/a.tif"},
+		{"../lerc/testdata/gdal/*.tif", "../lerc/testdata/gdal"},
+		{"testdata/gen/*.lerc2", "testdata/gen"},
+		{"testdata/x?/a.bin", "testdata"},
+		{"testdata/[ab]/c", "testdata"},
+		{"testdata/*/fixed/a.bin", "testdata"},
+		{"*/testdata/a", ""},
+	}
+	for _, tt := range tests {
+		if got := globPrefix(tt.in); got != tt.want {
+			t.Errorf("globPrefix(%q) = %q, want %q", tt.in, got, tt.want)
+		}
 	}
 }

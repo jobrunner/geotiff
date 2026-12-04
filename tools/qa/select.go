@@ -28,7 +28,8 @@ type Package struct {
 	// its own files and from its in-package and external tests.
 	Deps []string
 	// TestdataRefs are the cleaned, module-relative paths of the string
-	// literals in the package's test files that contain "testdata".
+	// literals in the package's test files that contain "testdata". A glob
+	// pattern is cut to the directory before its first pattern segment.
 	TestdataRefs []string
 }
 
@@ -283,7 +284,9 @@ func LoadPackages(moduleDir string) (map[string]Package, error) {
 
 // testdataLiterals returns the string literals of the Go file that contain
 // "testdata", resolved against pkgDir (relative to the module root) and
-// cleaned. Literals that leave the module are dropped.
+// cleaned. A literal that is a glob pattern is cut to the directory before
+// its first pattern segment, see globPrefix. Literals that leave the
+// module are dropped.
 func testdataLiterals(file, pkgDir string) ([]string, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 	if err != nil {
@@ -299,13 +302,28 @@ func testdataLiterals(file, pkgDir string) ([]string, error) {
 		if err != nil || !strings.Contains(s, "testdata") || path.IsAbs(s) {
 			return true
 		}
-		ref := path.Join(pkgDir, filepath.ToSlash(s))
+		ref := path.Join(pkgDir, globPrefix(filepath.ToSlash(s)))
 		if ref != ".." && !strings.HasPrefix(ref, "../") {
 			out = append(out, ref)
 		}
 		return true
 	})
 	return out, nil
+}
+
+// globPrefix cuts the slash-separated path p before its first segment
+// that contains one of the glob metacharacters "*", "?" and "[", and
+// returns the segments before it. A path without such a segment is
+// returned unchanged. Every match of the pattern lies below the prefix, so
+// a changed fixture below it selects the package that reads the pattern.
+func globPrefix(p string) string {
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		if strings.ContainsAny(s, "*?[") {
+			return strings.Join(segs[:i], "/")
+		}
+	}
+	return p
 }
 
 // runSelect writes the mutation packages to test for a set of changed
