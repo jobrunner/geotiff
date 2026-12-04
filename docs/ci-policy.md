@@ -129,11 +129,12 @@ keeps it and its neighbours are unchanged. The line diff is a longest common
 subsequence of the lines of both revisions. The line before and the line
 after the matching line in the head must equal the lines before and after
 its counterpart in the base; the start and the end of the file count as
-equal neighbours. Moving a matching line therefore counts as adding it, even
-by a single line. Editing, adding or removing a line directly next to a
-matching line also counts as adding it and needs an approval, although the
-marker itself is unchanged. Lines are compared byte for byte, including a
-carriage return before the line feed.
+equal neighbours. Moving a matching line therefore counts as adding it
+unless the lines around its new position equal those around the old one.
+Editing, adding or removing a line directly next to a matching line also
+counts as adding it and needs an approval, although the marker itself is
+unchanged. Lines are compared byte for byte, including a carriage return
+before the line feed.
 
 Changes of `require` and `go` lines in `go.mod` need no approval unless they
 are directly next to a matching line.
@@ -228,6 +229,11 @@ expired private key and a failed workflow before the check run is created.
 - The exception markers are found line by line. A selector split across
   lines, such as `t.` at the end of one line and `SkipNow()` on the next, is
   valid Go, and gofmt keeps it. `qa policy` does not detect such a call.
+- Only the lines directly before and after a marker are compared. Editing a
+  continuation line of a multi-line statement under an existing marker, for
+  example an argument two lines below a `//nolint:gosec` line that precedes
+  `exec.Command(`, is not reported, although the suppression then covers
+  the changed code.
 - The owner is an administrator. The boundary protects against agents. It
   does not protect against a compromised owner account.
 - If `policy.yml` fails before the check run is created while it evaluates

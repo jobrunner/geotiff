@@ -108,8 +108,11 @@ func TestLoadPackages(t *testing.T) {
 	if got := pkgs["b"].Deps; !slices.Equal(got, []string{"a"}) {
 		t.Errorf("b deps %v, want [a]", got)
 	}
-	if got, want := pkgs["c"].TestdataRefs, []string{"a/testdata/f.bin", "a/testdata/sub"}; !slices.Equal(got, want) {
+	if got, want := pkgs["c"].TestdataRefs, []string{"a/testdata/f.bin", "a/testdata/sub", "c"}; !slices.Equal(got, want) {
 		t.Errorf("c testdata refs %v, want %v", got, want)
+	}
+	if got, want := pkgs["."].TestdataRefs, []string{"."}; !slices.Equal(got, want) {
+		t.Errorf("root testdata refs %v, want %v", got, want)
 	}
 	if len(pkgs["a"].Deps) != 0 || len(pkgs["a"].TestdataRefs) != 0 {
 		t.Errorf("a = %+v, want no deps and refs", pkgs["a"])
@@ -124,11 +127,29 @@ func TestGlobPrefix(t *testing.T) {
 		{"testdata/x?/a.bin", "testdata"},
 		{"testdata/[ab]/c", "testdata"},
 		{"testdata/*/fixed/a.bin", "testdata"},
-		{"*/testdata/a", ""},
+		{"*/testdata/a", "."},
+		{"testdata/*/../../x", "."},
+		{"testdata/gen/*/../a", "testdata/gen"},
+		{"testdata/*/../../../lerc/testdata/x", ".."},
 	}
 	for _, tt := range tests {
 		if got := globPrefix(tt.in); got != tt.want {
 			t.Errorf("globPrefix(%q) = %q, want %q", tt.in, got, tt.want)
 		}
+	}
+}
+
+// TestFixtureConsumersRootRef checks that a reference cut to the module
+// root selects its package for a fixture anywhere in the module.
+func TestFixtureConsumersRootRef(t *testing.T) {
+	pkgs := map[string]Package{
+		".":    {Dir: ".", TestdataRefs: []string{"."}},
+		"lerc": {Dir: "lerc"},
+	}
+	if got, want := fixtureConsumers("foo/testdata/q.bin", pkgs), []string{"."}; !slices.Equal(got, want) {
+		t.Errorf("consumers %v, want %v", got, want)
+	}
+	if got, want := fixtureConsumers("lerc/testdata/gdal/x.tif", pkgs), []string{".", "lerc"}; !slices.Equal(got, want) {
+		t.Errorf("consumers %v, want %v", got, want)
 	}
 }

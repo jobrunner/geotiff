@@ -182,9 +182,10 @@ func fixtureConsumers(p string, pkgs map[string]Package) []string {
 	return slices.Compact(out)
 }
 
-// isPathPrefix reports whether dir is p or a parent directory of p.
+// isPathPrefix reports whether dir is p or a parent directory of p. The
+// module root "." is a parent of every path.
 func isPathPrefix(dir, p string) bool {
-	return dir == p || strings.HasPrefix(p, dir+"/")
+	return dir == "." || dir == p || strings.HasPrefix(p, dir+"/")
 }
 
 // reverseClosure returns the packages that depend on dir directly or
@@ -313,15 +314,29 @@ func testdataLiterals(file, pkgDir string) ([]string, error) {
 
 // globPrefix cuts the slash-separated path p before its first segment
 // that contains one of the glob metacharacters "*", "?" and "[", and
-// returns the segments before it. A path without such a segment is
+// returns the cleaned segments before it, "." for none. If ".." segments
+// after the cut climb above the cut, the prefix climbs as far, so that
+// "testdata/*/../../x" yields ".". A path without a pattern segment is
 // returned unchanged. Every match of the pattern lies below the prefix, so
 // a changed fixture below it selects the package that reads the pattern.
 func globPrefix(p string) string {
 	segs := strings.Split(p, "/")
 	for i, s := range segs {
-		if strings.ContainsAny(s, "*?[") {
-			return strings.Join(segs[:i], "/")
+		if !strings.ContainsAny(s, "*?[") {
+			continue
 		}
+		depth, lowest := 0, 0
+		for _, t := range segs[i:] {
+			switch t {
+			case "..":
+				depth--
+			case ".", "":
+			default:
+				depth++
+			}
+			lowest = min(lowest, depth)
+		}
+		return path.Join(append(slices.Clone(segs[:i]), strings.Repeat("../", -lowest), ".")...)
 	}
 	return p
 }
