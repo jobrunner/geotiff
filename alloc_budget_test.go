@@ -64,15 +64,14 @@ func TestAllocsReadWindowCached(t *testing.T) {
 // TestAllocsReadWindowUncached pins the workload of
 // BenchmarkReadWindowUncached, which the benchmark gate excludes because
 // parallel prefetch makes its allocs/op vary (267 to 288 locally, 207 to 215
-// on the CI runner). Under AllocsPerRun, with GOMAXPROCS 1, the count was
-// 188 in each of 5 x 100 runs with Go 1.26.0, 1.26.11 and 1.27.4, and in
-// 20 repetitions of this test. The margin of 4 covers one additional
-// goroutine for each of the at most 4 block reads in flight, the only part
-// that depends on scheduling.
+// on the CI runner). AllocsPerRun measures with GOMAXPROCS 1, which
+// serialises the block reads, so this test does not cover that spread. The
+// count was 188 in each of 5 x 100 runs with Go 1.26.0, 1.26.11 and 1.27.4,
+// and in 20 repetitions of this test.
 func TestAllocsReadWindowUncached(t *testing.T) {
 	ds := openTest(t, "cog_uint16_deflate.tif", WithCache(NewCache(0)))
 	win := Window{Width: ds.Width(), Height: ds.Height()}
-	checkAllocs(t, 188+4, func() { _, _ = ds.ReadWindow(bg, win) }) // measured 188
+	checkAllocs(t, 188, func() { _, _ = ds.ReadWindow(bg, win) }) // measured 188
 }
 
 // TestAllocsReadWindowLatency pins the workload of
