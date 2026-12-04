@@ -17,6 +17,14 @@
 #     (DecodeG4). Tolerance: rounded up to 1 %.
 #   - ns/op: 5.6 % (DecodeG4); next 3.2 % (DecodeG3), 3.0 % (lerc
 #     california). Tolerance: twice the largest deviation, rounded up.
+#
+# A calibration run is started with
+#   gh workflow run bench.yml --ref main -f base=HEAD
+# (base = head unless another base is given).
+#
+# The exclusion of BenchmarkReadWindowUncached is to be re-evaluated after
+# A/A runs with the b.Loop benchmarks; its allocations are now pinned by
+# TestAllocsReadWindowUncached (alloc_budget_test.go).
 bytes-tolerance-pct 1
 time-tolerance-pct 12
 time-blocking true
