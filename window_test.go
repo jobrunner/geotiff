@@ -293,10 +293,14 @@ func BenchmarkReadWindowLatency(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer ds.Close()
+	win := Window{Width: 64, Height: 64 * 16}
+	warmUp(b, func() error {
+		_, err := ds.ReadWindow(bg, win)
+		return err
+	})
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if _, err := ds.ReadWindow(bg, Window{Width: 64, Height: 64 * 16}); err != nil {
+	for b.Loop() {
+		if _, err := ds.ReadWindow(bg, win); err != nil {
 			b.Fatal(err)
 		}
 	}

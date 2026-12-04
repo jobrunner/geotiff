@@ -7,7 +7,25 @@ import (
 	"testing"
 )
 
-func benchPoints(b *testing.B, ds *Dataset, n int) []Point {
+// The benchmarks run their set-up before a b.Loop loop, which excludes it
+// from the timing and from the allocation counts, so that allocs/op and B/op
+// do not depend on the iteration count. tools/qa TestBenchmarksUseLoop
+// enforces this.
+
+// warmUp runs op a few times before the timed loop. The first calls do
+// one-off work that is not part of the operation: lazy initialisation in the
+// standard library (net/http, decoder state) and the runtime's first
+// goroutines for parallel block reads, which later calls reuse.
+func warmUp(b testing.TB, op func() error) {
+	b.Helper()
+	for range 5 {
+		if err := op(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func benchPoints(b testing.TB, ds *Dataset, n int) []Point {
 	rnd := rand.New(rand.NewSource(1))
 	pts := make([]Point, n)
 	for i := range pts {
@@ -27,15 +45,18 @@ func BenchmarkSampleCached(b *testing.B) {
 		ds.SampleInto(bg, p.X, p.Y, vals)
 	}
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	i := 0
+	for b.Loop() {
 		p := pts[i%len(pts)]
+		i++
 		if _, err := ds.SampleInto(bg, p.X, p.Y, vals); err != nil {
 			b.Fatal(err)
 		}
 	}
 }
 
+// BenchmarkSampleCachedParallel uses RunParallel, to which b.Loop does not
+// apply; b.ResetTimer excludes the warm-up of the cache.
 func BenchmarkSampleCachedParallel(b *testing.B) {
 	ds := openTest(b, "cog_uint16_deflate.tif")
 	pts := benchPoints(b, ds, 1024)
@@ -69,9 +90,10 @@ func BenchmarkSampleLonLat(b *testing.B) {
 		ds.Sample(bg, p.X, p.Y)
 	}
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	i := 0
+	for b.Loop() {
 		p := ll[i%len(ll)]
+		i++
 		if _, err := ds.SampleLonLat(bg, p.X, p.Y); err != nil {
 			b.Fatal(err)
 		}
@@ -83,10 +105,15 @@ func BenchmarkSampleUncached(b *testing.B) {
 	ds := openTest(b, "cog_uint16_deflate.tif", WithCache(NewCache(0)))
 	pts := benchPoints(b, ds, 1024)
 	vals := make([]float64, 1)
+	warmUp(b, func() error {
+		_, err := ds.SampleInto(bg, pts[0].X, pts[0].Y, vals)
+		return err
+	})
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	i := 0
+	for b.Loop() {
 		p := pts[i%len(pts)]
+		i++
 		if _, err := ds.SampleInto(bg, p.X, p.Y, vals); err != nil {
 			b.Fatal(err)
 		}
@@ -99,8 +126,15 @@ func BenchmarkOpenRemote(b *testing.B) {
 		http.ServeFile(w, r, "testdata/gdal/cog_uint16_deflate.tif")
 	}))
 	defer srv.Close()
+	warmUp(b, func() error {
+		ds, err := OpenURL(bg, srv.URL)
+		if err == nil {
+			ds.Close()
+		}
+		return err
+	})
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		ds, err := OpenURL(bg, srv.URL)
 		if err != nil {
 			b.Fatal(err)
@@ -109,43 +143,64 @@ func BenchmarkOpenRemote(b *testing.B) {
 	}
 }
 
-// benchSampleLERC decodes a LERC block for every point query (no cache).
-func benchSampleLERC(b *testing.B, name string) {
-	benchSampleLERCPath(b, "lerc/testdata/gdal/"+name)
-}
-
-func benchSampleLERCPath(b *testing.B, path string) {
+// openUncached opens path without a block cache, so that every point query
+// decodes its block, and warms up the decoder.
+func openUncached(b testing.TB, path string) *Dataset {
 	ds, err := OpenFile(path, WithCache(NewCache(0)))
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer ds.Close()
+	b.Cleanup(func() { ds.Close() })
+	warmUp(b, func() error {
+		_, err := ds.SamplePixel(bg, 0, 0)
+		return err
+	})
+	return ds
+}
+
+// samplePixelAt queries the i-th pixel of ds in row-major order, wrapping
+// around at the end of the image.
+func samplePixelAt(b testing.TB, ds *Dataset, i int) {
 	w, h := ds.Width(), ds.Height()
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if _, err := ds.SamplePixel(bg, i%w, (i/w)%h); err != nil {
-			b.Fatal(err)
-		}
+	if _, err := ds.SamplePixel(bg, i%w, (i/w)%h); err != nil {
+		b.Fatal(err)
 	}
 }
 
 // BenchmarkSampleUncachedLERCMask decodes a Float32 LERC block with a
 // validity mask for every query.
 func BenchmarkSampleUncachedLERCMask(b *testing.B) {
-	benchSampleLERC(b, "lerc_float32_with_mask.tif")
+	ds := openUncached(b, "lerc/testdata/gdal/lerc_float32_with_mask.tif")
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		samplePixelAt(b, ds, i)
+		i++
+	}
 }
 
 // BenchmarkSampleUncachedLERCAllValid decodes a LERC block without a mask
 // for every query.
 func BenchmarkSampleUncachedLERCAllValid(b *testing.B) {
-	benchSampleLERC(b, "byte_LERC_tiled.tif")
+	ds := openUncached(b, "lerc/testdata/gdal/byte_LERC_tiled.tif")
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		samplePixelAt(b, ds, i)
+		i++
+	}
 }
 
 // BenchmarkSampleUncachedLERCZSTD decodes a LERC block wrapped in
 // Zstandard for every query.
 func BenchmarkSampleUncachedLERCZSTD(b *testing.B) {
-	benchSampleLERCPath(b, "lerc/testdata/gdal-zstd/byte_LERC_ZSTD_tiled.tif")
+	ds := openUncached(b, "lerc/testdata/gdal-zstd/byte_LERC_ZSTD_tiled.tif")
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		samplePixelAt(b, ds, i)
+		i++
+	}
 }
 
 // BenchmarkReadWindowCached reads the full resolution image (16 DEFLATE
@@ -153,12 +208,12 @@ func BenchmarkSampleUncachedLERCZSTD(b *testing.B) {
 func BenchmarkReadWindowCached(b *testing.B) {
 	ds := openTest(b, "cog_uint16_deflate.tif")
 	win := Window{Width: ds.Width(), Height: ds.Height()}
-	if _, err := ds.ReadWindow(bg, win); err != nil {
-		b.Fatal(err)
-	}
+	warmUp(b, func() error {
+		_, err := ds.ReadWindow(bg, win)
+		return err
+	})
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		if _, err := ds.ReadWindow(bg, win); err != nil {
 			b.Fatal(err)
 		}
@@ -169,9 +224,12 @@ func BenchmarkReadWindowCached(b *testing.B) {
 func BenchmarkReadWindowUncached(b *testing.B) {
 	ds := openTest(b, "cog_uint16_deflate.tif", WithCache(NewCache(0)))
 	win := Window{Width: ds.Width(), Height: ds.Height()}
+	warmUp(b, func() error {
+		_, err := ds.ReadWindow(bg, win)
+		return err
+	})
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		if _, err := ds.ReadWindow(bg, win); err != nil {
 			b.Fatal(err)
 		}
@@ -187,9 +245,12 @@ func BenchmarkReadWindowLERCMask(b *testing.B) {
 	}
 	defer ds.Close()
 	win := Window{Width: ds.Width(), Height: ds.Height()}
+	warmUp(b, func() error {
+		_, err := ds.ReadWindow(bg, win)
+		return err
+	})
 	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		if _, err := ds.ReadWindow(bg, win); err != nil {
 			b.Fatal(err)
 		}

@@ -757,7 +757,7 @@ func BenchmarkDecode(b *testing.B) {
 		b.Run(filepath.Base(f), func(b *testing.B) {
 			b.SetBytes(int64(len(buf)))
 			b.ReportAllocs()
-			for i := 0; i < b.N; i++ {
+			for b.Loop() {
 				if _, err := Decode(buf); err != nil {
 					b.Fatal(err)
 				}
