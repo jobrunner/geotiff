@@ -62,7 +62,10 @@ type PolicyReport struct {
 }
 
 var exceptionRE = regexp.MustCompile(`//\s*nolint|#nosec|//gosec:disable|//lint:ignore`)
-var skipRE = regexp.MustCompile(`\.(Skip|Skipf|SkipNow)\(`)
+
+// skipRE allows white space around the method name; gofmt removes it, but
+// the policy does not rely on formatted code.
+var skipRE = regexp.MustCompile(`\.\s*(Skip|Skipf|SkipNow)\s*\(`)
 
 func surfaceKind(surfaces []Surface, p string) string {
 	for _, s := range surfaces {
