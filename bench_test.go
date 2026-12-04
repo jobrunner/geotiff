@@ -10,7 +10,7 @@ import (
 // The benchmarks run their set-up before a b.Loop loop, which excludes it
 // from the timing and from the allocation counts, so that allocs/op and B/op
 // do not depend on the iteration count. tools/qa TestBenchmarksUseLoop
-// enforces this.
+// enforces the use of b.Loop.
 
 // warmUp runs op a few times before the timed loop. The first calls do
 // one-off work that is not part of the operation: lazy initialisation in the
@@ -20,7 +20,7 @@ func warmUp(b testing.TB, op func() error) {
 	b.Helper()
 	for range 5 {
 		if err := op(); err != nil {
-			b.Fatal(err)
+			b.Fatalf("warm-up: %v", err)
 		}
 	}
 }
