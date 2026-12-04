@@ -5,16 +5,30 @@
 # above its tolerance; ns/op fails above its tolerance only when
 # time-blocking is true there. Absolute timings are never stored: they
 # depend on the runner.
+#
+# A calibration run compares a ref with any base, by default with itself
+# (an A/A run, which shows the noise of the runner):
+#
+#   gh workflow run bench.yml --ref main -f base=HEAD
 name: Benchmarks
 
 on:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Base to compare the selected ref with (HEAD compares it with itself)
+        required: false
+        default: HEAD
+        type: string
 
 permissions:
   contents: read
 
+# A new push to a pull request cancels its running comparison; manual
+# calibration runs each get their own group, so that several of them can run.
 concurrency:
-  group: bench-${{ github.ref }}
+  group: bench-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -34,13 +48,24 @@ jobs:
           go-version-file: go.mod
           check-latest: true
 
-      # The checkout is the merge commit of the pull request; its first
+      # For a pull request, the checkout is the merge commit; its first
       # parent is the base it was merged onto, also on a re-run after main
-      # has moved on.
+      # has moved on. A manual run uses the base given as input.
       - name: Compare benchmarks with the base
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_BASE: ${{ inputs.base }}
         run: |
           set -o pipefail
-          make bench-compare BASE="$(git rev-parse HEAD^1)" | tee bench-report.txt
+          if [ "$EVENT" = workflow_dispatch ]; then
+            if ! base=$(git rev-parse --verify --end-of-options "${INPUT_BASE:-HEAD}^{commit}"); then
+              echo "::error::the input base does not name a commit"
+              exit 1
+            fi
+          else
+            base=$(git rev-parse HEAD^1)
+          fi
+          make bench-compare BASE="$base" | tee bench-report.txt
 
       - name: Summary
         if: always()
