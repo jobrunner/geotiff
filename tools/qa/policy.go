@@ -166,9 +166,10 @@ func EvaluatePolicy(changes []Change, read ReadFunc, mode ModeFunc, surfaces []S
 
 // exceptionFindings yields exception_added for every line of the head
 // that is new and that check marks. check receives all lines of the head
-// and returns one mark per line. A line is new unless it exists unchanged
-// in the base, anywhere in the file; each base line accounts for one head
-// line.
+// and returns one mark per line. A line is new unless the line diff
+// between the base and the head keeps it, so a marked line that moves to
+// another place counts as added. Lines are compared byte for byte; a
+// carriage return before the line feed is part of the line.
 func exceptionFindings(c Change, read ReadFunc, base, head string, check func(lines []string) []bool) ([]Finding, error) {
 	var b []byte
 	if c.Status != 'A' {
@@ -185,19 +186,12 @@ func exceptionFindings(c Change, read ReadFunc, base, head string, check func(li
 	if err != nil {
 		return nil, err
 	}
-	seen := map[string]int{}
-	for l := range strings.SplitSeq(string(b), "\n") {
-		seen[l]++
-	}
 	lines := strings.Split(string(h), "\n")
+	kept := keptLines(strings.Split(string(b), "\n"), lines)
 	marked := check(lines)
 	var out []Finding
 	for i, l := range lines {
-		if seen[l] > 0 {
-			seen[l]--
-			continue
-		}
-		if marked[i] {
+		if !kept[i] && marked[i] {
 			out = append(out, Finding{Path: c.Path, Kind: "exception", Reason: "exception_added", Detail: strings.TrimSpace(l), NeedsAuth: true})
 		}
 	}

@@ -124,7 +124,12 @@ the following yields `exception_added` and needs an approval:
   `ignore` removes directories from package patterns such as `./...`, so
   tests, coverage and mutation would skip them
 
-A line that exists unchanged in the base, anywhere in the file, is not new.
+A line is new unless the line diff between the base and the head keeps it in
+place. The line diff is a longest common subsequence of the lines of both
+revisions. Moving a marker line past two or more other lines therefore counts
+as adding it. A move past a single line is ambiguous: the diff may keep the
+marker line and report the other line as added instead. Lines are
+compared byte for byte, including a carriage return before the line feed.
 Changes of `require` and `go` lines in `go.mod` need no approval.
 
 ### Symbolic links
