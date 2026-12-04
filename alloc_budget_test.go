@@ -1,0 +1,72 @@
+//go:build !race
+
+// The race detector adds allocations, so the budgets apply only without it.
+
+package geotiff
+
+import "testing"
+
+// checkAllocs fails when f allocates more than budget times per call on
+// average over runs calls. testing.AllocsPerRun runs f once before measuring
+// and sets GOMAXPROCS to 1 while it measures, so that the counts do not
+// depend on the iteration count or on parallel scheduling.
+//
+// A budget pins the measured value. When a change lowers the count, lower
+// the budget to the new value; a rise needs a reason.
+func checkAllocs(t *testing.T, budget float64, f func()) {
+	t.Helper()
+	if got := testing.AllocsPerRun(100, f); got > budget {
+		t.Errorf("%v allocations per call, budget %v: find the new allocation or, if it is intended, raise the budget to %v", got, budget, got)
+	}
+}
+
+// TestAllocsSampleCached pins the cached point queries of
+// BenchmarkSampleCached: SampleInto into a caller's slice allocates nothing,
+// Sample and SamplePixel allocate once per call.
+func TestAllocsSampleCached(t *testing.T) {
+	ds := openTest(t, "cog_uint16_deflate.tif")
+	p := benchPoints(t, ds, 1)[0]
+	vals := make([]float64, 1)
+	if _, err := ds.SampleInto(bg, p.X, p.Y, vals); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("SampleInto", func(t *testing.T) {
+		checkAllocs(t, 0, func() { _, _ = ds.SampleInto(bg, p.X, p.Y, vals) }) // measured 0
+	})
+	t.Run("Sample", func(t *testing.T) {
+		checkAllocs(t, 1, func() { _, _ = ds.Sample(bg, p.X, p.Y) }) // measured 1
+	})
+	t.Run("SamplePixel", func(t *testing.T) {
+		checkAllocs(t, 1, func() { _, _ = ds.SamplePixel(bg, 3, 5) }) // measured 1
+	})
+}
+
+// TestAllocsSampleUncachedLERCMask pins the workload of
+// BenchmarkSampleUncachedLERCMask: every query decodes a Float32 LERC block
+// with a validity mask. The count is the same for every pixel of the file.
+func TestAllocsSampleUncachedLERCMask(t *testing.T) {
+	ds := openUncached(t, "lerc/testdata/gdal/lerc_float32_with_mask.tif")
+	checkAllocs(t, 21, func() { _, _ = ds.SamplePixel(bg, 0, 0) }) // measured 21
+}
+
+// TestAllocsReadWindowCached pins the workload of BenchmarkReadWindowCached:
+// the full image of 16 cached DEFLATE blocks.
+func TestAllocsReadWindowCached(t *testing.T) {
+	ds := openTest(t, "cog_uint16_deflate.tif")
+	win := Window{Width: ds.Width(), Height: ds.Height()}
+	checkAllocs(t, 60, func() { _, _ = ds.ReadWindow(bg, win) }) // measured 60
+}
+
+// TestAllocsReadWindowUncached pins the workload of
+// BenchmarkReadWindowUncached, which the benchmark gate excludes because
+// parallel prefetch makes its allocs/op vary (267 to 288 locally, 207 to 215
+// on the CI runner). Under AllocsPerRun, with GOMAXPROCS 1, the count was
+// 188 in each of 5 x 100 runs with Go 1.26.0, 1.26.11 and 1.27.4, and in
+// 20 repetitions of this test. The margin of 4 covers one additional
+// goroutine for each of the at most 4 block reads in flight, the only part
+// that depends on scheduling.
+func TestAllocsReadWindowUncached(t *testing.T) {
+	ds := openTest(t, "cog_uint16_deflate.tif", WithCache(NewCache(0)))
+	win := Window{Width: ds.Width(), Height: ds.Height()}
+	checkAllocs(t, 188+4, func() { _, _ = ds.ReadWindow(bg, win) }) // measured 188
+}
