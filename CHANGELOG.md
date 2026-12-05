@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.2.0](https://github.com/jobrunner/geotiff/compare/v0.1.0...v0.2.0) (2026-12-05)
+
+
+### Features
+
+* **qa:** accept policy changes approved on the exact head commit ([fc689e6](https://github.com/jobrunner/geotiff/commit/fc689e6d67575f2b203ac3c8de367f929b347a35))
+* **qa:** classify changes of the quality baselines ([81008bb](https://github.com/jobrunner/geotiff/commit/81008bb880ffd14062c320360324b3e89d33c29e))
+* **qa:** evaluate pull requests against the control surfaces ([7b38d38](https://github.com/jobrunner/geotiff/commit/7b38d38cfaad78c980f80561b3ec2dc587e4a759))
+* **qa:** select mutation packages from all changed paths ([806b41a](https://github.com/jobrunner/geotiff/commit/806b41a1ee8461f5f2b767885631327ff7b3e2f8))
+
+
+### Bug Fixes
+
+* **qa:** compare ruleset list elements by type and value ([80064fb](https://github.com/jobrunner/geotiff/commit/80064fb7020f9a157b749ac59ccdad7e6d10c6e1))
+* **qa:** detect ruleset changes through its version history ([b5b183a](https://github.com/jobrunner/geotiff/commit/b5b183a6cec9aab8e7fb7ad7ba74d7500776aeef))
+* **qa:** flag symlinks and harden the policy evaluator ([6a97519](https://github.com/jobrunner/geotiff/commit/6a97519b5d0a4cfbfabb4e391a0adaf33f891f83))
+* **qa:** flag the go.mod ignore directive ([3ff8c0e](https://github.com/jobrunner/geotiff/commit/3ff8c0e83dfcd902f73bd0d80233133bd80e9fe1))
+* **qa:** match skip calls with whitespace before the parenthesis ([d96f044](https://github.com/jobrunner/geotiff/commit/d96f044717499a9cba10632974826425edf32ae7))
+* **qa:** reject trailing data in review input ([93b2070](https://github.com/jobrunner/geotiff/commit/93b20701e937aaee14a5e3f81fc42acd1081835d))
+* **qa:** report duplicate ruleset entries as drift ([ced6aca](https://github.com/jobrunner/geotiff/commit/ced6acaebae7d37f5b1d29cc473f30d547b0e49d))
+* **qa:** require unchanged neighbours for kept exception markers ([080edb9](https://github.com/jobrunner/geotiff/commit/080edb902e6f9eca743c28fc05c13ccbda8bdfe1))
+* **qa:** select consumers of globbed fixture references ([5a38ef6](https://github.com/jobrunner/geotiff/commit/5a38ef6c03ad63f4a86be25325ebc0b69da32ee7))
+* **qa:** tighten glob prefixes and document marker limits ([44b2aa1](https://github.com/jobrunner/geotiff/commit/44b2aa13dbbdb736d48de76ad59a7bfc0ac24850))
+* **qa:** tighten the policy rules and the drift check ([4275c1f](https://github.com/jobrunner/geotiff/commit/4275c1f679f7b177b9237d3c64df9878e5e590ca))
+* **qa:** treat moved exception markers as added ([7f6bbe9](https://github.com/jobrunner/geotiff/commit/7f6bbe93ca1c9f5fe450ff80f7a6b13b5640c2e5))
+* **qa:** validate the ruleset history and cross-check updated_at ([1822ffc](https://github.com/jobrunner/geotiff/commit/1822ffc857d99bb19f4d30df0ca81a358548899a))
+
+
+### Documentation
+
+* correct and extend the CI policy boundary ([6cf9e6e](https://github.com/jobrunner/geotiff/commit/6cf9e6e2a7c37d56d2f507ddbcc4014815f5a2d7))
+* describe the policy boundary of the CI ([7c68290](https://github.com/jobrunner/geotiff/commit/7c682903f6e14802e21049a69b8df27ef61c55b8))
+* describe when a push keeps or voids an approval ([0a38bb1](https://github.com/jobrunner/geotiff/commit/0a38bb1ad5358c2475d96d503c65031df33d3009))
+* describe when a push keeps or voids an approval ([deadc56](https://github.com/jobrunner/geotiff/commit/deadc56a1afde2343b4048908926be870689d450))
+* document the Actions policy and the ruleset version check ([524ee41](https://github.com/jobrunner/geotiff/commit/524ee41bf0442b0e07d264ec20371c6430397d04))
+* drop references to the internal plan ([3711543](https://github.com/jobrunner/geotiff/commit/371154321fc1964e7d9d51a846dae5375ceafa3e))
+* require an owner check when recording a ruleset version ([a7e17f0](https://github.com/jobrunner/geotiff/commit/a7e17f0d62e7a6c199ce95d9c40f0bfa792c3c3a))
+
 ## 0.1.0 (2026-12-01)
 
 
