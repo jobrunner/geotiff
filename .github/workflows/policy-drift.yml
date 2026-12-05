@@ -1,7 +1,8 @@
 # Ruleset drift (CI-001): compares the live ruleset of main with the desired
 # state in .github/policy/ruleset.json and fails when a required gate was
-# removed, renamed or unbound, or when a bypass actor appeared. The file is
-# plain JSON and therefore carries no comments; qa ruleset documents which
+# removed, renamed or unbound, when a bypass actor appeared, or when the
+# ruleset has a version newer than the version_id recorded there. The file
+# is plain JSON and therefore carries no comments; qa ruleset documents which
 # differences count. A pull request cannot change this workflow for its own
 # run: it is a schedule and manual workflow and always runs from main.
 name: Policy Drift
@@ -44,13 +45,16 @@ jobs:
           check-latest: false
           cache: false
 
-      - name: Fetch the live ruleset
+      - name: Fetch the live ruleset and its history
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           gh api "repos/${REPO}/rulesets/${RULESET_ID}" > "$RUNNER_TEMP/got.json"
+          # All pages, flattened into one array, newest version first.
+          gh api --paginate --slurp "repos/${REPO}/rulesets/${RULESET_ID}/history" \
+            | jq 'add // []' > "$RUNNER_TEMP/history.json"
 
       - name: Compare with the desired state
         env:
@@ -63,16 +67,20 @@ jobs:
           "$RUNNER_TEMP/qa" ruleset \
             -want .github/policy/ruleset.json \
             -got "$RUNNER_TEMP/got.json" \
+            -history "$RUNNER_TEMP/history.json" \
             > "$RUNNER_TEMP/drift.txt" || status=$?
           {
             echo "### Ruleset drift"
             echo
             if [ "$status" -eq 0 ]; then
               echo "The ruleset matches .github/policy/ruleset.json."
-            else
+              grep -v '^ruleset matches$' "$RUNNER_TEMP/drift.txt" | sed 's/^/- /' || true
+            elif [ "$status" -eq 1 ]; then
               echo "The ruleset differs from .github/policy/ruleset.json:"
               echo
               sed 's/^/- /' "$RUNNER_TEMP/drift.txt"
+            else
+              echo "qa ruleset failed with exit status ${status}; see the log of this step."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$RUNNER_TEMP/drift.txt"
