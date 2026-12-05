@@ -1,4 +1,5 @@
 {
+  "version_id": 61174415,
   "name": "protect-main-branch",
   "target": "branch",
   "enforcement": "active",
@@ -105,6 +106,10 @@
           {
             "context": "benchmarks",
             "integration_id": 15368
+          },
+          {
+            "context": "policy",
+            "integration_id": 6026593
           }
         ]
       }
