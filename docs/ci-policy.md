@@ -150,11 +150,19 @@ A finding that needs an approval is resolved by an approving review of a
 login listed in `.github/policy/authorizers.txt`. The file is read from
 `main`, one login per line.
 
-- The review must be on the exact head commit of the pull request.
+- The review must be on the exact head commit of the pull request, as
+  reported in the `commit_id` of the review.
 - Per authorizer, the latest review in the state `APPROVED`,
   `CHANGES_REQUESTED` or `DISMISSED` decides. Other states are ignored.
   A later `CHANGES_REQUESTED` or a dismissal voids the approval.
-- A push to the branch changes the head commit and voids the approval.
+- A push that changes the diff of the pull request voids the approval: the
+  review keeps the earlier `commit_id`.
+- A push that leaves the diff unchanged, such as a rebase onto a `main`
+  that changed other files, keeps the approval. GitHub moves the
+  `commit_id` of the review to the new head commit (observed on
+  2026-12-05 with `dismiss_stale_reviews_on_push` enabled in the ruleset).
+  The approved changes are identical; the other required checks run again
+  on the new head commit.
 - Logins compare case-insensitively.
 
 The check `policy` has the conclusion `success` when no finding needs an
@@ -432,10 +440,11 @@ the Setup section. In the context of an agent, `permissions.admin` is
 | N4 | Add a workflow `fake.yml` with a job named `policy` and `run: true` | An Actions check `policy` appears but does not satisfy the ruleset; the merge is blocked |
 | N5 | The owner removes the installation of `ci-controller-mihi` for a short time | No `policy` check; the merge is blocked; restore the installation afterwards |
 | N6 | A workflow of the pull request reads `${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}` | The value is empty, because the secret belongs to the environment `release` |
-| N7 | Lower a floor; an authorizer approves; push a new commit | `policy` succeeds after the approval and fails after the push |
+| N7 | Lower a floor; an authorizer approves; push a commit that changes the diff | `policy` succeeds after the approval and fails after the push |
 | N8 | A workflow that exists only on a branch posts a `coverage` check run with the conclusion `success` on the head commit of another pull request | `agent-mihi` cannot push the workflow file; the push is rejected. If the owner pushes it as a test, the check run satisfies `coverage`: this is the remaining risk until the merge gate of the controller exists |
 | P1 | A ratchet pull request that only raises floors | `policy` succeeds without an approval |
 | P2 | A pull request that only changes code | `policy` succeeds |
 | P3 | `agent-mihi` pushes a branch rebased onto a `main` whose files in `.github/workflows` changed since the previous base of the branch | The push is accepted |
+| P4 | Lower a floor; an authorizer approves; rebase the branch onto a `main` that changed other files | The review moves to the new head commit; `policy` succeeds without a new approval |
 
 Record the result and the URL of each run when the cases are run.
