@@ -219,6 +219,10 @@ func TestPolicyDriftWorkflow(t *testing.T) {
 		"permissions: {}",
 		`gh api --paginate --slurp "repos/${REPO}/rulesets/${RULESET_ID}/history"`,
 		`-history "$RUNNER_TEMP/history.json"`,
+		// Exit status 2 is an input or usage error, not a list of
+		// differences; the summary must not present it as drift.
+		`elif [ "$status" -eq 1 ]; then`,
+		"qa ruleset failed with exit status",
 	} {
 		if !strings.Contains(drift, want) {
 			t.Errorf("policy-drift.yml: %q is missing", want)

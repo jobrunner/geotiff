@@ -75,10 +75,12 @@ jobs:
             if [ "$status" -eq 0 ]; then
               echo "The ruleset matches .github/policy/ruleset.json."
               grep -v '^ruleset matches$' "$RUNNER_TEMP/drift.txt" | sed 's/^/- /' || true
-            else
+            elif [ "$status" -eq 1 ]; then
               echo "The ruleset differs from .github/policy/ruleset.json:"
               echo
               sed 's/^/- /' "$RUNNER_TEMP/drift.txt"
+            else
+              echo "qa ruleset failed with exit status ${status}; see the log of this step."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$RUNNER_TEMP/drift.txt"
