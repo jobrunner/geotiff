@@ -11,7 +11,7 @@ identifier of this requirement among the requirements of the agent-only CI.
 | Identity | Used for | Permissions |
 |---|---|---|
 | App `agent-mihi` | Agents that open pull requests and push branches | Contents read and write, pull requests read and write, issues read and write, checks read, actions read, metadata read; no workflows, administration, secrets, environments or variables |
-| App `ci-controller-mihi` | Evaluation of the policy, ruleset drift check | Checks write, pull requests read, contents read (`policy.yml`); administration read (`policy-drift.yml`) |
+| App `ci-controller-mihi` | Evaluation of the policy, ruleset drift check | Checks read and write, pull requests read, contents read (`policy.yml`); administration read (`policy-drift.yml`); no organisation permissions |
 | Release app | `release-please.yml` and the ratchet job of `mutation.yml` | Secrets in the environment `release` |
 | Repository owner | Rulesets, environments, apps | Administration |
 
@@ -189,18 +189,47 @@ as the artifact `policy-report`.
 ## Ruleset drift
 
 `.github/policy/ruleset.json` holds the desired state of the ruleset of
-`main`. `policy-drift.yml` fetches the live ruleset daily at 05:17 UTC and on
-manual dispatch, and `qa ruleset` compares both. The run fails and lists
-the differences when:
+`main` and, in the field `version_id`, the approved version of the ruleset.
+`policy-drift.yml` fetches the live ruleset and all pages of its version
+history (`repos/{owner}/{repo}/rulesets/{id}/history`) daily at 05:17 UTC
+and on manual dispatch, and `qa ruleset` compares them with
+`ruleset.json`. The run fails and lists the differences when:
 
-- the name, target, enforcement, conditions or bypass actors differ, or the
-  live ruleset has no `bypass_actors` field;
+- the history contains a version newer than `version_id`. Each such version
+  is reported as `ruleset changed since version <recorded> (version
+  <version> by <actor type> <actor id> at <time>)`;
+- the name, target, enforcement, conditions or bypass actors differ;
 - a rule type is missing, unexpected or duplicated;
 - a parameter named in `ruleset.json` has another value;
 - a required check is missing, unexpected or duplicated, or is bound to
   another `integration_id`.
 
-Fields and parameters that `ruleset.json` does not mention are ignored.
+The run also fails, with exit status 2, if the history is empty, is not a
+valid JSON array, or does not contain the recorded `version_id`. If
+`ruleset.json` records a `version_id`, `qa ruleset` requires the option
+`-history`. Fields and parameters that `ruleset.json` does not mention are
+ignored; `version_id` is not compared with the ruleset body.
+
+GitHub omits the field `bypass_actors` for a token that cannot edit the
+ruleset, which applies to the token of `ci-controller-mihi` with
+administration read. Every change of the bypass actors creates a new
+version of the ruleset. If the live ruleset has no `bypass_actors` field
+and the history contains no version newer than `version_id`, the run
+therefore passes and prints the informational line
+`bypass_actors not readable with this token; covered by the version check`.
+If the field is missing and the version check was not run or found a newer
+version, `bypass_actors missing` is reported as drift. A field with the
+value `null` is always drift.
+
+Every approved change of the ruleset needs a pull request that updates
+`ruleset.json`, including `version_id`. After the change, the repository
+owner obtains the new version with:
+
+```sh
+gh api repos/jobrunner/geotiff/rulesets/28297351/history --jq '.[0].version_id'
+```
+
+Until that pull request merges, the drift check reports the change.
 
 GitHub disables scheduled workflows of a public repository after 60 days
 without repository activity. The drift check then stops without a failing
@@ -215,14 +244,16 @@ expired private key and a failed workflow before the check run is created.
 
 1. The repository owner removes `policy` from the required status checks of
    the ruleset. This is the only supported way to merge without the check.
-2. The next drift run reports `missing required check policy`. The run is
-   the audit trail of every ruleset change; the desired state in
-   `.github/policy/ruleset.json` stays unchanged.
+2. The next drift run reports `missing required check policy` and the new
+   ruleset version. The run is the audit trail of every ruleset change; the
+   desired state in `.github/policy/ruleset.json` stays unchanged.
 3. Until the check is restored, control surface changes are not blocked.
    The owner reviews them by hand.
 4. After the cause is fixed, the owner adds `policy` back, bound to the
-   integration of `ci-controller-mihi`, and checks that the next drift run
-   passes.
+   integration of `ci-controller-mihi`. Removing and adding the check
+   created new ruleset versions. The owner opens a pull request that sets
+   `version_id` in `ruleset.json` to the newest version and checks that the
+   next drift run passes.
 
 ## Known limits
 
@@ -278,13 +309,19 @@ expired private key and a failed workflow before the check run is created.
 
 ## Setup
 
-Before this change merges, the repository owner:
+Before the change that introduces `policy.yml` merges, the repository
+owner:
 
 1. Creates the apps `agent-mihi` and `ci-controller-mihi`, and installs both
    on the repository. `agent-mihi` gets the permissions listed in the trust
    table: contents, pull requests and issues read and write; checks,
    actions and metadata read; no workflows, administration, secrets,
-   environments or variables permission.
+   environments or variables permission. `ci-controller-mihi` gets the
+   repository permissions checks read and write, pull requests read,
+   contents read and administration read, and no organisation permissions.
+   After a change of the permissions of an app, the owner accepts the new
+   permissions for the installation on the repository; until then the
+   installation keeps the previous permissions.
 2. Creates the environment `ci-controller`, restricted to `main`, with the
    secrets `CI_CONTROLLER_APP_CLIENT_ID` and `CI_CONTROLLER_APP_PRIVATE_KEY`.
 3. Creates the environment `release`, restricted to `main`, moves the
@@ -293,16 +330,27 @@ Before this change merges, the repository owner:
    `RELEASE_PLEASE_APP_ID`.
 4. Binds the 15 existing required checks of the ruleset to integration
    15368, as listed in `.github/policy/ruleset.json`.
+5. Creates an Actions policy under Settings > Actions > Policies, named
+   `policy-controller-events`, with enforcement Active, targeting only
+   `.github/workflows/policy.yml`, with the rule Restrict events allowing
+   `pull_request_target` and `workflow_run`. Since 2 December 2026, the
+   default Actions event policy of GitHub blocks `pull_request_target` in
+   public repositories. Without the Actions policy, every run of
+   `policy.yml` ends with `startup_failure` and no `policy` check is
+   posted, so no pull request can merge.
 
 After the merge, the repository owner:
 
 1. Adds `policy` to the required checks of the ruleset, bound to the
-   integration id of `ci-controller-mihi`.
-2. Opens a follow-up pull request that adds the `policy` entry with the same
-   integration id to `.github/policy/ruleset.json` and updates
-   `TestShippedRuleset` in `tools/qa/ruleset_test.go`. The pull request
-   changes a control surface and needs an approval. Until it merges, the
-   drift check reports `unexpected required check policy`.
+   integration id of `ci-controller-mihi` (6026593).
+2. Reads the new ruleset version with the `gh api` command of the section
+   Ruleset drift.
+3. Opens a follow-up pull request that adds the `policy` entry with the same
+   integration id to `.github/policy/ruleset.json`, sets `version_id` to the
+   new version and updates `TestShippedRuleset` in
+   `tools/qa/ruleset_test.go`. The pull request changes a control surface
+   and needs an approval. Until it merges, the drift check reports
+   `unexpected required check policy` and the new ruleset version.
 
 The pull request that introduces `policy.yml` gets no `policy` run, because
 `pull_request_target` runs the workflow file of `main`, which does not have
