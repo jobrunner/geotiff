@@ -204,3 +204,38 @@ func TestGateTripwire(t *testing.T) {
 		}
 	}
 }
+
+// TestPolicyDriftWorkflow is a tripwire: the drift run must fetch the full
+// version history and pass it to qa ruleset, because the recorded ruleset
+// carries a version_id and the app token cannot read bypass_actors. It
+// reads the workflow file as plain text.
+func TestPolicyDriftWorkflow(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/policy-drift.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drift := string(data)
+	for _, want := range []string{
+		"permissions: {}",
+		`gh api --paginate --slurp "repos/${REPO}/rulesets/${RULESET_ID}/history"`,
+		`-history "$RUNNER_TEMP/history.json"`,
+	} {
+		if !strings.Contains(drift, want) {
+			t.Errorf("policy-drift.yml: %q is missing", want)
+		}
+	}
+	lines := strings.Split(drift, "\n")
+	for i, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if !strings.HasPrefix(trimmed, "run:") && !strings.HasPrefix(trimmed, "- run:") {
+			continue
+		}
+		body := strings.Join(append([]string{l}, block(lines, i, indent(l))...), "\n")
+		if !strings.Contains(body, "set -euo pipefail") {
+			t.Errorf("policy-drift.yml: run at line %d lacks set -euo pipefail", i+1)
+		}
+		if strings.Contains(body, "${{") {
+			t.Errorf("policy-drift.yml: run at line %d expands an expression; pass it through env", i+1)
+		}
+	}
+}

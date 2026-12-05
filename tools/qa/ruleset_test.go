@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -231,15 +233,16 @@ func TestShippedRuleset(t *testing.T) {
 
 func TestRunRuleset(t *testing.T) {
 	want := "../../.github/policy/ruleset.json"
+	history := "testdata/ruleset/history.json"
 	var out bytes.Buffer
-	if err := runRuleset([]string{"-want", want, "-got", want}, &out); err != nil {
+	if err := runRuleset([]string{"-want", want, "-got", want, "-history", history}, &out); err != nil {
 		t.Errorf("matching: %v", err)
 	}
 	if out.String() != "ruleset matches\n" {
 		t.Errorf("matching: output %q", out.String())
 	}
 	out.Reset()
-	if err := runRuleset([]string{"-want", want, "-got", "testdata/ruleset/got.json"}, &out); err != errGate {
+	if err := runRuleset([]string{"-want", want, "-got", "testdata/ruleset/got.json", "-history", history}, &out); err != errGate {
 		t.Errorf("drift: err = %v, want errGate", err)
 	}
 	if lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n"); len(lines) != 16 || lines[0] != "check SBOM not bound to integration 15368" {
@@ -306,5 +309,153 @@ func TestParamEqual(t *testing.T) {
 	}
 	if paramEqual([]any{map[string]any{"a": 1.0}}, []any{map[string]any{"a": 2.0}}) {
 		t.Error("different objects are equal")
+	}
+}
+
+func TestRulesetCheck(t *testing.T) {
+	want := readTestFile(t, "../../.github/policy/ruleset.json")
+	live := readTestFile(t, "testdata/ruleset/live.json")
+	history := readTestFile(t, "testdata/ruleset/history.json")
+
+	if v := rulesetDoc(t, want)["version_id"]; v != float64(61174415) {
+		t.Fatalf("shipped ruleset: version_id = %v, want 61174415", v)
+	}
+	withoutBypass := func() []byte {
+		m := rulesetDoc(t, live)
+		delete(m, "bypass_actors")
+		return encodeDoc(t, m)
+	}()
+	withBypass := func() []byte {
+		m := rulesetDoc(t, live)
+		m["bypass_actors"] = []any{map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}}
+		return encodeDoc(t, m)
+	}()
+	newer := func() []byte {
+		var h []any
+		if err := json.Unmarshal(history, &h); err != nil {
+			t.Fatal(err)
+		}
+		h = append([]any{map[string]any{
+			"version_id": 61200000, "updated_at": "2026-12-06T09:00:00.000+01:00",
+			"actor": map[string]any{"id": 42, "type": "Integration"},
+		}}, h...)
+		b, err := json.Marshal(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}()
+	withoutRecorded := func() []byte {
+		var h []any
+		if err := json.Unmarshal(history, &h); err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(h[1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}()
+	unversioned := func() []byte {
+		m := rulesetDoc(t, want)
+		delete(m, "version_id")
+		return encodeDoc(t, m)
+	}()
+	const changed = "ruleset changed since version 61174415 (version 61200000 by Integration 42 at 2026-12-06T09:00:00.000+01:00)"
+	const covered = "bypass_actors not readable with this token; covered by the version check"
+
+	tests := []struct {
+		name    string
+		want    []byte
+		got     []byte
+		history []byte
+		diffs   []string
+		notes   []string
+		err     bool
+	}{
+		{name: "history at the recorded version", want: want, got: live, history: history},
+		{name: "newer version", want: want, got: live, history: newer, diffs: []string{changed}},
+		{name: "recorded version missing", want: want, got: live, history: withoutRecorded, err: true},
+		{name: "empty history", want: want, got: live, history: []byte("[]"), err: true},
+		{name: "invalid history", want: want, got: live, history: []byte("{"), err: true},
+		{name: "history object", want: want, got: live, history: []byte(`{"version_id":61174415}`), err: true},
+		{name: "history entry without version", want: want, got: live, history: []byte(`[{"updated_at":"x"}]`), err: true},
+		{name: "history required with version_id", want: want, got: live, err: true},
+		{name: "history without recorded version_id", want: unversioned, got: live, history: history, err: true},
+		{name: "no version_id and no history", want: unversioned, got: live},
+		{name: "bypass not readable, version check ok", want: want, got: withoutBypass, history: history, notes: []string{covered}},
+		{name: "bypass not readable, newer version", want: want, got: withoutBypass, history: newer, diffs: []string{"bypass_actors missing", changed}},
+		{name: "bypass not readable, no history", want: unversioned, got: withoutBypass, diffs: []string{"bypass_actors missing"}},
+		{name: "bypass actor added", want: want, got: withBypass, history: history, diffs: []string{"bypass_actors differ"}},
+		{name: "bypass null", want: want, got: func() []byte {
+			m := rulesetDoc(t, live)
+			m["bypass_actors"] = nil
+			return encodeDoc(t, m)
+		}(), history: history, diffs: []string{"bypass_actors missing"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			diffs, notes, err := RulesetCheck(tt.want, tt.got, tt.history)
+			if tt.err {
+				if err == nil {
+					t.Errorf("no error, differences %q, notes %q", diffs, notes)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(diffs, tt.diffs) {
+				t.Errorf("differences = %q, want %q", diffs, tt.diffs)
+			}
+			if !slices.Equal(notes, tt.notes) {
+				t.Errorf("notes = %q, want %q", notes, tt.notes)
+			}
+		})
+	}
+}
+
+func TestRunRulesetHistory(t *testing.T) {
+	want := "../../.github/policy/ruleset.json"
+	live := "testdata/ruleset/live.json"
+	history := "testdata/ruleset/history.json"
+	var out bytes.Buffer
+	if err := runRuleset([]string{"-want", want, "-got", live, "-history", history}, &out); err != nil {
+		t.Errorf("matching: %v", err)
+	}
+	if out.String() != "ruleset matches\n" {
+		t.Errorf("matching: output %q", out.String())
+	}
+
+	m := rulesetDoc(t, readTestFile(t, live))
+	delete(m, "bypass_actors")
+	stripped := filepath.Join(t.TempDir(), "got.json")
+	if err := os.WriteFile(stripped, encodeDoc(t, m), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := runRuleset([]string{"-want", want, "-got", stripped, "-history", history}, &out); err != nil {
+		t.Errorf("bypass not readable: %v", err)
+	}
+	if out.String() != "bypass_actors not readable with this token; covered by the version check\nruleset matches\n" {
+		t.Errorf("bypass not readable: output %q", out.String())
+	}
+
+	out.Reset()
+	if err := runRuleset([]string{"-want", want, "-got", live}, &out); err == nil || err == errGate {
+		t.Errorf("missing -history: err = %v", err)
+	}
+	if err := runRuleset([]string{"-want", want, "-got", live, "-history", "nonexistent.json"}, &out); err == nil || err == errGate {
+		t.Errorf("unreadable history: err = %v", err)
+	}
+	empty := filepath.Join(t.TempDir(), "history.json")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runRuleset([]string{"-want", want, "-got", live, "-history", empty}, &out); err == nil || err == errGate {
+		t.Errorf("empty history file: err = %v", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("errors: output %q", out.String())
 	}
 }
