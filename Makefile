@@ -29,7 +29,7 @@ MEASURE_COVERAGE = go test -count=1 -skip '^TestExternalCorpus$$' -coverprofile=
 COVERAGE_ARGS = -profile "$(CURDIR)/coverage.out" -baseline "$(CURDIR)/.github/quality/coverage.txt" \
 	-packages "$$(go list ./...)" -tested "$(TESTED_PACKAGES)"
 
-.PHONY: all test race lint vuln licenses fuzz mutation sbom apicheck coverage ratchet bench-compare
+.PHONY: all test race lint vuln licenses fuzz mutation sbom apicheck coverage ratchet bench-compare mutation-changed
 
 all: test lint vuln licenses
 
@@ -59,6 +59,12 @@ sbom: ## Write the CycloneDX SBOM of the module to sbom.cdx.json
 
 mutation: ## Mutation testing per package with the thresholds in .github/quality/mutation.txt
 	bash scripts/mutation.sh
+
+mutation-changed: ## Mutation testing of the packages that the changes since BASE (default main) select
+	git diff --name-status -M -z "$(BASE)"...HEAD > changes.z
+	pkgs=$$($(QA) select -changes "$(CURDIR)/changes.z" -rules "$(CURDIR)/.github/quality/mutation-select.txt" \
+		-baseline "$(CURDIR)/.github/quality/mutation.txt" -module "$(CURDIR)" -out "$(CURDIR)/selection.json") && \
+	if [ -z "$$pkgs" ]; then echo "No package selected."; else bash scripts/mutation.sh $$pkgs; fi
 
 apicheck: ## Fail on incompatible API changes since the last release without a breaking change marker
 	APIDIFF_VERSION=$(X_EXP_VERSION) bash scripts/apicheck.sh

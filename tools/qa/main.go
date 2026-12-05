@@ -6,6 +6,9 @@
 //	qa coverage -profile coverage.out -baseline .github/quality/coverage.txt [-update]
 //	qa mutation -baseline .github/quality/mutation.txt -reports DIR -margin N
 //	qa listed -baseline .github/quality/mutation.txt -packages "$(go list ./...)"
+//	qa select -changes FILE [-rules .github/quality/mutation-select.txt] [-baseline .github/quality/mutation.txt] [-module DIR] -out FILE
+//	qa policy -base SHA -head SHA -changes FILE -surfaces FILE -authorizers FILE -reviews FILE -out FILE [-repo DIR]
+//	qa ruleset -want FILE -got FILE
 //	qa bench -base bench-base.txt -head bench-head.txt -config .github/quality/bench.txt
 //
 // Each subcommand documents its flags with -h. A gate that fails exits with
@@ -28,11 +31,14 @@ var commands = map[string]func(args []string) error{
 	"coverage": runCoverage,
 	"listed":   runListed,
 	"mutation": runMutation,
+	"policy":   func(args []string) error { return runPolicy(args, os.Stdout) },
+	"ruleset":  func(args []string) error { return runRuleset(args, os.Stdout) },
+	"select":   runSelect,
 }
 
 func main() {
 	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: qa bench|breaking|coverage|listed|mutation [flags]")
+		fmt.Fprintln(os.Stderr, "usage: qa bench|breaking|coverage|listed|mutation|policy|ruleset|select [flags]")
 		os.Exit(2)
 	}
 	err := commands[os.Args[1]](os.Args[2:])

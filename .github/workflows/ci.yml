@@ -67,6 +67,9 @@ jobs:
           go -C tools/qa vet ./...
           go -C tools/qa test -count=1 ./...
 
+      - name: Test the mutation gate aggregation
+        run: bash scripts/gate-result_test.sh
+
   lint:
     name: golangci-lint
     runs-on: ubuntu-latest
@@ -116,6 +119,14 @@ jobs:
       - name: Summary
         if: always()
         run: grep -E '^(\||FAIL)' coverage-report.txt >> "$GITHUB_STEP_SUMMARY" || true
+
+      # Tripwire: the tests of the pull request run in this job before the
+      # evaluation. A run that changed the floors, the evaluator or the
+      # scripts in the working tree fails here.
+      - name: Check that the gate files are unchanged
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- .github/quality tools/qa scripts Makefile
 
   api:
     name: api compatibility

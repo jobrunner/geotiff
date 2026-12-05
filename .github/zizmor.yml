@@ -7,3 +7,16 @@ rules:
   # to be withdrawn before they are picked up.
   dependabot-cooldown:
     disable: true
+  # policy.yml needs pull_request_target and workflow_run to post the policy
+  # check with the controller app on pull requests from forks and after
+  # reviews. pull_request_target runs the workflow file of the base branch
+  # of the pull request, workflow_run that of the default branch. The
+  # controller key is in the environment ci-controller, which only main can
+  # use, and the required check policy is bound to the integration id of
+  # the controller app. The workflow checks out main only, fetches the pull
+  # request head as git objects without checking it out, and never executes
+  # code from the pull request. Event values reach the shell through env
+  # and are validated first.
+  dangerous-triggers:
+    ignore:
+      - policy.yml

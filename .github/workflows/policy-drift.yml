@@ -1,0 +1,79 @@
+# Ruleset drift (CI-001): compares the live ruleset of main with the desired
+# state in .github/policy/ruleset.json and fails when a required gate was
+# removed, renamed or unbound, or when a bypass actor appeared. The file is
+# plain JSON and therefore carries no comments; qa ruleset documents which
+# differences count. A pull request cannot change this workflow for its own
+# run: it is a schedule and manual workflow and always runs from main.
+name: Policy Drift
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  drift:
+    name: ruleset drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ci-controller
+    permissions:
+      contents: read
+    env:
+      RULESET_ID: "28297351"
+    steps:
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.CI_CONTROLLER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_CONTROLLER_APP_PRIVATE_KEY }}
+          permission-administration: read # read the repository ruleset
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/qa/go.mod
+          check-latest: false
+          cache: false
+
+      - name: Fetch the live ruleset
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${REPO}/rulesets/${RULESET_ID}" > "$RUNNER_TEMP/got.json"
+
+      - name: Compare with the desired state
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+        run: |
+          set -euo pipefail
+          go -C tools/qa build -o "$RUNNER_TEMP/qa" .
+          status=0
+          "$RUNNER_TEMP/qa" ruleset \
+            -want .github/policy/ruleset.json \
+            -got "$RUNNER_TEMP/got.json" \
+            > "$RUNNER_TEMP/drift.txt" || status=$?
+          {
+            echo "### Ruleset drift"
+            echo
+            if [ "$status" -eq 0 ]; then
+              echo "The ruleset matches .github/policy/ruleset.json."
+            else
+              echo "The ruleset differs from .github/policy/ruleset.json:"
+              echo
+              sed 's/^/- /' "$RUNNER_TEMP/drift.txt"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/drift.txt"
+          exit "$status"

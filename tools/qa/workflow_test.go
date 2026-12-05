@@ -1,0 +1,206 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// indent returns the number of leading spaces of a line.
+func indent(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+
+// block returns the lines after lines[i] that are indented deeper than
+// lines[i] itself or are blank, that is the YAML value nested below it.
+// A nested key whose own indentation is minIndent or less ends the block.
+func block(lines []string, i, minIndent int) []string {
+	var out []string
+	for _, l := range lines[i+1:] {
+		if strings.TrimSpace(l) != "" && indent(l) <= minIndent {
+			break
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
+// TestPolicyWorkflowInvariants is a tripwire against accidental regressions
+// in the privileged policy workflow, not a security boundary: it reads the
+// workflow files as plain text. The boundary is the binding of the app
+// secrets to the environment ci-controller and the integration_id of the
+// required check.
+func TestPolicyWorkflowInvariants(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/policy.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := string(data)
+	lines := strings.Split(policy, "\n")
+
+	// The last entry keeps the lookup of pull requests by head commit
+	// restricted to pull requests into main.
+	for _, want := range []string{"permissions: {}", "environment: ci-controller", `.base.ref == "main"`} {
+		if !strings.Contains(policy, want) {
+			t.Errorf("policy.yml: %q is missing", want)
+		}
+	}
+	// Runs for the same head commit cancel each other, whichever event
+	// started them.
+	if !strings.Contains(policy, "group: policy-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}") {
+		t.Error("policy.yml: the concurrency group is not the head commit")
+	}
+	if strings.Contains(policy, "ref: ${{ github.event.pull_request.head") {
+		t.Error("policy.yml: a ref points to the pull request head")
+	}
+	if strings.Contains(policy, "github.head_ref") {
+		t.Error("policy.yml: uses github.head_ref")
+	}
+
+	checkouts := 0
+	for i, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.Contains(l, "actions/checkout") {
+			checkouts++
+			// The step is the item that starts at the "- " before "uses:"
+			// or at "uses:" itself; its keys are nested deeper than "- ".
+			step := indent(l)
+			if strings.HasPrefix(trimmed, "uses:") && i > 0 && strings.HasPrefix(strings.TrimSpace(lines[i-1]), "- ") {
+				step = indent(lines[i-1])
+			}
+			for _, s := range append([]string{l}, block(lines, i, step)...) {
+				if strings.Contains(strings.ToLower(s), "head") {
+					t.Errorf("policy.yml: the checkout refers to the head: %q", strings.TrimSpace(s))
+				}
+			}
+		}
+		if strings.Contains(l, "FETCH_HEAD") &&
+			!strings.Contains(l, "git rev-parse") && !strings.Contains(l, "git diff") && !strings.Contains(l, "git merge-base") {
+			t.Errorf("policy.yml: FETCH_HEAD outside git rev-parse, git diff or git merge-base: %q", trimmed)
+		}
+		if strings.HasPrefix(trimmed, "run:") || strings.HasPrefix(trimmed, "- run:") {
+			body := strings.Join(append([]string{l}, block(lines, i, indent(l))...), "\n")
+			if !strings.Contains(body, "set -euo pipefail") {
+				t.Errorf("policy.yml: run at line %d lacks set -euo pipefail", i+1)
+			}
+			if strings.Contains(body, "${{") {
+				t.Errorf("policy.yml: run at line %d expands an expression; pass it through env", i+1)
+			}
+		}
+	}
+	if checkouts != 1 {
+		t.Errorf("policy.yml: %d checkouts, want 1", checkouts)
+	}
+
+	data, err = os.ReadFile("../../.github/workflows/policy-trigger.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trigger := string(data)
+	for _, bad := range []string{"secrets.", "environment:", "actions/checkout"} {
+		if strings.Contains(trigger, bad) {
+			t.Errorf("policy-trigger.yml: contains %q", bad)
+		}
+	}
+	if !strings.Contains(trigger, "permissions: {}") {
+		t.Error("policy-trigger.yml: \"permissions: {}\" is missing")
+	}
+}
+
+// TestReleaseSecretsInEnvironment is a tripwire: every job that reads the
+// release app secrets must run in the environment release, whose deployment
+// branches are restricted to main, so that a pull request branch cannot read
+// them. It reads the workflow files as plain text.
+func TestReleaseSecretsInEnvironment(t *testing.T) {
+	files, err := filepath.Glob("../../.github/workflows/*.yml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflow files found: %v", err)
+	}
+	found := 0
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := filepath.Base(f)
+		if strings.Contains(string(data), "secrets.RELEASE_PLEASE_APP_ID") {
+			t.Errorf("%s: references the unused secret RELEASE_PLEASE_APP_ID", name)
+		}
+		lines := strings.Split(string(data), "\n")
+		for i, l := range lines {
+			if l != "jobs:" {
+				continue
+			}
+			// Jobs are the keys one level below "jobs:".
+			var job string
+			var body []string
+			flush := func() {
+				text := strings.Join(body, "\n")
+				if job == "" || !strings.Contains(text, "secrets.RELEASE_PLEASE_APP_") {
+					return
+				}
+				found++
+				has := false
+				for _, b := range body {
+					if indent(b) == 4 && strings.TrimSpace(b) == "environment: release" {
+						has = true
+					}
+				}
+				if !has {
+					t.Errorf("%s: job %s reads secrets.RELEASE_PLEASE_APP_* without environment: release", name, job)
+				}
+			}
+			for _, b := range block(lines, i, 0) {
+				if indent(b) == 2 && strings.HasSuffix(strings.TrimSpace(b), ":") && !strings.HasPrefix(strings.TrimSpace(b), "#") {
+					flush()
+					job, body = strings.TrimSuffix(strings.TrimSpace(b), ":"), nil
+					continue
+				}
+				body = append(body, b)
+			}
+			flush()
+		}
+	}
+	if found == 0 {
+		t.Error("no job reads secrets.RELEASE_PLEASE_APP_*; the test no longer checks anything")
+	}
+}
+
+// TestGateTripwire checks that the jobs which run tests of the pull request
+// before they evaluate a gate end with a step that fails when the run
+// changed a tracked file of the gates. It reads the workflow files as
+// plain text.
+func TestGateTripwire(t *testing.T) {
+	const tripwire = "git diff --exit-code -- .github/quality tools/qa scripts Makefile"
+	for file, job := range map[string]string{"ci.yml": "coverage", "bench.yml": "bench"} {
+		data, err := os.ReadFile("../../.github/workflows/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(data), "\n")
+		var steps [][]string
+		for i, l := range lines {
+			if l != "  "+job+":" {
+				continue
+			}
+			for _, b := range block(lines, i, 2) {
+				if strings.HasPrefix(b, "      - ") {
+					steps = append(steps, nil)
+				}
+				if len(steps) > 0 {
+					steps[len(steps)-1] = append(steps[len(steps)-1], b)
+				}
+			}
+		}
+		if len(steps) == 0 {
+			t.Errorf("%s: job %s has no steps", file, job)
+			continue
+		}
+		last := strings.Join(steps[len(steps)-1], "\n")
+		if !strings.Contains(last, tripwire) || !strings.Contains(last, "set -euo pipefail") || strings.Contains(last, "if:") {
+			t.Errorf("%s: the last step of job %s is not the tripwire:\n%s", file, job, last)
+		}
+	}
+}

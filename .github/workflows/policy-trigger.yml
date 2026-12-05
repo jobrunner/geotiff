@@ -1,0 +1,21 @@
+# Relays review events to policy.yml. A review on a pull request from a fork
+# runs without secrets, so this workflow only records that a review was
+# submitted or dismissed; policy.yml listens for its completion through
+# workflow_run and evaluates the pull request with the controller app.
+# This workflow has no secrets, no checkout and no environment.
+name: Policy Review Trigger
+
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions: {}
+
+jobs:
+  relay:
+    name: relay review event
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Record the review event
+        run: echo "review event"

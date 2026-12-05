@@ -1,0 +1,3 @@
+# GitHub logins whose approving review on the exact head commit authorizes
+# changes to the control surfaces. One login per line; text after "#" is ignored.
+jobrunner

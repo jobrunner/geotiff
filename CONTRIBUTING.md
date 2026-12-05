@@ -46,9 +46,14 @@ Pull requests are checked against the floors and tolerances in
 of the changed packages (`make mutation`), API compatibility with the latest
 release (`make apicheck`) and benchmarks against the base
 (`make bench-compare BASE=main`). The floors rise automatically after the
-weekly full mutation run. Lowering a floor or widening a tolerance is a
-deliberate change of the file in the pull request, with the reason in the
-commit message.
+weekly full mutation run. Mutation testing on pull requests also runs for
+changed tests, fixtures and QA configuration; `qa select` chooses the
+packages (rules in `.github/quality/mutation-select.txt`).
+
+Lowering a floor, widening a tolerance or changing any other control surface
+(`.github/policy/surfaces.txt`) needs an approving review of an authorizer,
+as described in [docs/ci-policy.md](docs/ci-policy.md). The reason still
+belongs in the commit message.
 
 ## Code derived from other projects
 

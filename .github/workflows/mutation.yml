@@ -3,7 +3,9 @@
 # holds the per-package thresholds; a package below its threshold fails the
 # job.
 #
-#   - Pull requests: the packages whose non-test Go files changed.
+#   - Pull requests: the packages that the changed paths select (tests,
+#     fixtures and QA config included, see .github/quality/mutation-select.txt),
+#     one matrix job each; "gremlins (changed packages)" is the aggregate.
 #   - Manual runs and the weekly schedule: every package, in parallel. The
 #     schedule is skipped while the repository is private, because a full run
 #     takes a few hours of runner time.
@@ -27,11 +29,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  changed:
-    name: gremlins (changed packages)
+  # The selection reads every changed path (.github/quality/mutation-select.txt
+  # says what each one means) and names the packages to test.
+  select:
+    name: mutation selection
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 10
+    outputs:
+      list: ${{ steps.select.outputs.list }}
+      full: ${{ steps.select.outputs.full }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,29 +58,105 @@ jobs:
           pkgs=$(go list ./...)
           go -C tools/qa run . listed -baseline "$PWD/.github/quality/mutation.txt" -packages "$pkgs"
 
-      - name: Run mutation testing
+      - name: Select the packages
+        id: select
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          set -o pipefail
-          changed=$(git diff --name-only "$BASE"...HEAD -- '*.go' ':!*_test.go')
-          known=$(grep -v '^#' .github/quality/mutation.txt | awk 'NF { print $1 }')
-          pkgs=$(printf '%s\n' "$changed" | xargs -r -n1 dirname | sort -u \
-            | grep -xF -f <(printf '%s\n' "$known") || [ $? -eq 1 ])
-          if [ -z "$pkgs" ]; then
-            echo "No library package changed."
-            exit 0
-          fi
-          # shellcheck disable=SC2086 # one argument per package
-          scripts/mutation.sh $pkgs
+          set -euo pipefail
+          git diff --name-status -M -z "$BASE"...HEAD > changes.z
+          go -C tools/qa run . select \
+            -changes "$PWD/changes.z" \
+            -rules "$PWD/.github/quality/mutation-select.txt" \
+            -baseline "$PWD/.github/quality/mutation.txt" \
+            -module "$PWD" \
+            -out "$PWD/selection.json" \
+            > packages.txt 2> decisions.md || {
+            cat decisions.md
+            exit 1
+          }
+          cat decisions.md
+          {
+            echo "### Mutation selection"
+            echo
+            cat decisions.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          list=$(jq -R -s -c 'split("\n") | map(select(length > 0))' packages.txt)
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+          echo "full=$(jq -r '.full' selection.json)" >> "$GITHUB_OUTPUT"
 
-      - name: Upload reports
+      - name: Upload the selection
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutation-reports
+          name: mutation-selection
+          path: selection.json
+          if-no-files-found: error
+
+  pr:
+    name: gremlins pr (${{ matrix.package }})
+    needs: select
+    if: needs.select.outputs.list != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.select.outputs.list) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Run mutation testing
+        env:
+          PKG: ${{ matrix.package }}
+        run: scripts/mutation.sh "$PKG"
+
+      - name: Report name
+        id: name
+        if: always()
+        env:
+          PKG: ${{ matrix.package }}
+        run: |
+          name=$(echo "$PKG" | tr '/' '-')
+          [ "$PKG" = "." ] && name=root
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-pr-${{ steps.name.outputs.name }}
           path: mutation-*
           if-no-files-found: ignore
+
+  # The required status check. It passes when the selection succeeded and
+  # either every matrix job passed or nothing was selected; a skipped,
+  # cancelled or failed job never reads as a pass.
+  changed:
+    name: gremlins (changed packages)
+    needs: [select, pr]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Aggregate the result
+        env:
+          SELECT: ${{ needs.select.result }}
+          RUN: ${{ needs.pr.result }}
+          LIST: ${{ needs.select.outputs.list }}
+        run: scripts/gate-result.sh "$SELECT" "$RUN" "$LIST"
 
   packages:
     name: packages
@@ -142,6 +225,8 @@ jobs:
       !cancelled() && needs.full.result != 'skipped' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     runs-on: ubuntu-latest
+    # Holds the app secrets, restricted to main.
+    environment: release
     env:
       # Points below the measurement for the mutation floors: the largest
       # run-to-run spread measured, see .github/quality/mutation.txt.

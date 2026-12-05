@@ -53,3 +53,11 @@ jobs:
           name: bench-results
           path: bench-*.txt
           if-no-files-found: ignore
+
+      # Tripwire: the benchmarks of the pull request run in this job before
+      # the evaluation. A run that changed the tolerances, the evaluator or
+      # the scripts in the working tree fails here.
+      - name: Check that the gate files are unchanged
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- .github/quality tools/qa scripts Makefile

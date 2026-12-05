@@ -16,3 +16,5 @@
 /mutation*.log
 /mutation*.yaml
 /node_modules/
+/selection.json
+/changes.z

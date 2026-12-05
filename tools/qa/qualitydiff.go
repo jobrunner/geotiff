@@ -1,0 +1,166 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"maps"
+	"path"
+	"slices"
+	"strconv"
+)
+
+// Finding is one classified change of a policy-relevant file. Kind names
+// the class of file, Reason the change, and NeedsAuth whether the change
+// weakens a gate and therefore needs an authorization.
+type Finding struct {
+	Path      string `json:"path"`
+	Kind      string `json:"kind"`
+	Reason    string `json:"reason"`
+	Detail    string `json:"detail"`
+	NeedsAuth bool   `json:"needs_auth"`
+}
+
+const (
+	qualityCoverage = ".github/quality/coverage.txt"
+	qualityMutation = ".github/quality/mutation.txt"
+	qualityBench    = ".github/quality/bench.txt"
+)
+
+// QualityDiff compares the base and head content of one quality baseline
+// semantically. p is the repository-relative path and selects the parser.
+// A nil side means the file does not exist there: an added file yields
+// file_added, a deleted one file_removed. Content that differs only in
+// comments yields one comment_only; identical content yields nothing.
+func QualityDiff(p string, base, head []byte) ([]Finding, error) {
+	p = path.Clean(p)
+	var cols []string
+	switch p {
+	case qualityCoverage:
+		cols = []string{"coverage"}
+	case qualityMutation:
+		cols = []string{"efficacy", "mutant-coverage"}
+	case qualityBench:
+	default:
+		return nil, fmt.Errorf("%s is not a quality baseline", p)
+	}
+	f := func(reason, detail string, auth bool) Finding {
+		return Finding{Path: p, Kind: "quality", Reason: reason, Detail: detail, NeedsAuth: auth}
+	}
+	switch {
+	case base == nil && head == nil:
+		return nil, nil
+	case base == nil:
+		return []Finding{f("file_added", p, false)}, nil
+	case head == nil:
+		return []Finding{f("file_removed", p, true)}, nil
+	}
+	var out []Finding
+	var err error
+	if p == qualityBench {
+		out, err = diffBenchConfig(p, base, head, f)
+	} else {
+		out, err = diffBaseline(p, cols, base, head, f)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 && !bytes.Equal(base, head) {
+		out = append(out, f("comment_only", "", false))
+	}
+	return out, nil
+}
+
+func diffBaseline(p string, cols []string, base, head []byte, f func(reason, detail string, auth bool) Finding) ([]Finding, error) {
+	_, be, err := parseBaseline("base "+p, bytes.NewReader(base))
+	if err != nil {
+		return nil, err
+	}
+	_, he, err := parseBaseline("head "+p, bytes.NewReader(head))
+	if err != nil {
+		return nil, err
+	}
+	bm, hm := map[string][]float64{}, map[string][]float64{}
+	for _, e := range be {
+		bm[e.Pkg] = e.Values
+	}
+	for _, e := range he {
+		hm[e.Pkg] = e.Values
+	}
+	pkgs := slices.Sorted(maps.Keys(bm))
+	for k := range hm {
+		if _, ok := bm[k]; !ok {
+			pkgs = append(pkgs, k)
+		}
+	}
+	slices.Sort(pkgs)
+	var out []Finding
+	for _, pkg := range pkgs {
+		bv, inBase := bm[pkg]
+		hv, inHead := hm[pkg]
+		switch {
+		case !inHead:
+			out = append(out, f("package_removed", pkg, true))
+			continue
+		case !inBase:
+			out = append(out, f("package_added", pkg, true))
+			continue
+		}
+		if len(bv) != len(hv) {
+			return nil, fmt.Errorf("%s: package %s has %d values in base and %d in head", p, pkg, len(bv), len(hv))
+		}
+		for i := range bv {
+			col := strconv.Itoa(i + 1)
+			if i < len(cols) {
+				col = cols[i]
+			}
+			detail := fmt.Sprintf("%s %s %g -> %g", pkg, col, bv[i], hv[i])
+			switch {
+			case hv[i] < bv[i]:
+				out = append(out, f("floor_lowered", detail, true))
+			case hv[i] > bv[i]:
+				out = append(out, f("floor_raised", detail, false))
+			}
+		}
+	}
+	return out, nil
+}
+
+func diffBenchConfig(p string, base, head []byte, f func(reason, detail string, auth bool) Finding) ([]Finding, error) {
+	bc, err := parseBenchConfig("base "+p, bytes.NewReader(base))
+	if err != nil {
+		return nil, err
+	}
+	hc, err := parseBenchConfig("head "+p, bytes.NewReader(head))
+	if err != nil {
+		return nil, err
+	}
+	var out []Finding
+	tol := func(key string, b, h float64) {
+		detail := fmt.Sprintf("%s %g -> %g", key, b, h)
+		switch {
+		case h > b:
+			out = append(out, f("tolerance_widened", detail, true))
+		case h < b:
+			out = append(out, f("tolerance_narrowed", detail, false))
+		}
+	}
+	tol("bytes-tolerance-pct", bc.BytesTolerancePct, hc.BytesTolerancePct)
+	tol("time-tolerance-pct", bc.TimeTolerancePct, hc.TimeTolerancePct)
+	switch {
+	case bc.TimeBlocking && !hc.TimeBlocking:
+		out = append(out, f("time_blocking_disabled", "time-blocking true -> false", true))
+	case !bc.TimeBlocking && hc.TimeBlocking:
+		out = append(out, f("time_blocking_enabled", "time-blocking false -> true", false))
+	}
+	for _, x := range slices.Compact(slices.Sorted(slices.Values(hc.Exclude))) {
+		if !slices.Contains(bc.Exclude, x) {
+			out = append(out, f("exclusion_added", x, true))
+		}
+	}
+	for _, x := range slices.Compact(slices.Sorted(slices.Values(bc.Exclude))) {
+		if !slices.Contains(hc.Exclude, x) {
+			out = append(out, f("exclusion_removed", x, false))
+		}
+	}
+	return out, nil
+}

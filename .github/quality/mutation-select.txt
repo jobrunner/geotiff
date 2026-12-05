@@ -1,0 +1,45 @@
+# Format: <full|skip> <glob>, one per line; text after "#" is ignored.
+# The first matching line wins. A glob without "/" matches the base name
+# at any depth: *.md matches README.md and docs/x.md, NOTICE matches
+# both NOTICE and lerc/NOTICE.
+#
+# full: changes that alter how mutation testing measures
+full go.mod
+full go.sum
+full Makefile
+full scripts/mutation.sh
+full tools/qa/**
+full .github/quality/mutation.txt
+full .github/quality/mutation-select.txt
+full .github/workflows/mutation.yml
+# skip: files that no package test reads
+skip *.md
+skip docs/**
+skip LICENSE
+skip LICENSES/**
+skip NOTICE
+skip .github/ISSUE_TEMPLATE/**
+skip .github/dependabot.yml
+skip .github/zizmor.yml
+skip .github/policy/**
+skip .github/quality/coverage.txt
+skip .github/quality/bench.txt
+skip .github/workflows/bench.yml
+skip .github/workflows/ci.yml
+skip .github/workflows/commitlint.yml
+skip .github/workflows/policy*.yml
+skip .github/workflows/release*.yml
+skip .github/workflows/scancode.yml
+skip .github/workflows/security.yml
+skip .commitlintrc.yml
+skip .golangci.yml
+skip .gitignore
+skip release-please-config.json
+skip .release-please-manifest.json
+skip scripts/apicheck.sh
+skip scripts/bench-compare.sh
+skip scripts/gate-result*.sh # decides only the aggregate result
+skip scripts/scancode_report.py
+# read only by examples/pointserver, which is not mutation tested
+skip examples/pointserver/data/**
+skip examples/pointserver/web/**
