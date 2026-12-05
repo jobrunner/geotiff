@@ -65,8 +65,29 @@ func dropRule(m map[string]any, typ string) {
 	m["rules"] = keep
 }
 
-func TestRulesetDrift(t *testing.T) {
-	want := readTestFile(t, "../../.github/policy/ruleset.json")
+// wantFixture is testdata/ruleset/want.json, a copy of the recorded
+// ruleset that the tests of RulesetCheck use, so that they do not depend on
+// the shipped .github/policy/ruleset.json.
+const wantFixture = "testdata/ruleset/want.json"
+
+// unversioned returns the ruleset fixture want without version_id.
+func unversioned(t *testing.T, want []byte) []byte {
+	t.Helper()
+	m := rulesetDoc(t, want)
+	delete(m, "version_id")
+	return encodeDoc(t, m)
+}
+
+// bodyDiffs compares the ruleset bodies only: RulesetCheck without
+// version_id and without history.
+func bodyDiffs(t *testing.T, want, got []byte) ([]string, error) {
+	t.Helper()
+	d, _, err := RulesetCheck(unversioned(t, want), got, nil)
+	return d, err
+}
+
+func TestRulesetBody(t *testing.T) {
+	want := readTestFile(t, wantFixture)
 	// live.json is the live ruleset with every check bound; got.json is an
 	// older live ruleset without integration binding and without policy.
 	live := readTestFile(t, "testdata/ruleset/live.json")
@@ -155,33 +176,33 @@ func TestRulesetDrift(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := RulesetDrift(want, tt.got(t))
+			got, err := bodyDiffs(t, want, tt.got(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(got, tt.diff) && (len(got) != 0 || len(tt.diff) != 0) {
-				t.Errorf("RulesetDrift = %q, want %q", got, tt.diff)
+				t.Errorf("differences = %q, want %q", got, tt.diff)
 			}
 		})
 	}
 
 	t.Run("older live ruleset without integration binding", func(t *testing.T) {
-		got, err := RulesetDrift(want, unbound)
+		got, err := bodyDiffs(t, want, unbound)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(got) != 16 || got[0] != "check SBOM not bound to integration 15368" || got[15] != "missing required check policy" {
-			t.Errorf("RulesetDrift = %q", got)
+			t.Errorf("differences = %q", got)
 		}
 	})
 }
 
-func TestRulesetDriftInvalidJSON(t *testing.T) {
+func TestRulesetInvalidJSON(t *testing.T) {
 	ok := readTestFile(t, "testdata/ruleset/got.json")
-	if _, err := RulesetDrift([]byte("{"), ok); err == nil {
+	if _, _, err := RulesetCheck([]byte("{"), ok, nil); err == nil {
 		t.Error("invalid want: no error")
 	}
-	if _, err := RulesetDrift(ok, []byte("not json")); err == nil {
+	if _, err := bodyDiffs(t, readTestFile(t, wantFixture), []byte("not json")); err == nil {
 		t.Error("invalid got: no error")
 	}
 }
@@ -226,16 +247,16 @@ func TestShippedRuleset(t *testing.T) {
 			t.Errorf("shipped ruleset contains %s", k)
 		}
 	}
-	if d, err := RulesetDrift(readTestFile(t, "../../.github/policy/ruleset.json"), readTestFile(t, "testdata/ruleset/live.json")); err != nil || len(d) != 0 {
-		t.Errorf("shipped ruleset against live snapshot: %q, %v", d, err)
+	if d, n, err := RulesetCheck(readTestFile(t, "../../.github/policy/ruleset.json"), readTestFile(t, "testdata/ruleset/live.json"), readTestFile(t, "testdata/ruleset/history.json")); err != nil || len(d) != 0 || len(n) != 0 {
+		t.Errorf("shipped ruleset against live snapshot: %q, %q, %v", d, n, err)
 	}
 }
 
 func TestRunRuleset(t *testing.T) {
-	want := "../../.github/policy/ruleset.json"
+	want := wantFixture
 	history := "testdata/ruleset/history.json"
 	var out bytes.Buffer
-	if err := runRuleset([]string{"-want", want, "-got", want, "-history", history}, &out); err != nil {
+	if err := runRuleset([]string{"-want", want, "-got", "testdata/ruleset/live.json", "-history", history}, &out); err != nil {
 		t.Errorf("matching: %v", err)
 	}
 	if out.String() != "ruleset matches\n" {
@@ -260,9 +281,9 @@ func TestRunRuleset(t *testing.T) {
 	}
 }
 
-func TestRulesetDriftWantErrors(t *testing.T) {
+func TestRulesetWantErrors(t *testing.T) {
 	live := readTestFile(t, "testdata/ruleset/got.json")
-	shipped := rulesetDoc(t, readTestFile(t, "../../.github/policy/ruleset.json"))
+	shipped := rulesetDoc(t, unversioned(t, readTestFile(t, wantFixture)))
 	withChecks := func(extra any) []byte {
 		m := rulesetDoc(t, encodeDoc(t, shipped))
 		p := checksOf(t, m)
@@ -281,7 +302,7 @@ func TestRulesetDriftWantErrors(t *testing.T) {
 	}
 	for name, want := range tests {
 		t.Run(name, func(t *testing.T) {
-			if d, err := RulesetDrift(want, live); err == nil {
+			if d, _, err := RulesetCheck(want, live, nil); err == nil {
 				t.Errorf("no error, differences %q", d)
 			}
 		})
@@ -313,12 +334,12 @@ func TestParamEqual(t *testing.T) {
 }
 
 func TestRulesetCheck(t *testing.T) {
-	want := readTestFile(t, "../../.github/policy/ruleset.json")
+	want := readTestFile(t, wantFixture)
 	live := readTestFile(t, "testdata/ruleset/live.json")
 	history := readTestFile(t, "testdata/ruleset/history.json")
 
 	if v := rulesetDoc(t, want)["version_id"]; v != float64(61174415) {
-		t.Fatalf("shipped ruleset: version_id = %v, want 61174415", v)
+		t.Fatalf("want fixture: version_id = %v, want 61174415", v)
 	}
 	withoutBypass := func() []byte {
 		m := rulesetDoc(t, live)
@@ -356,11 +377,48 @@ func TestRulesetCheck(t *testing.T) {
 		}
 		return b
 	}()
-	unversioned := func() []byte {
-		m := rulesetDoc(t, want)
-		delete(m, "version_id")
+	unversionedWant := unversioned(t, want)
+	// historyWith decodes the history fixture, lets f change it and encodes it.
+	historyWith := func(f func(h []any) []any) []byte {
+		var h []any
+		if err := json.Unmarshal(history, &h); err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(f(h))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	entry := func(id float64, at string) map[string]any {
+		return map[string]any{"version_id": id, "updated_at": at, "actor": map[string]any{"id": 42, "type": "Integration"}}
+	}
+	// The recorded version first, a newer one after it: order alone would
+	// hide the newer version.
+	newerAfterRecorded := historyWith(func(h []any) []any {
+		return append([]any{h[0], entry(61200000, "2026-12-06T09:00:00.000+01:00")}, h[1:]...)
+	})
+	idsNotDecreasing := historyWith(func(h []any) []any {
+		h[1].(map[string]any)["version_id"] = float64(61174416)
+		return h
+	})
+	timesNotDecreasing := historyWith(func(h []any) []any {
+		h[1].(map[string]any)["updated_at"] = "2026-12-06T00:00:00.000+01:00"
+		return h
+	})
+	badTime := historyWith(func(h []any) []any {
+		h[2].(map[string]any)["updated_at"] = "yesterday"
+		return h
+	})
+	gotUpdated := func(at any) []byte {
+		m := rulesetDoc(t, live)
+		if at == nil {
+			delete(m, "updated_at")
+		} else {
+			m["updated_at"] = at
+		}
 		return encodeDoc(t, m)
-	}()
+	}
 	const changed = "ruleset changed since version 61174415 (version 61200000 by Integration 42 at 2026-12-06T09:00:00.000+01:00)"
 	const covered = "bypass_actors not readable with this token; covered by the version check"
 
@@ -381,11 +439,26 @@ func TestRulesetCheck(t *testing.T) {
 		{name: "history object", want: want, got: live, history: []byte(`{"version_id":61174415}`), err: true},
 		{name: "history entry without version", want: want, got: live, history: []byte(`[{"updated_at":"x"}]`), err: true},
 		{name: "history required with version_id", want: want, got: live, err: true},
-		{name: "history without recorded version_id", want: unversioned, got: live, history: history, err: true},
-		{name: "no version_id and no history", want: unversioned, got: live},
+		{name: "newer version after the recorded one", want: want, got: live, history: newerAfterRecorded, err: true},
+		{name: "version ids not decreasing", want: want, got: live, history: idsNotDecreasing, err: true},
+		{name: "times not decreasing", want: want, got: live, history: timesNotDecreasing, err: true},
+		{name: "invalid time in history", want: want, got: live, history: badTime, err: true},
+		{name: "ruleset updated after the recorded version", want: want, got: gotUpdated("2026-12-05T01:44:15.000+01:00"), history: history,
+			diffs: []string{"ruleset updated at 2026-12-05T01:44:15.000+01:00 after recorded version 61174415"}},
+		{name: "ruleset updated within the tolerance", want: want, got: gotUpdated("2026-12-05T01:44:14.300+01:00"), history: history},
+		{name: "ruleset updated_at missing", want: want, got: gotUpdated(nil), history: history,
+			diffs: []string{"ruleset updated_at missing or invalid"}},
+		{name: "ruleset updated after the recorded version, bypass not readable", want: want, got: func() []byte {
+			m := rulesetDoc(t, live)
+			m["updated_at"] = "2026-12-05T02:00:00+01:00"
+			delete(m, "bypass_actors")
+			return encodeDoc(t, m)
+		}(), history: history, diffs: []string{"bypass_actors missing", "ruleset updated at 2026-12-05T02:00:00+01:00 after recorded version 61174415"}},
+		{name: "history without recorded version_id", want: unversionedWant, got: live, history: history, err: true},
+		{name: "no version_id and no history", want: unversionedWant, got: live},
 		{name: "bypass not readable, version check ok", want: want, got: withoutBypass, history: history, notes: []string{covered}},
 		{name: "bypass not readable, newer version", want: want, got: withoutBypass, history: newer, diffs: []string{"bypass_actors missing", changed}},
-		{name: "bypass not readable, no history", want: unversioned, got: withoutBypass, diffs: []string{"bypass_actors missing"}},
+		{name: "bypass not readable, no history", want: unversionedWant, got: withoutBypass, diffs: []string{"bypass_actors missing"}},
 		{name: "bypass actor added", want: want, got: withBypass, history: history, diffs: []string{"bypass_actors differ"}},
 		{name: "bypass null", want: want, got: func() []byte {
 			m := rulesetDoc(t, live)
@@ -393,6 +466,15 @@ func TestRulesetCheck(t *testing.T) {
 			return encodeDoc(t, m)
 		}(), history: history, diffs: []string{"bypass_actors missing"}},
 	}
+	t.Run("got is not a ruleset", func(t *testing.T) {
+		diffs, notes, err := RulesetCheck(want, []byte(`{"message":"Not Found","status":"404"}`), history)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(notes) != 0 || !slices.Contains(diffs, "bypass_actors missing") {
+			t.Errorf("differences %q, notes %q", diffs, notes)
+		}
+	})
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			diffs, notes, err := RulesetCheck(tt.want, tt.got, tt.history)
@@ -416,7 +498,7 @@ func TestRulesetCheck(t *testing.T) {
 }
 
 func TestRunRulesetHistory(t *testing.T) {
-	want := "../../.github/policy/ruleset.json"
+	want := wantFixture
 	live := "testdata/ruleset/live.json"
 	history := "testdata/ruleset/history.json"
 	var out bytes.Buffer

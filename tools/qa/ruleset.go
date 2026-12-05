@@ -10,12 +10,14 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"time"
 )
 
 type rulesetFile struct {
 	// VersionID is the approved version of the ruleset in the desired
 	// state; it is not part of the ruleset body.
 	VersionID   *int64        `json:"version_id"`
+	UpdatedAt   string        `json:"updated_at"`
 	Name        string        `json:"name"`
 	Target      string        `json:"target"`
 	Enforcement string        `json:"enforcement"`
@@ -60,34 +62,6 @@ func checkMap(params map[string]any) (map[string][]map[string]any, error) {
 	return out, nil
 }
 
-// RulesetDrift compares the desired state of a repository ruleset (want)
-// with the ruleset as returned by the GitHub API (got) and returns the
-// differences as sorted, readable lines; none means no drift.
-//
-// Name, target, enforcement, conditions and bypass_actors must be equal;
-// a got without bypass_actors, or with null, is drift.
-// For every rule of want, got must have a rule of the same type whose
-// parameters named in want are equal; required status checks are compared
-// as a set by context, including their integration_id. Fields and
-// parameters that want does not mention are ignored, because GitHub adds
-// fields over time (ids, timestamps, new parameter defaults). The
-// version_id of want is not part of the body and is ignored here.
-func RulesetDrift(want, got []byte) ([]string, error) {
-	w, g, err := parseRulesets(want, got)
-	if err != nil {
-		return nil, err
-	}
-	diffs, err := bodyDrift(w, g)
-	if err != nil {
-		return nil, err
-	}
-	if g.Bypass == nil {
-		diffs = append(diffs, "bypass_actors missing")
-		slices.Sort(diffs)
-	}
-	return diffs, nil
-}
-
 // bypassCovered is the note printed when the token cannot read
 // bypass_actors and the version check stands in for it.
 const bypassCovered = "bypass_actors not readable with this token; covered by the version check"
@@ -102,19 +76,43 @@ type rulesetVersion struct {
 	} `json:"actor"`
 }
 
-// RulesetCheck compares the ruleset body as RulesetDrift does and checks
-// the version history (newest first, as the history endpoint returns it)
-// against the version_id recorded in want. Every version newer than the
-// recorded one is drift. A missing, empty or unreadable history, or one
-// without the recorded version, is an error, never a success. history is
-// required when want records a version_id and must be nil otherwise.
+// updatedTolerance is how much later than the recorded version the live
+// ruleset's updated_at may be. In the fixtures the ruleset's updated_at lies
+// 0.202 s (live.json, version 61174415) and 0.125 s (got.json, version
+// 60479821) before the updated_at of its history entry; the tolerance covers
+// such an offset in the other direction with ample margin, while any later
+// edit made by hand is seconds or more apart.
+const updatedTolerance = time.Second
+
+// RulesetCheck compares the desired state of a repository ruleset (want)
+// with the ruleset as returned by the GitHub API (got) and, when want
+// records a version_id, with the version history of the ruleset. It returns
+// the differences as sorted, readable lines (none means no drift) and
+// informational notes.
+//
+// Body: name, target, enforcement, conditions and bypass_actors must be
+// equal. For every rule of want, got must have a rule of the same type whose
+// parameters named in want are equal; required status checks are compared
+// as a set by context, including their integration_id. Fields and
+// parameters that want does not mention are ignored, because GitHub adds
+// fields over time (ids, timestamps, new parameter defaults). version_id is
+// not part of the body.
+//
+// History: history is the JSON array of GET .../rulesets/ID/history. It is
+// required when want records a version_id and must be nil otherwise. It
+// must be non-empty, version_id and updated_at must strictly decrease along
+// the array, and it must contain the recorded version; otherwise
+// RulesetCheck returns an error, never a success. Every version with a
+// version_id greater than the recorded one, or listed before it, is drift.
+// The updated_at of got must not be later than that of the recorded version
+// by more than updatedTolerance.
 //
 // GitHub omits bypass_actors for a token that cannot edit the ruleset. A
-// got without the key is therefore not drift by itself when the version
-// check found no newer version: any change of the bypass actors creates a
-// version. RulesetCheck then returns a note instead. A got with null
-// bypass_actors, or without the key and without a clean version check, is
-// drift.
+// got ruleset without the key is not drift by itself when the history check
+// found no newer version and no later update: any change of the bypass
+// actors creates a version. RulesetCheck then returns a note instead. A got
+// with null bypass_actors, a got that is not a ruleset, or a missing key
+// without a clean history check is drift.
 func RulesetCheck(want, got, history []byte) (diffs, notes []string, err error) {
 	w, g, err := parseRulesets(want, got)
 	if err != nil {
@@ -132,9 +130,16 @@ func RulesetCheck(want, got, history []byte) (diffs, notes []string, err error) 
 	}
 	versionOK := false
 	if history != nil {
-		vd, err := versionDrift(*w.VersionID, history)
+		vd, recordedAt, err := versionDrift(*w.VersionID, history)
 		if err != nil {
 			return nil, nil, err
+		}
+		at, perr := time.Parse(time.RFC3339Nano, g.UpdatedAt)
+		switch {
+		case perr != nil:
+			vd = append(vd, "ruleset updated_at missing or invalid")
+		case at.After(recordedAt.Add(updatedTolerance)):
+			vd = append(vd, fmt.Sprintf("ruleset updated at %s after recorded version %d", g.UpdatedAt, *w.VersionID))
 		}
 		diffs = append(diffs, vd...)
 		versionOK = len(vd) == 0
@@ -144,7 +149,9 @@ func RulesetCheck(want, got, history []byte) (diffs, notes []string, err error) 
 		if err := json.Unmarshal(got, &keys); err != nil {
 			return nil, nil, fmt.Errorf("got: %w", err)
 		}
-		if _, present := keys["bypass_actors"]; !present && versionOK {
+		_, present := keys["bypass_actors"]
+		_, isRuleset := keys["rules"]
+		if !present && isRuleset && versionOK {
 			notes = append(notes, bypassCovered)
 		} else {
 			diffs = append(diffs, "bypass_actors missing")
@@ -154,28 +161,43 @@ func RulesetCheck(want, got, history []byte) (diffs, notes []string, err error) 
 	return diffs, notes, nil
 }
 
-// versionDrift reports every version of history that precedes the recorded
-// one, that is every newer version.
-func versionDrift(recorded int64, history []byte) ([]string, error) {
+// versionDrift validates the history and reports every version newer than
+// the recorded one. It returns the updated_at of the recorded version.
+func versionDrift(recorded int64, history []byte) ([]string, time.Time, error) {
 	var h []rulesetVersion
 	if err := json.Unmarshal(history, &h); err != nil {
-		return nil, fmt.Errorf("history: %w", err)
+		return nil, time.Time{}, fmt.Errorf("history: %w", err)
 	}
 	if len(h) == 0 {
-		return nil, errors.New("history: empty")
+		return nil, time.Time{}, errors.New("history: empty")
 	}
 	var diffs []string
-	for _, v := range h {
+	var recordedAt, prevAt time.Time
+	found := false
+	for i, v := range h {
 		if v.VersionID == 0 {
-			return nil, errors.New("history: entry without version_id")
+			return nil, time.Time{}, errors.New("history: entry without version_id")
 		}
-		if v.VersionID == recorded {
-			return diffs, nil
+		at, err := time.Parse(time.RFC3339Nano, v.UpdatedAt)
+		if err != nil {
+			return nil, time.Time{}, fmt.Errorf("history: version %d: updated_at: %w", v.VersionID, err)
 		}
-		diffs = append(diffs, fmt.Sprintf("ruleset changed since version %d (version %d by %s %d at %s)",
-			recorded, v.VersionID, v.Actor.Type, v.Actor.ID, v.UpdatedAt))
+		if i > 0 && (v.VersionID >= h[i-1].VersionID || !at.Before(prevAt)) {
+			return nil, time.Time{}, fmt.Errorf("history: version %d: version_id and updated_at do not strictly decrease", v.VersionID)
+		}
+		prevAt = at
+		switch {
+		case v.VersionID == recorded:
+			found, recordedAt = true, at
+		case v.VersionID > recorded || !found:
+			diffs = append(diffs, fmt.Sprintf("ruleset changed since version %d (version %d by %s %d at %s)",
+				recorded, v.VersionID, v.Actor.Type, v.Actor.ID, v.UpdatedAt))
+		}
 	}
-	return nil, fmt.Errorf("history: recorded version %d not found", recorded)
+	if !found {
+		return nil, time.Time{}, fmt.Errorf("history: recorded version %d not found", recorded)
+	}
+	return diffs, recordedAt, nil
 }
 
 func parseRulesets(want, got []byte) (w, g *rulesetFile, err error) {
@@ -197,7 +219,7 @@ func parseRulesets(want, got []byte) (w, g *rulesetFile, err error) {
 }
 
 // bodyDrift compares the ruleset bodies except for a missing or null
-// bypass_actors in got, which the callers judge.
+// bypass_actors in got, which RulesetCheck judges.
 func bodyDrift(w, g *rulesetFile) ([]string, error) {
 	diffs := []string{}
 	if w.Name != g.Name {
