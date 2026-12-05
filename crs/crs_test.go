@@ -448,7 +448,7 @@ func TestLAEAPolar(t *testing.T) {
 func BenchmarkFromWGS84UTM(b *testing.B) {
 	p, _ := FromEPSG(32632)
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		_, _, _ = p.FromWGS84(9.5, 48.7)
 	}
 }
@@ -456,7 +456,7 @@ func BenchmarkFromWGS84UTM(b *testing.B) {
 func BenchmarkFromWGS84LAEA(b *testing.B) {
 	p, _ := FromEPSG(3035)
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		_, _, _ = p.FromWGS84(9.5, 48.7)
 	}
 }
@@ -464,7 +464,7 @@ func BenchmarkFromWGS84LAEA(b *testing.B) {
 func BenchmarkFromWGS84GaussKruger(b *testing.B) {
 	p, _ := FromEPSG(31467)
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		_, _, _ = p.FromWGS84(9.5, 48.7)
 	}
 }
@@ -472,7 +472,7 @@ func BenchmarkFromWGS84GaussKruger(b *testing.B) {
 func BenchmarkToWGS84UTM(b *testing.B) {
 	p, _ := FromEPSG(32632)
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		_, _, _ = p.ToWGS84(536000, 5394000)
 	}
 }

@@ -198,7 +198,7 @@ func BenchmarkRender(b *testing.B) {
 	x, y := tileAt(13, lon, lat)
 	r := &Renderer{DS: ds, Colors: greyLevels{}}
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		if _, _, err := r.Render(bg, 13, x, y); err != nil {
 			b.Fatal(err)
 		}

@@ -58,6 +58,10 @@ jobs:
       - name: Test with race detector
         run: go test -race -count=1 ./...
 
+      # The allocation budgets are excluded under -race (alloc_budget_test.go).
+      - name: Test allocation budgets
+        run: go test -count=1 -run '^TestAllocs' ./...
+
       # tools/qa is a separate module that evaluates the quality gates; the
       # commands above do not include it.
       - name: Check, vet and test tools/qa
