@@ -195,41 +195,94 @@ history (`repos/{owner}/{repo}/rulesets/{id}/history`) daily at 05:17 UTC
 and on manual dispatch, and `qa ruleset` compares them with
 `ruleset.json`. The run fails and lists the differences when:
 
-- the history contains a version newer than `version_id`. Each such version
-  is reported as `ruleset changed since version <recorded> (version
-  <version> by <actor type> <actor id> at <time>)`;
+- the history contains a version newer than `version_id`, that is a version
+  with a greater `version_id` or listed before the recorded one. Each such
+  version is reported as `ruleset changed since version <recorded>
+  (version <version> by <actor type> <actor id> at <time>)`;
+- the `updated_at` of the live ruleset is more than one second later than
+  the `updated_at` of the recorded version in the history, reported as
+  `ruleset updated at <time> after recorded version <version>`, or is
+  missing or not a valid RFC 3339 time. The live ruleset's `updated_at`
+  lies a fraction of a second before that of its history entry; the
+  tolerance of one second absorbs such an offset;
 - the name, target, enforcement, conditions or bypass actors differ;
 - a rule type is missing, unexpected or duplicated;
 - a parameter named in `ruleset.json` has another value;
 - a required check is missing, unexpected or duplicated, or is bound to
   another `integration_id`.
 
-The run also fails, with exit status 2, if the history is empty, is not a
-valid JSON array, or does not contain the recorded `version_id`. If
-`ruleset.json` records a `version_id`, `qa ruleset` requires the option
-`-history`. Fields and parameters that `ruleset.json` does not mention are
+The run also fails, with exit status 2, when:
+
+- `ruleset.json` records a `version_id` and the option `-history` is
+  missing, or `-history` is given and `ruleset.json` records no
+  `version_id`;
+- the history is empty or is not a valid JSON array;
+- an entry of the history has no `version_id`, or an `updated_at` that is
+  not a valid RFC 3339 time;
+- `version_id` or `updated_at` does not strictly decrease along the
+  history;
+- the history does not contain the recorded `version_id`.
+
+The step summary then states the exit status and refers to the log of the
+step. Fields and parameters that `ruleset.json` does not mention are
 ignored; `version_id` is not compared with the ruleset body.
 
 GitHub omits the field `bypass_actors` for a token that cannot edit the
 ruleset, which applies to the token of `ci-controller-mihi` with
 administration read. Every change of the bypass actors creates a new
-version of the ruleset. If the live ruleset has no `bypass_actors` field
-and the history contains no version newer than `version_id`, the run
-therefore passes and prints the informational line
+version of the ruleset. If the live ruleset has no `bypass_actors` field,
+the history contains no version newer than `version_id` and the
+`updated_at` check passes, the run therefore passes and prints the
+informational line
 `bypass_actors not readable with this token; covered by the version check`.
-If the field is missing and the version check was not run or found a newer
-version, `bypass_actors missing` is reported as drift. A field with the
-value `null` is always drift.
+If the field is missing and the version check was not run or reported a
+difference, or if the response is not a ruleset, `bypass_actors missing`
+is reported as drift. A field with the value `null` is always drift.
+
+### Recording an approved ruleset change
 
 Every approved change of the ruleset needs a pull request that updates
-`ruleset.json`, including `version_id`. After the change, the repository
-owner obtains the new version with:
+`ruleset.json`, including `version_id`. Until that pull request merges,
+the drift check reports the change. The version check only confirms that
+the ruleset has not changed since the recorded version; the owner check in
+step 2 confirms that the recorded version itself, including its bypass
+actors, matches `ruleset.json`. After the change, the repository owner, in
+the root of a checkout of the pull request branch:
 
-```sh
-gh api repos/jobrunner/geotiff/rulesets/28297351/history --jq '.[0].version_id'
-```
+1. Fetches the ruleset and its history with the owner token, which can
+   read `bypass_actors`, and reads the new version:
 
-Until that pull request merges, the drift check reports the change.
+   ```sh
+   tmp=$(mktemp -d)
+   gh api repos/jobrunner/geotiff/rulesets/28297351 > "$tmp/ruleset.json"
+   gh api --paginate --slurp repos/jobrunner/geotiff/rulesets/28297351/history \
+     | jq 'add // []' > "$tmp/history.json"
+   jq '.[0].version_id' "$tmp/history.json"
+   ```
+
+2. Updates `.github/policy/ruleset.json`, sets `version_id` to that
+   version and runs the check against the owner fetch:
+
+   ```sh
+   go -C tools/qa run . ruleset -want "$PWD/.github/policy/ruleset.json" \
+     -got "$tmp/ruleset.json" -history "$tmp/history.json"
+   ```
+
+   The output must be `ruleset matches` without the informational line,
+   because the owner token returns `bypass_actors`.
+3. Refreshes the snapshot of `TestShippedRuleset`:
+
+   ```sh
+   jq -c . "$tmp/ruleset.json" > tools/qa/testdata/ruleset/shipped/live.json
+   jq . "$tmp/history.json" > tools/qa/testdata/ruleset/shipped/history.json
+   ```
+
+   and adapts `TestShippedRuleset` in `tools/qa/ruleset_test.go` if the
+   required checks changed. The fixtures directly in
+   `tools/qa/testdata/ruleset` are frozen test inputs and are not refreshed.
+4. Opens the pull request and states the command of step 2 and its output
+   in the description. The pull request changes a control surface and
+   needs an approval.
 
 GitHub disables scheduled workflows of a public repository after 60 days
 without repository activity. The drift check then stops without a failing
@@ -251,9 +304,9 @@ expired private key and a failed workflow before the check run is created.
    The owner reviews them by hand.
 4. After the cause is fixed, the owner adds `policy` back, bound to the
    integration of `ci-controller-mihi`. Removing and adding the check
-   created new ruleset versions. The owner opens a pull request that sets
-   `version_id` in `ruleset.json` to the newest version and checks that the
-   next drift run passes.
+   created new ruleset versions. The owner records the newest version as
+   described in Recording an approved ruleset change and checks that the
+   next drift run passes after the merge.
 
 ## Known limits
 
@@ -267,6 +320,12 @@ expired private key and a failed workflow before the check run is created.
   the changed code.
 - The owner is an administrator. The boundary protects against agents. It
   does not protect against a compromised owner account.
+- The drift job cannot read `bypass_actors`: GitHub omits the field for the
+  administration read token of `ci-controller-mihi`. A bypass actor added
+  after the recorded version is detected through the version history and
+  the `updated_at` of the ruleset only. That the recorded version itself
+  has no bypass actor rests on the owner check of the section Recording an
+  approved ruleset change, whose output is stated in the pull request.
 - If `policy.yml` fails before the check run is created while it evaluates
   an existing head commit again after a review event, the previous result
   of that head commit stays in place. After a dismissal, an earlier
@@ -343,14 +402,13 @@ After the merge, the repository owner:
 
 1. Adds `policy` to the required checks of the ruleset, bound to the
    integration id of `ci-controller-mihi` (6026593).
-2. Reads the new ruleset version with the `gh api` command of the section
-   Ruleset drift.
-3. Opens a follow-up pull request that adds the `policy` entry with the same
-   integration id to `.github/policy/ruleset.json`, sets `version_id` to the
-   new version and updates `TestShippedRuleset` in
-   `tools/qa/ruleset_test.go`. The pull request changes a control surface
-   and needs an approval. Until it merges, the drift check reports
-   `unexpected required check policy` and the new ruleset version.
+2. Records the change as described in the section Recording an approved
+   ruleset change: the follow-up pull request adds the `policy` entry with
+   the same integration id to `.github/policy/ruleset.json`, sets
+   `version_id` to the new version, refreshes the snapshot of
+   `TestShippedRuleset` and states the output of the owner check. Until it
+   merges, the drift check reports `unexpected required check policy` and
+   the new ruleset version.
 
 The pull request that introduces `policy.yml` gets no `policy` run, because
 `pull_request_target` runs the workflow file of `main`, which does not have
