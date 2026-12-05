@@ -65,22 +65,14 @@ func dropRule(m map[string]any, typ string) {
 
 func TestRulesetDrift(t *testing.T) {
 	want := readTestFile(t, "../../.github/policy/ruleset.json")
-	live := readTestFile(t, "testdata/ruleset/got.json")
+	// live.json is the live ruleset with every check bound; got.json is an
+	// older live ruleset without integration binding and without policy.
+	live := readTestFile(t, "testdata/ruleset/live.json")
+	unbound := readTestFile(t, "testdata/ruleset/got.json")
 
-	// The live ruleset carries no integration_id yet; the fixture for the
-	// matching cases binds every check as the desired state does.
-	bound := func(t *testing.T) map[string]any {
-		m := rulesetDoc(t, live)
-		p := checksOf(t, m)
-		cs := p["required_status_checks"].([]any)
-		for _, c := range cs {
-			c.(map[string]any)["integration_id"] = float64(15368)
-		}
-		return m
-	}
 	mutate := func(f func(m map[string]any)) func(t *testing.T) []byte {
 		return func(t *testing.T) []byte {
-			m := bound(t)
+			m := rulesetDoc(t, live)
 			f(m)
 			return encodeDoc(t, m)
 		}
@@ -171,12 +163,12 @@ func TestRulesetDrift(t *testing.T) {
 		})
 	}
 
-	t.Run("live ruleset has no integration binding yet", func(t *testing.T) {
-		got, err := RulesetDrift(want, live)
+	t.Run("older live ruleset without integration binding", func(t *testing.T) {
+		got, err := RulesetDrift(want, unbound)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 15 || got[0] != "check SBOM not bound to integration 15368" {
+		if len(got) != 16 || got[0] != "check SBOM not bound to integration 15368" || got[15] != "missing required check policy" {
 			t.Errorf("RulesetDrift = %q", got)
 		}
 	})
@@ -192,37 +184,48 @@ func TestRulesetDriftInvalidJSON(t *testing.T) {
 	}
 }
 
+// TestShippedRuleset pins the recorded ruleset to the live snapshot
+// testdata/ruleset/live.json: 16 required checks, policy bound to the
+// controller app (6026593) and every other check to GitHub Actions (15368).
 func TestShippedRuleset(t *testing.T) {
 	m := rulesetDoc(t, readTestFile(t, "../../.github/policy/ruleset.json"))
 	cs := checksOf(t, m)["required_status_checks"].([]any)
-	live := rulesetDoc(t, readTestFile(t, "testdata/ruleset/got.json"))
+	live := rulesetDoc(t, readTestFile(t, "testdata/ruleset/live.json"))
 	var wantCtx []string
 	for _, c := range checksOf(t, live)["required_status_checks"].([]any) {
 		wantCtx = append(wantCtx, c.(map[string]any)["context"].(string))
 	}
-	if len(wantCtx) != 15 || len(cs) != 15 {
-		t.Fatalf("checks: shipped %d, live %d, want 15", len(cs), len(wantCtx))
+	if len(wantCtx) != 16 || len(cs) != 16 {
+		t.Fatalf("checks: shipped %d, live %d, want 16", len(cs), len(wantCtx))
 	}
 	have := map[string]bool{}
 	for _, c := range cs {
 		cm := c.(map[string]any)
-		if cm["integration_id"] != float64(15368) {
-			t.Errorf("%v: integration_id = %v, want 15368", cm["context"], cm["integration_id"])
+		ctx := cm["context"].(string)
+		wantID := float64(15368)
+		if ctx == "policy" {
+			wantID = 6026593
 		}
-		have[cm["context"].(string)] = true
+		if cm["integration_id"] != wantID {
+			t.Errorf("%v: integration_id = %v, want %.0f", ctx, cm["integration_id"], wantID)
+		}
+		have[ctx] = true
 	}
 	for _, c := range wantCtx {
 		if !have[c] {
 			t.Errorf("shipped ruleset lacks check %s", c)
 		}
 	}
-	if have["policy"] {
-		t.Error("shipped ruleset must not contain the policy check yet")
+	if !have["policy"] {
+		t.Error("shipped ruleset lacks the policy check")
 	}
 	for _, k := range []string{"id", "created_at", "updated_at", "_links", "node_id", "source", "source_type", "current_user_can_bypass"} {
 		if _, ok := m[k]; ok {
 			t.Errorf("shipped ruleset contains %s", k)
 		}
+	}
+	if d, err := RulesetDrift(readTestFile(t, "../../.github/policy/ruleset.json"), readTestFile(t, "testdata/ruleset/live.json")); err != nil || len(d) != 0 {
+		t.Errorf("shipped ruleset against live snapshot: %q, %v", d, err)
 	}
 }
 
@@ -239,7 +242,7 @@ func TestRunRuleset(t *testing.T) {
 	if err := runRuleset([]string{"-want", want, "-got", "testdata/ruleset/got.json"}, &out); err != errGate {
 		t.Errorf("drift: err = %v, want errGate", err)
 	}
-	if lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n"); len(lines) != 15 || lines[0] != "check SBOM not bound to integration 15368" {
+	if lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n"); len(lines) != 16 || lines[0] != "check SBOM not bound to integration 15368" {
 		t.Errorf("drift: output %q", out.String())
 	}
 	out.Reset()
