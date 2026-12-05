@@ -5,6 +5,8 @@
 package tile
 
 import (
+	"runtime"
+	"runtime/debug"
 	"testing"
 
 	"github.com/jobrunner/geotiff"
@@ -25,6 +27,11 @@ func TestAllocsRender(t *testing.T) {
 	x, y := tileAt(13, lon, lat)
 	r := &Renderer{DS: ds, Colors: greyLevels{}}
 	const budget = 22 // measured 22
+	// Render encodes with a pooled PNG buffer; a garbage collection empties
+	// the pool and adds allocations that depend on its timing. The collector
+	// is therefore stopped while Render is measured.
+	runtime.GC()
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	got := testing.AllocsPerRun(100, func() { _, _, _ = r.Render(bg, 13, x, y) })
 	if got > budget {
 		t.Errorf("%v allocations per Render, budget %v: find the new allocation or, if it is intended, raise the budget to %v", got, budget, got)

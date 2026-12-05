@@ -6,6 +6,8 @@ package geotiff
 
 import (
 	"bytes"
+	"runtime"
+	"runtime/debug"
 	"testing"
 	"time"
 )
@@ -24,8 +26,18 @@ func checkAllocs(t *testing.T, budget float64, f func()) {
 
 // checkAllocsRuns is checkAllocs over the given number of calls, for slow
 // workloads whose count does not vary.
+//
+// The garbage collector is stopped while f is measured. A collection empties
+// sync.Pool (for example the zlib readers of package codec), and refilling
+// the pool adds allocations whose number depends on when the collector
+// runs: with GOGC=20 the uncached ReadWindow reported 189 instead of 188,
+// and a CI runner did the same on 2026-12-05. Without collections the count
+// is what a call allocates itself; an object that is no longer returned to
+// its pool still shows up as an allocation per call.
 func checkAllocsRuns(t *testing.T, runs int, budget float64, f func()) {
 	t.Helper()
+	runtime.GC()
+	defer debug.SetGCPercent(debug.SetGCPercent(-1))
 	if got := testing.AllocsPerRun(runs, f); got > budget {
 		t.Errorf("%v allocations per call, budget %v: find the new allocation or, if it is intended, raise the budget to %v", got, budget, got)
 	}
