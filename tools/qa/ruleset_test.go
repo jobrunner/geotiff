@@ -207,13 +207,17 @@ func TestRulesetInvalidJSON(t *testing.T) {
 	}
 }
 
-// TestShippedRuleset pins the recorded ruleset to the live snapshot
-// testdata/ruleset/live.json: 16 required checks, policy bound to the
-// controller app (6026593) and every other check to GitHub Actions (15368).
+// TestShippedRuleset is the only test bound to the shipped
+// .github/policy/ruleset.json. It pins it to the owner snapshot in
+// testdata/ruleset/shipped (live.json and history.json, refreshed with every
+// approved ruleset change, see docs/ci-policy.md): 16 required checks,
+// policy bound to the controller app (6026593) and every other check to
+// GitHub Actions (15368). The other ruleset tests use the frozen fixtures
+// want.json, live.json, got.json and history.json in testdata/ruleset.
 func TestShippedRuleset(t *testing.T) {
 	m := rulesetDoc(t, readTestFile(t, "../../.github/policy/ruleset.json"))
 	cs := checksOf(t, m)["required_status_checks"].([]any)
-	live := rulesetDoc(t, readTestFile(t, "testdata/ruleset/live.json"))
+	live := rulesetDoc(t, readTestFile(t, "testdata/ruleset/shipped/live.json"))
 	var wantCtx []string
 	for _, c := range checksOf(t, live)["required_status_checks"].([]any) {
 		wantCtx = append(wantCtx, c.(map[string]any)["context"].(string))
@@ -247,7 +251,7 @@ func TestShippedRuleset(t *testing.T) {
 			t.Errorf("shipped ruleset contains %s", k)
 		}
 	}
-	if d, n, err := RulesetCheck(readTestFile(t, "../../.github/policy/ruleset.json"), readTestFile(t, "testdata/ruleset/live.json"), readTestFile(t, "testdata/ruleset/history.json")); err != nil || len(d) != 0 || len(n) != 0 {
+	if d, n, err := RulesetCheck(readTestFile(t, "../../.github/policy/ruleset.json"), readTestFile(t, "testdata/ruleset/shipped/live.json"), readTestFile(t, "testdata/ruleset/shipped/history.json")); err != nil || len(d) != 0 || len(n) != 0 {
 		t.Errorf("shipped ruleset against live snapshot: %q, %q, %v", d, n, err)
 	}
 }
