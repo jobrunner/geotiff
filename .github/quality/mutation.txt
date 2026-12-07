@@ -17,10 +17,10 @@
 # internal/ccitt 78.83/94.87, lerc 95.32/96.37, source 80.26/89.41, tile
 # 72.65/98.64. The largest run-to-run spread is 0.00, so MUTATION_MARGIN
 # is 0; rounding down leaves less than one point of headroom.
-.               75.0  75.0
+.               76.0  75.0
 codec           82.0  70.0
 crs             85.0  92.0
 lerc            95.0  96.0
 internal/ccitt  78.0  94.0
 source          80.0  89.0
-tile            72.0  98.0
+tile            74.0  98.0
