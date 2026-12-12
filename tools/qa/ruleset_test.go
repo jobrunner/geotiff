@@ -210,7 +210,8 @@ func TestRulesetInvalidJSON(t *testing.T) {
 // TestShippedRuleset is the only test bound to the shipped
 // .github/policy/ruleset.json. It pins it to the owner snapshot in
 // testdata/ruleset/shipped (live.json and history.json, refreshed with every
-// approved ruleset change, see docs/ci-policy.md): 16 required checks,
+// approved ruleset change, see docs/ci-policy.md): the updated_at of the
+// snapshot, 16 required checks,
 // policy bound to the controller app (6026593) and every other check to
 // GitHub Actions (15368). The other ruleset tests use the frozen fixtures
 // want.json, live.json, got.json and history.json in testdata/ruleset.
@@ -246,13 +247,21 @@ func TestShippedRuleset(t *testing.T) {
 	if !have["policy"] {
 		t.Error("shipped ruleset lacks the policy check")
 	}
-	for _, k := range []string{"id", "created_at", "updated_at", "_links", "node_id", "source", "source_type", "current_user_can_bypass"} {
+	snapshot := rulesetDoc(t, readTestFile(t, "testdata/ruleset/shipped/live.json"))
+	if at, ok := m["updated_at"].(string); !ok || at == "" || at != snapshot["updated_at"] {
+		t.Errorf("shipped ruleset: updated_at = %v, want the snapshot's %v", m["updated_at"], snapshot["updated_at"])
+	}
+	for _, k := range []string{"id", "created_at", "_links", "node_id", "source", "source_type", "current_user_can_bypass"} {
 		if _, ok := m[k]; ok {
 			t.Errorf("shipped ruleset contains %s", k)
 		}
 	}
 	if d, n, err := RulesetCheck(readTestFile(t, "../../.github/policy/ruleset.json"), readTestFile(t, "testdata/ruleset/shipped/live.json"), readTestFile(t, "testdata/ruleset/shipped/history.json")); err != nil || len(d) != 0 || len(n) != 0 {
 		t.Errorf("shipped ruleset against live snapshot: %q, %q, %v", d, n, err)
+	}
+	// The daily job checks without the history, which its token cannot read.
+	if d, n, err := RulesetCheck(readTestFile(t, "../../.github/policy/ruleset.json"), readTestFile(t, "testdata/ruleset/shipped/live.json"), nil); err != nil || len(d) != 0 || len(n) != 0 {
+		t.Errorf("shipped ruleset against live snapshot without history: %q, %q, %v", d, n, err)
 	}
 }
 
@@ -355,21 +364,7 @@ func TestRulesetCheck(t *testing.T) {
 		m["bypass_actors"] = []any{map[string]any{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}}
 		return encodeDoc(t, m)
 	}()
-	newer := func() []byte {
-		var h []any
-		if err := json.Unmarshal(history, &h); err != nil {
-			t.Fatal(err)
-		}
-		h = append([]any{map[string]any{
-			"version_id": 61200000, "updated_at": "2026-12-06T09:00:00.000+01:00",
-			"actor": map[string]any{"id": 42, "type": "Integration"},
-		}}, h...)
-		b, err := json.Marshal(h)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}()
+	newer := historyNewer(t, history)
 	withoutRecorded := func() []byte {
 		var h []any
 		if err := json.Unmarshal(history, &h); err != nil {
@@ -498,6 +493,175 @@ func TestRulesetCheck(t *testing.T) {
 				t.Errorf("notes = %q, want %q", notes, tt.notes)
 			}
 		})
+	}
+}
+
+// withUpdatedAt returns the ruleset fixture want with updated_at set to at,
+// the updated_at of the live fixture unless the test changes it.
+func withUpdatedAt(t *testing.T, want []byte, at string) []byte {
+	t.Helper()
+	m := rulesetDoc(t, want)
+	m["updated_at"] = at
+	return encodeDoc(t, m)
+}
+
+// liveUpdatedAt is the updated_at of testdata/ruleset/live.json.
+const liveUpdatedAt = "2026-12-05T01:44:13.197+01:00"
+
+func TestRulesetUpdatedAt(t *testing.T) {
+	want := readTestFile(t, wantFixture)
+	live := readTestFile(t, "testdata/ruleset/live.json")
+	history := readTestFile(t, "testdata/ruleset/history.json")
+	if at := rulesetDoc(t, live)["updated_at"]; at != liveUpdatedAt {
+		t.Fatalf("live fixture: updated_at = %v, want %s", at, liveUpdatedAt)
+	}
+	recorded := withUpdatedAt(t, want, liveUpdatedAt)
+	gotWith := func(f func(m map[string]any)) []byte {
+		m := rulesetDoc(t, live)
+		f(m)
+		return encodeDoc(t, m)
+	}
+	gotAt := func(at any) []byte {
+		return gotWith(func(m map[string]any) {
+			if at == nil {
+				delete(m, "updated_at")
+			} else {
+				m["updated_at"] = at
+			}
+		})
+	}
+	withoutBypass := gotWith(func(m map[string]any) { delete(m, "bypass_actors") })
+	const later = "2026-12-05T01:44:13.198+01:00"
+	const earlier = "2026-12-04T10:00:00+01:00"
+	const missing = "ruleset updated_at missing or invalid"
+	updated := func(at string) string {
+		return "ruleset updated at " + at + " after the recorded " + liveUpdatedAt
+	}
+	const covered = "bypass_actors not readable with this token; covered by the updated_at check"
+
+	tests := []struct {
+		name    string
+		want    []byte
+		got     []byte
+		history []byte
+		diffs   []string
+		notes   []string
+		err     bool
+	}{
+		{name: "equal", want: recorded, got: live},
+		{name: "same instant in another zone", want: recorded, got: gotAt("2026-12-05T00:44:13.197Z")},
+		{name: "later", want: recorded, got: gotAt(later), diffs: []string{updated(later)}},
+		{name: "earlier", want: recorded, got: gotAt(earlier), diffs: []string{updated(earlier)}},
+		{name: "missing in got", want: recorded, got: gotAt(nil), diffs: []string{missing}},
+		{name: "invalid in got", want: recorded, got: gotAt("yesterday"), diffs: []string{missing}},
+		{name: "not a string in got", want: recorded, got: gotAt(float64(1)), err: true},
+		{name: "invalid in want", want: withUpdatedAt(t, want, "x"), got: live, err: true},
+		{name: "without version_id", want: withUpdatedAt(t, unversioned(t, want), liveUpdatedAt), got: gotAt(later), diffs: []string{updated(later)}},
+		{name: "with history", want: recorded, got: live, history: history},
+		{name: "with history, later", want: recorded, got: gotAt("2026-12-05T01:44:15.000+01:00"), history: history, diffs: []string{
+			"ruleset updated at 2026-12-05T01:44:15.000+01:00 after recorded version 61174415",
+			updated("2026-12-05T01:44:15.000+01:00"),
+		}},
+		{name: "with history, missing in got", want: recorded, got: gotAt(nil), history: history, diffs: []string{missing}},
+		{name: "with history, newer version", want: recorded, got: live, history: historyNewer(t, history), diffs: []string{
+			"ruleset changed since version 61174415 (version 61200000 by Integration 42 at 2026-12-06T09:00:00.000+01:00)",
+		}},
+		{name: "with history, invalid history", want: recorded, got: live, history: []byte("[]"), err: true},
+		{name: "bypass not readable, updated_at clean", want: recorded, got: withoutBypass, notes: []string{covered}},
+		{name: "bypass not readable, both checks clean", want: recorded, got: withoutBypass, history: history,
+			notes: []string{"bypass_actors not readable with this token; covered by the updated_at and version checks"}},
+		{name: "bypass not readable, later", want: recorded, got: gotWith(func(m map[string]any) {
+			delete(m, "bypass_actors")
+			m["updated_at"] = later
+		}), diffs: []string{"bypass_actors missing", updated(later)}},
+		{name: "bypass not readable, newer version", want: recorded, got: withoutBypass, history: historyNewer(t, history), diffs: []string{
+			"bypass_actors missing",
+			"ruleset changed since version 61174415 (version 61200000 by Integration 42 at 2026-12-06T09:00:00.000+01:00)",
+		}},
+		{name: "bypass null, updated_at clean", want: recorded, got: gotWith(func(m map[string]any) { m["bypass_actors"] = nil }),
+			diffs: []string{"bypass_actors missing"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			diffs, notes, err := RulesetCheck(tt.want, tt.got, tt.history)
+			if tt.err {
+				if err == nil {
+					t.Errorf("no error, differences %q, notes %q", diffs, notes)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(diffs, tt.diffs) {
+				t.Errorf("differences = %q, want %q", diffs, tt.diffs)
+			}
+			if !slices.Equal(notes, tt.notes) {
+				t.Errorf("notes = %q, want %q", notes, tt.notes)
+			}
+		})
+	}
+}
+
+// historyNewer is the history fixture with a version newer than the
+// recorded one in front.
+func historyNewer(t *testing.T, history []byte) []byte {
+	t.Helper()
+	var h []any
+	if err := json.Unmarshal(history, &h); err != nil {
+		t.Fatal(err)
+	}
+	h = append([]any{map[string]any{
+		"version_id": 61200000, "updated_at": "2026-12-06T09:00:00.000+01:00",
+		"actor": map[string]any{"id": 42, "type": "Integration"},
+	}}, h...)
+	b, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestRunRulesetUpdatedAt(t *testing.T) {
+	m := rulesetDoc(t, readTestFile(t, wantFixture))
+	m["updated_at"] = liveUpdatedAt
+	dir := t.TempDir()
+	want := filepath.Join(dir, "want.json")
+	if err := os.WriteFile(want, encodeDoc(t, m), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	live := rulesetDoc(t, readTestFile(t, "testdata/ruleset/live.json"))
+	write := func(name string, f func(m map[string]any)) string {
+		g := rulesetDoc(t, encodeDoc(t, live))
+		f(g)
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, encodeDoc(t, g), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	var out bytes.Buffer
+	if err := runRuleset([]string{"-want", want, "-got", "testdata/ruleset/live.json"}, &out); err != nil {
+		t.Errorf("matching without -history: %v", err)
+	}
+	if out.String() != "ruleset matches\n" {
+		t.Errorf("matching without -history: output %q", out.String())
+	}
+	out.Reset()
+	stripped := write("stripped.json", func(m map[string]any) { delete(m, "bypass_actors") })
+	if err := runRuleset([]string{"-want", want, "-got", stripped}, &out); err != nil {
+		t.Errorf("bypass not readable: %v", err)
+	}
+	if out.String() != "bypass_actors not readable with this token; covered by the updated_at check\nruleset matches\n" {
+		t.Errorf("bypass not readable: output %q", out.String())
+	}
+	out.Reset()
+	later := write("later.json", func(m map[string]any) { m["updated_at"] = "2026-12-05T01:44:13.198+01:00" })
+	if err := runRuleset([]string{"-want", want, "-got", later}, &out); err != errGate {
+		t.Errorf("later: err = %v, want errGate", err)
+	}
+	if out.String() != "ruleset updated at 2026-12-05T01:44:13.198+01:00 after the recorded 2026-12-05T01:44:13.197+01:00\n" {
+		t.Errorf("later: output %q", out.String())
 	}
 }
 
