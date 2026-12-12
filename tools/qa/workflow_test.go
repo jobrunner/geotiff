@@ -205,10 +205,10 @@ func TestGateTripwire(t *testing.T) {
 	}
 }
 
-// TestPolicyDriftWorkflow is a tripwire: the drift run must fetch the full
-// version history and pass it to qa ruleset, because the recorded ruleset
-// carries a version_id and the app token cannot read bypass_actors. It
-// reads the workflow file as plain text.
+// TestPolicyDriftWorkflow is a tripwire: the drift run compares the live
+// ruleset with the recorded one by its updated_at and must not fetch the
+// version history, which the app token cannot read (HTTP 403). It reads the
+// workflow file as plain text.
 func TestPolicyDriftWorkflow(t *testing.T) {
 	data, err := os.ReadFile("../../.github/workflows/policy-drift.yml")
 	if err != nil {
@@ -217,8 +217,8 @@ func TestPolicyDriftWorkflow(t *testing.T) {
 	drift := string(data)
 	for _, want := range []string{
 		"permissions: {}",
-		`gh api --paginate --slurp "repos/${REPO}/rulesets/${RULESET_ID}/history"`,
-		`-history "$RUNNER_TEMP/history.json"`,
+		`gh api "repos/${REPO}/rulesets/${RULESET_ID}" > "$RUNNER_TEMP/got.json"`,
+		`-got "$RUNNER_TEMP/got.json"`,
 		// Exit status 2 is an input or usage error, not a list of
 		// differences; the summary must not present it as drift.
 		`elif [ "$status" -eq 1 ]; then`,
@@ -226,6 +226,11 @@ func TestPolicyDriftWorkflow(t *testing.T) {
 	} {
 		if !strings.Contains(drift, want) {
 			t.Errorf("policy-drift.yml: %q is missing", want)
+		}
+	}
+	for _, unwanted := range []string{"/history", "-history"} {
+		if strings.Contains(drift, unwanted) {
+			t.Errorf("policy-drift.yml: %q present; the app token cannot read the history", unwanted)
 		}
 	}
 	lines := strings.Split(drift, "\n")
