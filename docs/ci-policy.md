@@ -209,10 +209,10 @@ ruleset, but the history endpoint answers with HTTP 403. GitHub sets a new
 bypass actors. The run fails and lists the differences when:
 
 - the `updated_at` of the live ruleset denotes another instant than the
-  recorded `updated_at`, earlier or later, reported as `ruleset updated at
-  <time> after the recorded <recorded time>`, or is missing or not a valid
-  RFC 3339 time, reported as `ruleset updated_at missing or invalid`. Both
-  values come from the same endpoint; there is no tolerance;
+  recorded `updated_at`, earlier or later, reported as `ruleset updated_at
+  <time> differs from the recorded <recorded time>`, or is missing or not a
+  valid RFC 3339 time, reported as `ruleset updated_at missing or invalid`.
+  Both values come from the same endpoint; there is no tolerance;
 - the name, target, enforcement, conditions or bypass actors differ;
 - a rule type is missing, unexpected or duplicated;
 - a parameter named in `ruleset.json` has another value;

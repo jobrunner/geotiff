@@ -535,7 +535,7 @@ func TestRulesetUpdatedAt(t *testing.T) {
 	const earlier = "2026-12-04T10:00:00+01:00"
 	const missing = "ruleset updated_at missing or invalid"
 	updated := func(at string) string {
-		return "ruleset updated at " + at + " after the recorded " + liveUpdatedAt
+		return "ruleset updated_at " + at + " differs from the recorded " + liveUpdatedAt
 	}
 	const covered = "bypass_actors not readable with this token; covered by the updated_at check"
 
@@ -660,7 +660,7 @@ func TestRunRulesetUpdatedAt(t *testing.T) {
 	if err := runRuleset([]string{"-want", want, "-got", later}, &out); err != errGate {
 		t.Errorf("later: err = %v, want errGate", err)
 	}
-	if out.String() != "ruleset updated at 2026-12-05T01:44:13.198+01:00 after the recorded 2026-12-05T01:44:13.197+01:00\n" {
+	if out.String() != "ruleset updated_at 2026-12-05T01:44:13.198+01:00 differs from the recorded 2026-12-05T01:44:13.197+01:00\n" {
 		t.Errorf("later: output %q", out.String())
 	}
 }

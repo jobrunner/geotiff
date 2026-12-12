@@ -154,7 +154,7 @@ func RulesetCheck(want, got, history []byte) (diffs, notes []string, err error) 
 			diffs = append(diffs, "ruleset updated_at missing or invalid")
 			clean = false
 		case !at.Equal(wantAt):
-			diffs = append(diffs, fmt.Sprintf("ruleset updated at %s after the recorded %s", g.UpdatedAt, w.UpdatedAt))
+			diffs = append(diffs, fmt.Sprintf("ruleset updated_at %s differs from the recorded %s", g.UpdatedAt, w.UpdatedAt))
 			clean = false
 		}
 		covered = append(covered, "updated_at")
