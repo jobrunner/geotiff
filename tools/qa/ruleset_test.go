@@ -578,6 +578,14 @@ func TestRulesetUpdatedAt(t *testing.T) {
 			"bypass_actors missing",
 			"ruleset changed since version 61174415 (version 61200000 by Integration 42 at 2026-12-06T09:00:00.000+01:00)",
 		}},
+		{name: "bypass not readable, updated_at clean, body differs", want: recorded, got: gotWith(func(m map[string]any) {
+			delete(m, "bypass_actors")
+			m["enforcement"] = "evaluate"
+		}), diffs: []string{"enforcement differs"}},
+		{name: "bypass not readable, both checks clean, body differs", want: recorded, got: gotWith(func(m map[string]any) {
+			delete(m, "bypass_actors")
+			dropRule(m, "deletion")
+		}), history: history, diffs: []string{"missing rule deletion"}},
 		{name: "bypass null, updated_at clean", want: recorded, got: gotWith(func(m map[string]any) { m["bypass_actors"] = nil }),
 			diffs: []string{"bypass_actors missing"}},
 	}

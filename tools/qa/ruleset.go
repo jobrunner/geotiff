@@ -122,7 +122,8 @@ const updatedTolerance = time.Second
 // got ruleset without the key is not drift by itself when the updated_at
 // check and, if given, the history check found no change: any change of the
 // bypass actors sets a new updated_at and creates a version. RulesetCheck
-// then returns a note instead. A got with null bypass_actors, a got that is
+// then returns a note instead, but only when there are no other
+// differences. A got with null bypass_actors, a got that is
 // not a ruleset, or a missing key without such a clean check is drift.
 func RulesetCheck(want, got, history []byte) (diffs, notes []string, err error) {
 	w, g, err := parseRulesets(want, got)
@@ -183,10 +184,17 @@ func RulesetCheck(want, got, history []byte) (diffs, notes []string, err error) 
 		_, present := keys["bypass_actors"]
 		_, isRuleset := keys["rules"]
 		switch {
-		case !present && isRuleset && clean && len(covered) == 1:
-			notes = append(notes, bypassCovered(covered[0]+" check"))
-		case !present && isRuleset && clean && len(covered) > 1:
-			notes = append(notes, bypassCovered(strings.Join(covered, " and ")+" checks"))
+		case !present && isRuleset && clean && len(covered) > 0:
+			// The note only accompanies a match; with other differences
+			// the run fails anyway and the note would read as a cause.
+			if len(diffs) > 0 {
+				break
+			}
+			if len(covered) == 1 {
+				notes = append(notes, bypassCovered(covered[0]+" check"))
+			} else {
+				notes = append(notes, bypassCovered(strings.Join(covered, " and ")+" checks"))
+			}
 		default:
 			diffs = append(diffs, "bypass_actors missing")
 		}
