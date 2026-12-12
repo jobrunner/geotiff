@@ -256,14 +256,15 @@ GitHub omits the field `bypass_actors` for a token that cannot edit the
 ruleset, which applies to the token of `ci-controller-mihi` with
 administration read. Every change of the bypass actors sets a new
 `updated_at` and creates a new version of the ruleset. If the live ruleset
-has no `bypass_actors` field and the `updated_at` check passes, the run
-therefore passes and prints the informational line
-`bypass_actors not readable with this token; covered by the updated_at check`.
-With `-history`, the history check must pass as well and the line ends in
-`covered by the updated_at and version checks`. If the field is missing
-and no such check was run or one reported a difference, or if the response
-is not a ruleset, `bypass_actors missing` is reported as drift. A field
-with the value `null` is always drift.
+has no `bypass_actors` field and the `updated_at` check passes, the missing
+field is therefore not drift. If there are no other differences, the run
+passes and prints the informational line `bypass_actors not readable with
+this token; covered by the updated_at check`. With `-history`, the history
+check must pass as well and the line ends in `covered by the updated_at and
+version checks`. If the field is missing and no such check was run or one
+reported a difference, or if the response is not a ruleset, `bypass_actors
+missing` is reported as drift. A field with the value `null` is always
+drift.
 
 ### Recording an approved ruleset change
 
@@ -272,8 +273,9 @@ Every approved change of the ruleset needs a pull request that updates
 request merges, the drift check reports the change. The `updated_at` check
 and the version check only confirm that the ruleset has not changed since
 the recorded version; the owner check in step 2 confirms that the recorded
-version itself, including its bypass actors, matches `ruleset.json`. After the change, the repository owner, in
-the root of a checkout of the pull request branch:
+version itself, including its bypass actors, matches `ruleset.json`. After
+the change, the repository owner, in the root of a checkout of the pull
+request branch:
 
 1. Fetches the ruleset and its history with the owner token, which can
    read `bypass_actors`, and reads the new version:
@@ -327,8 +329,9 @@ expired private key and a failed workflow before the check run is created.
 1. The repository owner removes `policy` from the required status checks of
    the ruleset. This is the only supported way to merge without the check.
 2. The next drift run reports `missing required check policy` and the new
-   `updated_at` of the ruleset. The run is the audit trail of every ruleset change; the
-   desired state in `.github/policy/ruleset.json` stays unchanged.
+   `updated_at` of the ruleset. The run is the audit trail of every
+   ruleset change; the desired state in `.github/policy/ruleset.json` stays
+   unchanged.
 3. Until the check is restored, control surface changes are not blocked.
    The owner reviews them by hand.
 4. After the cause is fixed, the owner adds `policy` back, bound to the
@@ -354,9 +357,10 @@ expired private key and a failed workflow before the check run is created.
   version history either (HTTP 403). A bypass actor added after the
   recorded version is detected through the `updated_at` of the ruleset
   only. The daily job therefore relies on GitHub setting a new
-  `updated_at` with every change of the ruleset. That the recorded version itself
-  has no bypass actor rests on the owner check of the section Recording an
-  approved ruleset change, whose output is stated in the pull request.
+  `updated_at` with every change of the ruleset. That the recorded version
+  itself has no bypass actor rests on the owner check of the section
+  Recording an approved ruleset change, whose output is stated in the pull
+  request.
 - If `policy.yml` fails before the check run is created while it evaluates
   an existing head commit again after a review event, the previous result
   of that head commit stays in place. After a dismissal, an earlier

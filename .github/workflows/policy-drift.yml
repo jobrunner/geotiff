@@ -4,8 +4,9 @@
 # updated_at of the ruleset differs from the one recorded there. The app
 # token cannot read the version history (HTTP 403), so the run does not
 # fetch it. The file is plain JSON and therefore carries no comments; qa
-# ruleset documents which differences count. A pull request cannot change this workflow for its own
-# run: it is a schedule and manual workflow and always runs from main.
+# ruleset documents which differences count. A pull request cannot change
+# this workflow for its own run: it is a schedule and manual workflow and
+# always runs from main.
 name: Policy Drift
 
 on:
