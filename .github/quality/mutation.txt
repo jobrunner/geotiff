@@ -23,4 +23,4 @@ crs             85.0  92.0
 lerc            95.0  96.0
 internal/ccitt  78.0  94.0
 source          80.0  89.0
-tile            72.0  98.0
+tile            74.0  98.0
