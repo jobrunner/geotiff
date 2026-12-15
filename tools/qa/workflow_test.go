@@ -248,3 +248,81 @@ func TestPolicyDriftWorkflow(t *testing.T) {
 		}
 	}
 }
+
+// TestMergeGateWorkflowInvariants is a tripwire against accidental
+// regressions in the privileged merge gate workflow, like
+// TestPolicyWorkflowInvariants. It reads the workflow file as plain text.
+func TestMergeGateWorkflowInvariants(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/merge-gate.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := string(data)
+	lines := strings.Split(gate, "\n")
+
+	for _, want := range []string{
+		"permissions: {}",
+		"environment: ci-controller",
+		`.base.ref == "main"`,
+		"group: merge-gate-${{ github.event.workflow_run.head_sha || format('pr-{0}', inputs.pr) }}",
+		"cancel-in-progress: true",
+		"workflows: [CI, Security, Commit Lint, Mutation Testing, Benchmarks, Policy]",
+		`CONTROLLER_APP_ID: "6026593"`,
+		"jobs?filter=all",
+		"-controller-app \"$CONTROLLER_APP_ID\"",
+		`-expect "$GITHUB_WORKSPACE/.github/policy/required-checks.txt"`,
+		"3) echo \"conclusion=pending\"",
+		"if: (failure() || cancelled()) && steps.check.outputs.id != ''",
+	} {
+		if !strings.Contains(gate, want) {
+			t.Errorf("merge-gate.yml: %q is missing", want)
+		}
+	}
+	// Only workflow_run and workflow_dispatch start the gate; the head
+	// commit is never fetched.
+	for _, bad := range []string{"pull_request_target", "pull_request:", "push:", "github.head_ref", "git fetch", "FETCH_HEAD", "refs/pull/"} {
+		if strings.Contains(gate, bad) {
+			t.Errorf("merge-gate.yml: contains %q", bad)
+		}
+	}
+
+	checkouts := 0
+	for i, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.Contains(l, "actions/checkout") {
+			checkouts++
+			step := indent(l)
+			if strings.HasPrefix(trimmed, "uses:") && i > 0 && strings.HasPrefix(strings.TrimSpace(lines[i-1]), "- ") {
+				step = indent(lines[i-1])
+			}
+			body := append([]string{l}, block(lines, i, step)...)
+			hasMain := false
+			for _, s := range body {
+				if strings.Contains(strings.ToLower(s), "head") || strings.Contains(s, "workflow_run") {
+					t.Errorf("merge-gate.yml: the checkout refers to the head: %q", strings.TrimSpace(s))
+				}
+				if strings.TrimSpace(s) == "ref: main" {
+					hasMain = true
+				}
+			}
+			if !hasMain {
+				t.Error("merge-gate.yml: the checkout is not ref: main")
+			}
+		}
+		if strings.HasPrefix(trimmed, "run:") || strings.HasPrefix(trimmed, "- run:") {
+			body := strings.Join(append([]string{l}, block(lines, i, indent(l))...), "\n")
+			if !strings.Contains(body, "set -euo pipefail") {
+				t.Errorf("merge-gate.yml: run at line %d lacks set -euo pipefail", i+1)
+			}
+			if strings.Contains(body, "${{") {
+				t.Errorf("merge-gate.yml: run at line %d expands an expression; pass it through env", i+1)
+			}
+		}
+	}
+	if checkouts != 1 {
+		t.Errorf("merge-gate.yml: %d checkouts, want 1", checkouts)
+	}
+}

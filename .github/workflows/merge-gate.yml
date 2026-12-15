@@ -1,0 +1,339 @@
+# Merge gate (CI-010): decides whether the required checks of a pull request
+# into main passed, counting each check only from its expected origin in
+# .github/policy/required-checks.txt (docs/ci-policy.md, section Merge
+# gate). A check run that any workflow posts through the API under the name
+# of a required check satisfies the ruleset, which binds these checks to
+# GitHub Actions only; qa mergegate ignores such check runs and reads the
+# jobs of the expected workflow runs instead.
+#
+# This workflow is privileged: it runs in the environment ci-controller and
+# mints a token of the controller app, which posts the check run
+# `merge-gate`. It never executes content of the pull request:
+#
+#   - workflow_run runs the workflow file of the default branch. A
+#     workflow_dispatch run of another branch runs that branch's file, but
+#     only a run from main can use the environment ci-controller, so it
+#     cannot obtain the controller key.
+#   - The checkout is main; the head commit is not fetched. The evaluator
+#     reads only API responses about the head commit.
+#   - Values from events and API responses reach the shell only through env
+#     and are validated (digits, lowercase hex) before use.
+#
+# Every failure or cancellation after the check run was created or taken
+# over completes it with the conclusion failure ("evaluator error",
+# "evaluator cancelled").
+name: Merge Gate
+
+on:
+  workflow_run:
+    workflows: [CI, Security, Commit Lint, Mutation Testing, Benchmarks, Policy]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Number of the pull request into main to evaluate
+        required: true
+        type: string
+
+permissions: {}
+
+# A workflow_run run is grouped by the head commit, so that the completion
+# of a later workflow cancels an older evaluation of the same commit. A
+# workflow_dispatch run does not know the head commit before it starts and
+# is grouped by the pull request number.
+concurrency:
+  group: merge-gate-${{ github.event.workflow_run.head_sha || format('pr-{0}', inputs.pr) }}
+  cancel-in-progress: true
+
+jobs:
+  evaluate:
+    name: evaluate merge gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ci-controller
+    env:
+      # Integration id of ci-controller-mihi, which posts the check policy.
+      CONTROLLER_APP_ID: "6026593"
+    steps:
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.CI_CONTROLLER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_CONTROLLER_APP_PRIVATE_KEY }}
+          permission-checks: write # create and complete the check run, read check runs
+          permission-actions: read # read the workflow runs and jobs of the head commit
+          permission-pull-requests: read # read the pull request
+          permission-contents: read # check out main
+
+      # workflow_run carries only the head commit of the completed run; the
+      # open pull request into main with that head is looked up.
+      # workflow_dispatch names the pull request. Either way the pull
+      # request is read again, and the check goes on its current head
+      # commit. Without exactly one open pull request into main with that
+      # head, the run ends without a check run.
+      #
+      # Output mode: skip (no check run) or evaluate.
+      - name: Determine the pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          INPUT_PR: ${{ inputs.pr }}
+          RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          hex='^([0-9a-f]{40}|[0-9a-f]{64})$'
+          num='^[1-9][0-9]*$'
+          # The open pull requests into main whose head is commit $1, one
+          # number per line in ascending order.
+          prs_for() {
+            local found m
+            found=$(gh api --paginate --slurp "repos/${REPO}/commits/${1}/pulls" |
+              jq -r --arg h "$1" '[.[][] | select(.state == "open" and .head.sha == $h and .base.ref == "main") | .number] | unique | .[]') || return 1
+            while IFS= read -r m; do
+              if [ -n "$m" ] && ! [[ "$m" =~ $num ]]; then
+                echo "::error::pull request number is not a positive integer" >&2
+                return 1
+              fi
+            done <<< "$found"
+            printf '%s\n' "$found"
+          }
+          count_of() {
+            printf '%s\n' "$1" | awk 'NF { c++ } END { print c + 0 }'
+          }
+          case "$EVENT" in
+            workflow_dispatch)
+              n="$INPUT_PR"
+              ;;
+            workflow_run)
+              if ! [[ "$RUN_HEAD" =~ $hex ]]; then
+                echo "::error::workflow_run head_sha is not a lowercase hex commit id"
+                exit 1
+              fi
+              matches=$(prs_for "$RUN_HEAD")
+              if [ "$(count_of "$matches")" -ne 1 ]; then
+                echo "Not exactly one open pull request into main has the head commit ${RUN_HEAD}; nothing to evaluate."
+                echo "mode=skip" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              n="$matches"
+              ;;
+            *)
+              echo "::error::unexpected event"
+              exit 1
+              ;;
+          esac
+          if ! [[ "$n" =~ $num ]]; then
+            echo "::error::pull request number is not a positive integer"
+            exit 1
+          fi
+          gh api "repos/${REPO}/pulls/${n}" > "$RUNNER_TEMP/pr.json"
+          state=$(jq -r '.state' "$RUNNER_TEMP/pr.json")
+          base_ref=$(jq -r '.base.ref' "$RUNNER_TEMP/pr.json")
+          head=$(jq -r '.head.sha' "$RUNNER_TEMP/pr.json")
+          if [ "$state" != "open" ] || [ "$base_ref" != "main" ]; then
+            echo "Pull request #${n} is not open or does not target main; nothing to evaluate."
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! [[ "$head" =~ $hex ]]; then
+            echo "::error::head.sha of pull request #${n} is not a lowercase hex commit id"
+            exit 1
+          fi
+          matches=$(prs_for "$head")
+          if [ "$matches" != "$n" ]; then
+            echo "Pull request #${n} is not the only open pull request into main with the head commit ${head}; nothing to evaluate."
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "mode=evaluate"
+            echo "number=${n}"
+            echo "head=${head}"
+          } >> "$GITHUB_OUTPUT"
+
+      # An earlier run may have left the check run in_progress because a
+      # required check was pending; it is taken over. Otherwise a new check
+      # run is created. Runs for the same head commit do not overlap, see
+      # concurrency.
+      - name: Create or take over the check run
+        id: check
+        if: steps.pr.outputs.mode == 'evaluate'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$HEAD_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || ! [[ "$CONTROLLER_APP_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::invalid head commit or app id"
+            exit 1
+          fi
+          id=$(gh api --paginate --slurp "repos/${REPO}/commits/${HEAD_SHA}/check-runs?check_name=merge-gate&app_id=${CONTROLLER_APP_ID}&filter=all&per_page=100" |
+            jq -r '[.[].check_runs[]] | sort_by(.started_at, .id) | last | select(. != null and .status != "completed") | .id')
+          if [ -z "$id" ]; then
+            id=$(gh api -X POST "repos/${REPO}/check-runs" \
+              -f name=merge-gate \
+              -f head_sha="$HEAD_SHA" \
+              -f status=in_progress \
+              -f details_url="$RUN_URL" \
+              --jq '.id')
+          fi
+          if ! [[ "$id" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::check run id is not a positive integer"
+            exit 1
+          fi
+          echo "id=${id}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.pr.outputs.mode == 'evaluate'
+        with:
+          ref: main
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Set up Go
+        if: steps.pr.outputs.mode == 'evaluate'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/qa/go.mod
+          check-latest: false
+          cache: false
+
+      # Jobs are read with filter=all, which lists the jobs of every attempt
+      # of a run; qa mergegate picks the newest run and its highest attempt.
+      # Only runs started by pull_request or push can count.
+      - name: Collect the runs, jobs and check runs
+        if: steps.pr.outputs.mode == 'evaluate'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          if ! [[ "$HEAD_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error::invalid head commit"
+            exit 1
+          fi
+          dir="$RUNNER_TEMP/merge-gate"
+          mkdir -p "$dir"
+          gh api --paginate --slurp "repos/${REPO}/actions/runs?head_sha=${HEAD_SHA}&per_page=100" > "$dir/runs.json"
+          ids=$(jq -r '[.[].workflow_runs[] | select(.event == "pull_request" or .event == "push") | .id] | unique | .[]' "$dir/runs.json")
+          echo '[]' > "$dir/jobs.json"
+          while IFS= read -r id; do
+            [ -n "$id" ] || continue
+            if ! [[ "$id" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::run id is not a positive integer"
+              exit 1
+            fi
+            gh api --paginate --slurp "repos/${REPO}/actions/runs/${id}/jobs?filter=all&per_page=100" >> "$dir/jobs.json"
+          done <<< "$ids"
+          gh api --paginate --slurp "repos/${REPO}/commits/${HEAD_SHA}/check-runs?check_name=policy&filter=all&per_page=100" > "$dir/checks.json"
+
+      # The evaluator and the expectations come from the main checkout. The
+      # evaluator is built first and then run: go run reports every non-zero
+      # exit of the program as status 1, which would read as a failed gate.
+      # GOTOOLCHAIN and GOFLAGS keep go from downloading a toolchain or
+      # changing go.mod.
+      - name: Evaluate the merge gate
+        id: evaluate
+        if: steps.pr.outputs.mode == 'evaluate'
+        env:
+          GOTOOLCHAIN: local
+          GOFLAGS: -mod=readonly
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/merge-gate"
+          go -C tools/qa build -o "$dir/qa" .
+          status=0
+          "$dir/qa" mergegate \
+            -expect "$GITHUB_WORKSPACE/.github/policy/required-checks.txt" \
+            -head "$HEAD_SHA" \
+            -runs "$dir/runs.json" \
+            -jobs "$dir/jobs.json" \
+            -checks "$dir/checks.json" \
+            -controller-app "$CONTROLLER_APP_ID" \
+            > "$dir/summary.md" 2> "$dir/stderr.txt" || status=$?
+          case "$status" in
+            0) echo "conclusion=success" >> "$GITHUB_OUTPUT" ;;
+            1) echo "conclusion=failure" >> "$GITHUB_OUTPUT" ;;
+            3) echo "conclusion=pending" >> "$GITHUB_OUTPUT" ;;
+            *)
+              # The message can quote API responses; workflow commands are
+              # disabled while it is printed.
+              token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+              echo "::stop-commands::${token}"
+              cat "$dir/stderr.txt"
+              echo "::${token}::"
+              echo "::error::qa mergegate exited with status ${status}"
+              exit "$status"
+              ;;
+          esac
+          cat "$dir/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # pending leaves the check run in_progress with the current summary;
+      # the run after the next completed workflow decides again.
+      - name: Update the check run
+        if: steps.pr.outputs.mode == 'evaluate'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          CHECK_ID: ${{ steps.check.outputs.id }}
+          CONCLUSION: ${{ steps.evaluate.outputs.conclusion }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/merge-gate"
+          if ! [[ "$CHECK_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::invalid check run id"
+            exit 1
+          fi
+          head -c 65000 "$dir/summary.md" > "$dir/summary.trunc.md"
+          case "$CONCLUSION" in
+            success) title="Required checks passed at their expected origin" ;;
+            failure) title="A required check failed at its expected origin" ;;
+            pending) title="Waiting for required checks" ;;
+            *)
+              echo "::error::unexpected conclusion"
+              exit 1
+              ;;
+          esac
+          jq -n \
+            --arg conclusion "$CONCLUSION" \
+            --arg title "$title" \
+            --rawfile summary "$dir/summary.trunc.md" \
+            'if $conclusion == "pending"
+             then {status: "in_progress", output: {title: $title, summary: $summary}}
+             else {status: "completed", conclusion: $conclusion, output: {title: $title, summary: $summary}}
+             end' \
+            > "$dir/check.json"
+          gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$dir/check.json" --silent
+
+      - name: Complete the check run after an error
+        if: (failure() || cancelled()) && steps.check.outputs.id != ''
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          CHECK_ID: ${{ steps.check.outputs.id }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$JOB_STATUS" = "cancelled" ]; then
+            title="evaluator cancelled"
+            summary="The merge gate evaluation was cancelled. The log is in ${RUN_URL}."
+          else
+            title="evaluator error"
+            summary="The merge gate evaluator failed. The log is in ${RUN_URL}."
+          fi
+          jq -n \
+            --arg title "$title" \
+            --arg summary "$summary" \
+            '{status: "completed", conclusion: "failure", output: {title: $title, summary: $summary}}' \
+            > "$RUNNER_TEMP/check-error.json"
+          gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$RUNNER_TEMP/check-error.json" --silent

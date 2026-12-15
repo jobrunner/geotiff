@@ -17,6 +17,15 @@ rules:
   # request head as git objects without checking it out, and never executes
   # code from the pull request. Event values reach the shell through env
   # and are validated first.
+  #
+  # merge-gate.yml needs workflow_run to post the check merge-gate after the
+  # workflows of a pull request complete, also for pull requests from forks.
+  # workflow_run runs the workflow file of the default branch, and the
+  # controller key is in the environment ci-controller. The workflow checks
+  # out main only, does not fetch the pull request head and reads only API
+  # responses about it, which reach the shell through env and are
+  # validated first.
   dangerous-triggers:
     ignore:
       - policy.yml
+      - merge-gate.yml
