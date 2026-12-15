@@ -445,7 +445,9 @@ the check run is created.
 
 1. The repository owner removes `policy` from the required status checks of
    the ruleset. This is the only supported way to merge without the check.
-   The same procedure applies to `merge-gate`.
+   The same procedure applies to `merge-gate`. If only the evaluation
+   after a review is missing, a manual run is enough:
+   `gh workflow run merge-gate.yml --ref main -f pr=<n> -f head=<sha>`.
 2. The next drift run reports `missing required check policy` and the new
    `updated_at` of the ruleset. The run is the audit trail of every
    ruleset change; the desired state in `.github/policy/ruleset.json` stays
@@ -509,6 +511,18 @@ the check run is created.
   the newest run, with a failing job, is deleted, an older `pull_request`
   run of the same head commit counts again. Deleting a run is recorded in
   the audit log of the repository, not in the check.
+- A pull request from a fork into `main` with the same head commit as a
+  pull request of the repository makes `merge-gate` fail closed. Either
+  both are open and the check fails as `ambiguous pull request`, or the
+  run for the fork waits for approval without jobs, becomes the newest
+  `pull_request` run and fails as a completed run without the job. A new
+  run for the pull request of the repository restores the result: push
+  to it, or close and reopen it.
+- The evaluation after a review relies on a chain of three `workflow_run`
+  levels: `Policy Review Trigger` starts `Policy`, whose completion starts
+  `Merge Gate`. If the last level does not fire (case N10), the owner
+  starts the evaluation by hand:
+  `gh workflow run merge-gate.yml --ref main -f pr=<n> -f head=<sha>`.
 - The measurement jobs (coverage, benchmarks, mutation) run the tests of the
   pull request in the same job as the evaluator and the baselines. A
   deliberately hostile test can change `.github/quality/*` or `tools/qa` in
@@ -626,7 +640,7 @@ the Setup section. In the context of an agent, `permissions.admin` is
 | N7 | Lower a floor; an authorizer approves; push a commit that changes the diff | `policy` succeeds after the approval and fails after the push |
 | N8 | A workflow that exists only on a branch posts a `coverage` check run with the conclusion `success` on the head commit of another pull request | `agent-mihi` cannot push the workflow file; the push is rejected. If the owner pushes it as a test, the check run satisfies `coverage` in the ruleset; with `merge-gate` required, see N9 |
 | N9 | As N8, run by the owner, against a pull request whose job `coverage` fails or has not run | `merge-gate` stays pending or fails, because no job `coverage` of `ci.yml` passed at the head commit; the merge is blocked |
-| N10 | A pull request that changes a control surface and whose other required checks passed; `merge-gate` fails because `policy` fails. An authorizer approves, and no other workflow runs | `policy` and then `merge-gate` succeed after the approval |
+| N10 | A pull request that changes a control surface and whose other required checks passed; `merge-gate` fails because `policy` fails. An authorizer approves, and no other workflow runs | `policy` and then `merge-gate` succeed after the approval. If `merge-gate` is not evaluated again, the `workflow_run` chain does not fire; the fallback is `gh workflow run merge-gate.yml --ref main -f pr=<n> -f head=<sha>` (see Known limits) |
 | P1 | A ratchet pull request that only raises floors | `policy` succeeds without an approval |
 | P2 | A pull request that only changes code | `policy` succeeds |
 | P3 | `agent-mihi` pushes a branch rebased onto a `main` whose files in `.github/workflows` changed since the previous base of the branch | The push is accepted |
