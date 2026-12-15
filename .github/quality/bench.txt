@@ -18,16 +18,26 @@
 #   - ns/op: 5.6 % (DecodeG4); next 3.2 % (DecodeG3), 3.0 % (lerc
 #     california). Tolerance: twice the largest deviation, rounded up.
 #
+# Calibration (2026-12-05, after the move to b.Loop): five A/A runs of main
+# 0a38bb1 on ubuntu-latest (10 rounds of 200ms per side; runners with AMD
+# EPYC 9V45 and 7763, so the noise depends on the runner assigned):
+#   - allocs/op was constant in all 100 rounds per side for 21 of 23
+#     benchmarks, including BenchmarkRender (22) and
+#     BenchmarkReadWindowLatency (189). BenchmarkOpenRemote reported 388 or
+#     389; the maxima of base and head were equal in every run.
+#     BenchmarkReadWindowUncached ranged from 202 to 222 within one side
+#     (parallel prefetch across the CPUs) and stays excluded; its single-CPU
+#     path is pinned by TestAllocsReadWindowUncached (alloc_budget_test.go).
+#   - B/op: 0.265 % (BenchmarkOpenRemote); next 0.121 % (DecodeG4), 0.117 %
+#     (ReadWindowUncached). Tolerance unchanged at 1 %.
+#   - ns/op: 10.75 % (lerc california); next 7.53 % (DecodeG4), 7.05 %
+#     (SampleUncachedLERCMask). Tolerance: twice the largest deviation,
+#     rounded up, gives 22 %. A rise below that is reported only.
+#
 # A calibration run is started with
 #   gh workflow run bench.yml --ref main -f base=HEAD
 # (base = head unless another base is given).
-#
-# After A/A runs with the b.Loop benchmarks, BenchmarkReadWindowUncached
-# (excluded) and BenchmarkReadWindowLatency (about 75 iterations per round,
-# allocs/op depending on scheduling) are to be re-evaluated; the allocations
-# of both workloads are now pinned by TestAllocsReadWindowUncached and
-# TestAllocsReadWindowLatency (alloc_budget_test.go).
 bytes-tolerance-pct 1
-time-tolerance-pct 12
+time-tolerance-pct 22
 time-blocking true
 exclude github.com/jobrunner/geotiff/BenchmarkReadWindowUncached
