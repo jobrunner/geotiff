@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -324,5 +325,53 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 	}
 	if checkouts != 1 {
 		t.Errorf("merge-gate.yml: %d checkouts, want 1", checkouts)
+	}
+}
+
+// TestRequiredWorkflowsOnlyForMain checks that every workflow listed in
+// .github/policy/required-checks.txt runs on pull_request only for pull
+// requests into main. The merge gate counts the newest pull_request run of
+// a head commit; a pull request from the same head into another branch
+// must not start a newer run. It reads the workflow files as plain text.
+func TestRequiredWorkflowsOnlyForMain(t *testing.T) {
+	exps := readExpectations(t, "../../.github/policy/required-checks.txt")
+	seen := map[string]bool{}
+	for _, e := range exps {
+		if e.Workflow == "-" || seen[e.Workflow] {
+			continue
+		}
+		seen[e.Workflow] = true
+		data, err := os.ReadFile(filepath.Join("../..", e.Workflow))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(data), "\n")
+		found := false
+		for i, l := range lines {
+			if l != "on:" {
+				continue
+			}
+			for j, b := range block(lines, i, 0) {
+				if b != "  pull_request:" {
+					continue
+				}
+				found = true
+				var body []string
+				for _, c := range block(lines, i+1+j, 2) {
+					if strings.TrimSpace(c) != "" && !strings.HasPrefix(strings.TrimSpace(c), "#") {
+						body = append(body, strings.TrimSpace(c))
+					}
+				}
+				if !slices.Equal(body, []string{"branches: [main]"}) {
+					t.Errorf("%s: pull_request is filtered by %q, want only \"branches: [main]\"", e.Workflow, body)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s: no pull_request trigger", e.Workflow)
+		}
+	}
+	if len(seen) == 0 {
+		t.Error("no workflow in required-checks.txt; the test no longer checks anything")
 	}
 }

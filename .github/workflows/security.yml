@@ -21,6 +21,9 @@ name: Security
 on:
   push:
   pull_request:
+    # Pull requests into main only: merge-gate.yml counts the newest
+    # pull_request run of a head commit (docs/ci-policy.md, Merge gate).
+    branches: [main]
   schedule:
     - cron: '0 5 * * *' # daily 05:00 UTC
   workflow_dispatch:
