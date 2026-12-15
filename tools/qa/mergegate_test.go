@@ -320,6 +320,28 @@ func (g *gateInputs) setJob(t *testing.T, run int64, name, status, conclusion st
 	t.Fatalf("no job %s in run %d", name, run)
 }
 
+func (g *gateInputs) setRun(t *testing.T, id int64, status, conclusion string) {
+	t.Helper()
+	for i, r := range g.runs {
+		if r.ID == id {
+			g.runs[i].Status, g.runs[i].Conclusion = status, conclusion
+			return
+		}
+	}
+	t.Fatalf("no run %d", id)
+}
+
+func (g *gateInputs) setRunAttempt(t *testing.T, id int64, attempt int) {
+	t.Helper()
+	for i, r := range g.runs {
+		if r.ID == id {
+			g.runs[i].Attempt = attempt
+			return
+		}
+	}
+	t.Fatalf("no run %d", id)
+}
+
 func (g *gateInputs) dropJob(run int64, name string) {
 	g.jobs = slices.DeleteFunc(g.jobs, func(j Job) bool { return j.RunID == run && j.Name == name })
 }
@@ -342,16 +364,25 @@ func TestMergeGate(t *testing.T) {
 		want   string
 		line   string // a line of the result that must be present
 	}{
-		{name: "all_green", want: "success", line: "coverage: success (job coverage, run 49567368214 attempt 1, pull_request)"},
+		{name: "all_green", want: "success", line: "coverage: success (job coverage, run 49567368214 attempt 1)"},
 		{
 			name: "forged_check_run_without_job",
-			modify: func(_ *testing.T, g *gateInputs) {
+			modify: func(t *testing.T, g *gateInputs) {
 				g.dropJob(ciPR, "coverage")
-				g.dropJob(ciPush, "coverage")
+				g.setRun(t, ciPR, "in_progress", "")
 				g.checks = append(g.checks, forged)
 			},
 			want: "pending",
-			line: "coverage: pending (no job coverage in a pull_request or push run of .github/workflows/ci.yml at the head)",
+			line: "coverage: pending (run 49567368214 attempt 1 of .github/workflows/ci.yml lists no job coverage yet)",
+		},
+		{
+			name: "forged_check_run_without_job_completed_run",
+			modify: func(_ *testing.T, g *gateInputs) {
+				g.dropJob(ciPR, "coverage")
+				g.checks = append(g.checks, forged)
+			},
+			want: "failure",
+			line: "coverage: failure (run 49567368214 attempt 1 of .github/workflows/ci.yml completed without job coverage)",
 		},
 		{
 			name: "forged_check_run_and_failed_job",
@@ -360,28 +391,70 @@ func TestMergeGate(t *testing.T) {
 				g.checks = append(g.checks, forged)
 			},
 			want: "failure",
-			line: "coverage: failure (job coverage, run 49567368214 attempt 1, pull_request: failure)",
+			line: "coverage: failure (job coverage, run 49567368214 attempt 1: failure)",
 		},
 		{
 			name: "job_in_other_workflow_path",
 			modify: func(_ *testing.T, g *gateInputs) {
 				g.dropJob(ciPR, "coverage")
-				g.dropJob(ciPush, "coverage")
 				g.runs = append(g.runs, Run{ID: 49567399999, Path: ".github/workflows/fake.yml", Event: "pull_request", HeadSHA: mgHead, Attempt: 1, Status: "completed", Conclusion: "success"})
 				g.jobs = append(g.jobs, Job{RunID: 49567399999, Attempt: 1, Name: "coverage", Status: "completed", Conclusion: "success"})
 			},
+			want: "failure",
+			line: "coverage: failure (run 49567368214 attempt 1 of .github/workflows/ci.yml completed without job coverage)",
+		},
+		{
+			// A push of the head commit to a new branch starts a newer push
+			// run, in which a job can pass that failed for the pull request.
+			name: "newer_push_run_does_not_override",
+			modify: func(t *testing.T, g *gateInputs) {
+				g.setJob(t, ciPR, "coverage", "completed", "failure")
+				g.runs = append(g.runs, Run{ID: 49567399999, Path: ".github/workflows/ci.yml", Event: "push", HeadSHA: mgHead, Attempt: 1, Status: "completed", Conclusion: "success"})
+				g.jobs = append(g.jobs, Job{RunID: 49567399999, Attempt: 1, Name: "coverage", Status: "completed", Conclusion: "success"})
+			},
+			want: "failure",
+			line: "coverage: failure (job coverage, run 49567368214 attempt 1: failure)",
+		},
+		{
+			name: "push_run_ignored",
+			modify: func(t *testing.T, g *gateInputs) {
+				g.setJob(t, ciPush, "coverage", "completed", "failure")
+			},
+			want: "success",
+		},
+		{
+			name: "push_runs_only",
+			modify: func(_ *testing.T, g *gateInputs) {
+				g.runs = slices.DeleteFunc(g.runs, func(r Run) bool { return r.Event == "pull_request" })
+			},
 			want: "pending",
-			line: "coverage: pending (no job coverage in a pull_request or push run of .github/workflows/ci.yml at the head)",
+			line: "coverage: pending (no pull_request run of .github/workflows/ci.yml at the head)",
 		},
 		{
 			name: "job_in_run_of_other_event",
 			modify: func(_ *testing.T, g *gateInputs) {
-				g.dropJob(ciPR, "coverage")
-				g.dropJob(ciPush, "coverage")
-				g.runs = append(g.runs, Run{ID: 49567399999, Path: ".github/workflows/ci.yml", Event: "workflow_dispatch", HeadSHA: mgHead, Attempt: 1, Status: "completed", Conclusion: "success"})
-				g.jobs = append(g.jobs, Job{RunID: 49567399999, Attempt: 1, Name: "coverage", Status: "completed", Conclusion: "success"})
+				g.runs = slices.DeleteFunc(g.runs, func(r Run) bool { return r.Path == ".github/workflows/bench.yml" })
+				g.runs = append(g.runs, Run{ID: 49567399999, Path: ".github/workflows/bench.yml", Event: "workflow_dispatch", HeadSHA: mgHead, Attempt: 1, Status: "completed", Conclusion: "success"})
+				g.jobs = append(g.jobs, Job{RunID: 49567399999, Attempt: 1, Name: "benchmarks", Status: "completed", Conclusion: "success"})
 			},
 			want: "pending",
+			line: "benchmarks: pending (no pull_request run of .github/workflows/bench.yml at the head)",
+		},
+		{
+			name: "newer_pull_request_run_without_job_in_progress",
+			modify: func(_ *testing.T, g *gateInputs) {
+				g.runs = append(g.runs, Run{ID: 49567399999, Path: ".github/workflows/ci.yml", Event: "pull_request", HeadSHA: mgHead, Attempt: 1, Status: "queued"})
+			},
+			want: "pending",
+			line: "coverage: pending (run 49567399999 attempt 1 of .github/workflows/ci.yml lists no job coverage yet)",
+		},
+		{
+			name: "newer_pull_request_run_without_job_completed",
+			modify: func(_ *testing.T, g *gateInputs) {
+				g.runs = append(g.runs, Run{ID: 49567399999, Path: ".github/workflows/ci.yml", Event: "pull_request", HeadSHA: mgHead, Attempt: 1, Status: "completed", Conclusion: "success"})
+			},
+			want: "failure",
+			line: "coverage: failure (run 49567399999 attempt 1 of .github/workflows/ci.yml completed without job coverage)",
 		},
 		{
 			name: "stale_sha",
@@ -393,39 +466,48 @@ func TestMergeGate(t *testing.T) {
 				}
 			},
 			want: "pending",
-			line: "coverage: pending (no job coverage in a pull_request or push run of .github/workflows/ci.yml at the head)",
+			line: "coverage: pending (no pull_request run of .github/workflows/ci.yml at the head)",
 		},
 		{
 			name: "rerun_latest_attempt_wins",
 			modify: func(t *testing.T, g *gateInputs) {
 				g.setJob(t, ciPR, "coverage", "completed", "failure")
+				g.setRunAttempt(t, ciPR, 2)
 				g.jobs = append(g.jobs, Job{RunID: ciPR, Attempt: 2, Name: "coverage", Status: "completed", Conclusion: "success"})
 			},
 			want: "success",
-			line: "coverage: success (job coverage, run 49567368214 attempt 2, pull_request)",
+			line: "coverage: success (job coverage, run 49567368214 attempt 2)",
 		},
 		{
 			name: "rerun_latest_attempt_wins_reversed",
-			modify: func(_ *testing.T, g *gateInputs) {
+			modify: func(t *testing.T, g *gateInputs) {
+				g.setRunAttempt(t, ciPR, 2)
 				g.jobs = append(g.jobs, Job{RunID: ciPR, Attempt: 2, Name: "coverage", Status: "completed", Conclusion: "failure"})
 			},
 			want: "failure",
-			line: "coverage: failure (job coverage, run 49567368214 attempt 2, pull_request: failure)",
-		},
-		{
-			name: "newest_run_wins_over_older_run",
-			modify: func(t *testing.T, g *gateInputs) {
-				g.setJob(t, ciPush, "coverage", "completed", "failure")
-			},
-			want: "success",
+			line: "coverage: failure (job coverage, run 49567368214 attempt 2: failure)",
 		},
 		{
 			name: "rerun_in_progress",
-			modify: func(_ *testing.T, g *gateInputs) {
+			modify: func(t *testing.T, g *gateInputs) {
+				g.setRunAttempt(t, ciPR, 2)
+				g.setRun(t, ciPR, "in_progress", "")
 				g.jobs = append(g.jobs, Job{RunID: ciPR, Attempt: 2, Name: "coverage", Status: "in_progress"})
 			},
 			want: "pending",
-			line: "coverage: pending (job coverage, run 49567368214 attempt 2, pull_request: in_progress)",
+			line: "coverage: pending (job coverage, run 49567368214 attempt 2: in_progress)",
+		},
+		{
+			// The new attempt has started, but does not list the job yet;
+			// the earlier attempt does not decide meanwhile.
+			name: "rerun_started_job_not_listed",
+			modify: func(t *testing.T, g *gateInputs) {
+				g.setJob(t, ciPR, "coverage", "completed", "failure")
+				g.setRunAttempt(t, ciPR, 2)
+				g.setRun(t, ciPR, "in_progress", "")
+			},
+			want: "pending",
+			line: "coverage: pending (run 49567368214 attempt 2 of .github/workflows/ci.yml lists no job coverage yet)",
 		},
 		{
 			name: "required_job_never_ran",
@@ -433,7 +515,7 @@ func TestMergeGate(t *testing.T) {
 				g.runs = slices.DeleteFunc(g.runs, func(r Run) bool { return r.Path == ".github/workflows/bench.yml" })
 			},
 			want: "pending",
-			line: "benchmarks: pending (no job benchmarks in a pull_request or push run of .github/workflows/bench.yml at the head)",
+			line: "benchmarks: pending (no pull_request run of .github/workflows/bench.yml at the head)",
 		},
 		{
 			name: "skipped_without_may_skip",
@@ -441,7 +523,7 @@ func TestMergeGate(t *testing.T) {
 				g.setJob(t, commitlintPR, "rebased", "completed", "skipped")
 			},
 			want: "failure",
-			line: "rebased: failure (job rebased, run 49567368175 attempt 1, pull_request: skipped)",
+			line: "rebased: failure (job rebased, run 49567368175 attempt 1: skipped)",
 		},
 		{
 			name: "skipped_with_may_skip",
@@ -450,7 +532,7 @@ func TestMergeGate(t *testing.T) {
 				g.setJob(t, commitlintPR, "rebased", "completed", "skipped")
 			},
 			want: "success",
-			line: "rebased: success (job rebased, run 49567368175 attempt 1, pull_request: skipped)",
+			line: "rebased: success (job rebased, run 49567368175 attempt 1: skipped)",
 		},
 		{
 			name: "cancelled",
@@ -458,7 +540,7 @@ func TestMergeGate(t *testing.T) {
 				g.setJob(t, ciPR, "SBOM", "completed", "cancelled")
 			},
 			want: "failure",
-			line: "SBOM: failure (job SBOM, run 49567368214 attempt 1, pull_request: cancelled)",
+			line: "SBOM: failure (job SBOM, run 49567368214 attempt 1: cancelled)",
 		},
 		{
 			name: "timed_out",

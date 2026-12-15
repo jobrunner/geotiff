@@ -232,14 +232,20 @@ var stateNames = [...]string{"success", "pending", "failure"}
 // EvaluateMergeGate decides whether the required checks of the head commit
 // passed, counting only results of their expected origin.
 //
-// A workflow check counts only through a job named Job in a run of the
-// workflow file Workflow at the head commit, started by a pull_request or
-// push event. Check runs are not read for it, so a check run with the same
-// name posted through the API, by any app, has no effect. Of several
-// matching jobs, the one of the newest run counts, and within that run the
-// one of the highest attempt. A successful job passes, a skipped one only
-// with MaySkip; a job that has not completed, or no matching job at all,
-// is pending; every other conclusion fails.
+// A workflow check counts only through the newest run of the workflow file
+// Workflow at the head commit started by the event pull_request: the run
+// with the highest id, and of equal ids the highest attempt. Only that run
+// is judged. Runs of other events, such as a push of the head commit to
+// another branch, are ignored, and check runs are not read for these
+// checks, so a check run with the same name posted through the API, by
+// any app, has no effect.
+//
+// In that run, the job named Job of the highest attempt counts. A
+// successful job passes, a skipped one only with MaySkip; a job that has
+// not completed is pending; every other conclusion fails. A run without
+// the job is pending while it has not completed, and fails once it has
+// completed. While a new attempt of the run is in progress, a job of an
+// earlier attempt does not decide. No pull_request run at all is pending.
 //
 // A check of the controller app (Workflow "-") counts through the newest
 // check run of that name at the head commit created by controllerAppID.
@@ -247,12 +253,6 @@ var stateNames = [...]string{"success", "pending", "failure"}
 // The result is failure if one expectation fails, otherwise pending if one
 // is pending, otherwise success.
 func EvaluateMergeGate(exp []Expectation, head string, runs []Run, jobs []Job, checks []CheckRun, controllerAppID int64) GateResult {
-	byID := map[int64]Run{}
-	for _, r := range runs {
-		if r.HeadSHA == head && (r.Event == "pull_request" || r.Event == "push") {
-			byID[r.ID] = r
-		}
-	}
 	overall := stateSuccess
 	var lines []string
 	for _, e := range exp {
@@ -261,7 +261,7 @@ func EvaluateMergeGate(exp []Expectation, head string, runs []Run, jobs []Job, c
 		if e.Workflow == "-" {
 			st, reason = appCheckState(e, head, checks, controllerAppID)
 		} else {
-			st, reason = jobState(e, byID, jobs)
+			st, reason = jobState(e, head, runs, jobs)
 		}
 		overall = max(overall, st)
 		lines = append(lines, fmt.Sprintf("%s: %s (%s)", e.Check, stateNames[st], reason))
@@ -269,26 +269,42 @@ func EvaluateMergeGate(exp []Expectation, head string, runs []Run, jobs []Job, c
 	return GateResult{Conclusion: stateNames[overall], Lines: lines}
 }
 
-func jobState(e Expectation, runs map[int64]Run, jobs []Job) (int, string) {
+func jobState(e Expectation, head string, runs []Run, jobs []Job) (int, string) {
+	var run *Run
+	for i := range runs {
+		r := &runs[i]
+		if r.HeadSHA != head || r.Event != "pull_request" || r.Path != e.Workflow {
+			continue
+		}
+		if run == nil || r.ID > run.ID || r.ID == run.ID && r.Attempt > run.Attempt {
+			run = r
+		}
+	}
+	if run == nil {
+		return statePending, fmt.Sprintf("no pull_request run of %s at the head", e.Workflow)
+	}
 	var best *Job
 	for i := range jobs {
 		j := &jobs[i]
-		r, ok := runs[j.RunID]
-		if !ok || r.Path != e.Workflow || j.Name != e.Job {
+		if j.RunID != run.ID || j.Name != e.Job {
 			continue
 		}
 		switch {
-		case best == nil, j.RunID > best.RunID, j.RunID == best.RunID && j.Attempt > best.Attempt:
+		case best == nil, j.Attempt > best.Attempt:
 			best = j
-		case j.RunID == best.RunID && j.Attempt == best.Attempt && jobRank(*j, e) > jobRank(*best, e):
+		case j.Attempt == best.Attempt && jobRank(*j, e) > jobRank(*best, e):
 			// Two jobs of one attempt under the same name: the worse counts.
 			best = j
 		}
 	}
-	if best == nil {
-		return statePending, fmt.Sprintf("no job %s in a pull_request or push run of %s at the head", e.Job, e.Workflow)
+	running := run.Status != "completed"
+	if best == nil || running && best.Attempt < run.Attempt {
+		if running {
+			return statePending, fmt.Sprintf("run %d attempt %d of %s lists no job %s yet", run.ID, run.Attempt, e.Workflow, e.Job)
+		}
+		return stateFailure, fmt.Sprintf("run %d attempt %d of %s completed without job %s", run.ID, run.Attempt, e.Workflow, e.Job)
 	}
-	where := fmt.Sprintf("job %s, run %d attempt %d, %s", best.Name, best.RunID, best.Attempt, runs[best.RunID].Event)
+	where := fmt.Sprintf("job %s, run %d attempt %d", best.Name, best.RunID, best.Attempt)
 	switch st := jobRank(*best, e); {
 	case best.Status != "completed":
 		return st, where + ": " + best.Status
