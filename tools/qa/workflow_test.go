@@ -265,8 +265,21 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 		"permissions: {}",
 		"environment: ci-controller",
 		`.base.ref == "main"`,
-		"group: merge-gate-${{ github.event.workflow_run.head_sha || format('pr-{0}', inputs.pr) }}",
-		"cancel-in-progress: true",
+		// One evaluation per head commit; a running one is not cancelled.
+		"group: merge-gate-${{ matrix.head }}",
+		"cancel-in-progress: false",
+		// workflow_dispatch names the head commit it expects.
+		"INPUT_HEAD: ${{ inputs.head }}",
+		`[ "$head" = "$INPUT_HEAD" ]`,
+		// After a review, Policy runs with the head commit of main; every
+		// open pull request into main is evaluated then.
+		`if { [ "$RUN_NAME" = "Policy" ] && [ "$RUN_EVENT" = "workflow_run" ]; } || [ "$RUN_HEAD" = "$main" ]; then`,
+		`"repos/${REPO}/pulls?state=open&base=main&per_page=100"`,
+		// Several open pull requests with the head commit fail the check.
+		`title: "ambiguous pull request"`,
+		"if: steps.pr.outputs.mode == 'evaluate' || steps.pr.outputs.mode == 'ambiguous'",
+		// Only pull_request runs are read.
+		`select(.event == "pull_request") | .id`,
 		"workflows: [CI, Security, Commit Lint, Mutation Testing, Benchmarks, Policy]",
 		`CONTROLLER_APP_ID: "6026593"`,
 		"jobs?filter=all",
@@ -281,10 +294,27 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 	}
 	// Only workflow_run and workflow_dispatch start the gate; the head
 	// commit is never fetched.
-	for _, bad := range []string{"pull_request_target", "pull_request:", "push:", "github.head_ref", "git fetch", "FETCH_HEAD", "refs/pull/"} {
+	for _, bad := range []string{"pull_request_target", "pull_request:", "push:", "github.head_ref", "git fetch", "FETCH_HEAD", "refs/pull/", `.event == "push"`, "cancel-in-progress: true"} {
 		if strings.Contains(gate, bad) {
 			t.Errorf("merge-gate.yml: contains %q", bad)
 		}
+	}
+	// The job select runs without the controller key.
+	selectJob := false
+	for i, l := range lines {
+		if l != "  select:" {
+			continue
+		}
+		selectJob = true
+		body := strings.Join(block(lines, i, 2), "\n")
+		for _, bad := range []string{"secrets.", "environment:", "actions/checkout"} {
+			if strings.Contains(body, bad) {
+				t.Errorf("merge-gate.yml: job select contains %q", bad)
+			}
+		}
+	}
+	if !selectJob {
+		t.Error("merge-gate.yml: no job select")
 	}
 
 	checkouts := 0

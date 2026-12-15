@@ -4,11 +4,11 @@
 # gate). A check run that any workflow posts through the API under the name
 # of a required check satisfies the ruleset, which binds these checks to
 # GitHub Actions only; qa mergegate ignores such check runs and reads the
-# jobs of the expected workflow runs instead.
+# jobs of the newest pull_request run of the expected workflow instead.
 #
-# This workflow is privileged: it runs in the environment ci-controller and
-# mints a token of the controller app, which posts the check run
-# `merge-gate`. It never executes content of the pull request:
+# This workflow is privileged: the job evaluate runs in the environment
+# ci-controller and mints a token of the controller app, which posts the
+# check run `merge-gate`. It never executes content of the pull request:
 #
 #   - workflow_run runs the workflow file of the default branch. A
 #     workflow_dispatch run of another branch runs that branch's file, but
@@ -19,9 +19,10 @@
 #   - Values from events and API responses reach the shell only through env
 #     and are validated (digits, lowercase hex) before use.
 #
-# Every failure or cancellation after the check run was created or taken
-# over completes it with the conclusion failure ("evaluator error",
-# "evaluator cancelled").
+# The job select lists the head commits to evaluate without secrets; the
+# job evaluate runs once per head commit. Every failure or cancellation
+# after the check run was created or taken over completes it with the
+# conclusion failure ("evaluator error", "evaluator cancelled").
 name: Merge Gate
 
 on:
@@ -34,23 +35,122 @@ on:
         description: Number of the pull request into main to evaluate
         required: true
         type: string
+      head:
+        description: Current head commit of that pull request (full lowercase hex)
+        required: true
+        type: string
 
 permissions: {}
 
-# A workflow_run run is grouped by the head commit, so that the completion
-# of a later workflow cancels an older evaluation of the same commit. A
-# workflow_dispatch run does not know the head commit before it starts and
-# is grouped by the pull request number.
-concurrency:
-  group: merge-gate-${{ github.event.workflow_run.head_sha || format('pr-{0}', inputs.pr) }}
-  cancel-in-progress: true
-
 jobs:
+  # The head commits to evaluate, as a JSON array:
+  #   - workflow_dispatch: the head commit given, if it is the current head
+  #     of the pull request given and that pull request is open into main.
+  #   - workflow_run of Policy started by workflow_run (a review), or a run
+  #     at the head commit of main: the head commits of all open pull
+  #     requests into main. A Policy run after a review carries the head
+  #     commit of main, not of the reviewed pull request, and the approval
+  #     can change the result of every pull request.
+  #   - any other workflow_run: its head commit, if an open pull request
+  #     into main has it.
+  select:
+    name: select pull requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # read the head commit of main
+      pull-requests: read # list the open pull requests
+    outputs:
+      heads: ${{ steps.select.outputs.heads }}
+    steps:
+      - name: Select the head commits
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          INPUT_PR: ${{ inputs.pr }}
+          INPUT_HEAD: ${{ inputs.head }}
+          RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
+          RUN_NAME: ${{ github.event.workflow_run.name }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          hex='^([0-9a-f]{40}|[0-9a-f]{64})$'
+          num='^[1-9][0-9]*$'
+          heads=""
+          case "$EVENT" in
+            workflow_dispatch)
+              if ! [[ "$INPUT_PR" =~ $num ]] || ! [[ "$INPUT_HEAD" =~ $hex ]]; then
+                echo "::error::input pr must be a positive integer and input head a full lowercase hex commit id"
+                exit 1
+              fi
+              gh api "repos/${REPO}/pulls/${INPUT_PR}" > "$RUNNER_TEMP/pr.json"
+              state=$(jq -r '.state' "$RUNNER_TEMP/pr.json")
+              base_ref=$(jq -r '.base.ref' "$RUNNER_TEMP/pr.json")
+              head=$(jq -r '.head.sha' "$RUNNER_TEMP/pr.json")
+              if [ "$state" = "open" ] && [ "$base_ref" = "main" ] && [ "$head" = "$INPUT_HEAD" ]; then
+                heads="$INPUT_HEAD"
+              else
+                echo "Pull request #${INPUT_PR} is not open into main with the head commit ${INPUT_HEAD}; nothing to evaluate."
+              fi
+              ;;
+            workflow_run)
+              if ! [[ "$RUN_HEAD" =~ $hex ]]; then
+                echo "::error::workflow_run head_sha is not a lowercase hex commit id"
+                exit 1
+              fi
+              main=$(gh api "repos/${REPO}/branches/main" --jq '.commit.sha')
+              if ! [[ "$main" =~ $hex ]]; then
+                echo "::error::head commit of main is not a lowercase hex commit id"
+                exit 1
+              fi
+              if { [ "$RUN_NAME" = "Policy" ] && [ "$RUN_EVENT" = "workflow_run" ]; } || [ "$RUN_HEAD" = "$main" ]; then
+                heads=$(gh api --paginate --slurp "repos/${REPO}/pulls?state=open&base=main&per_page=100" |
+                  jq -r '[.[][] | select(.state == "open" and .base.ref == "main") | .head.sha] | unique | .[]')
+              else
+                found=$(gh api --paginate --slurp "repos/${REPO}/commits/${RUN_HEAD}/pulls" |
+                  jq -r --arg h "$RUN_HEAD" '[.[][] | select(.state == "open" and .head.sha == $h and .base.ref == "main")] | length')
+                if [ "$found" -gt 0 ]; then
+                  heads="$RUN_HEAD"
+                else
+                  echo "No open pull request into main has the head commit ${RUN_HEAD}; nothing to evaluate."
+                fi
+              fi
+              ;;
+            *)
+              echo "::error::unexpected event"
+              exit 1
+              ;;
+          esac
+          while IFS= read -r h; do
+            if [ -n "$h" ] && ! [[ "$h" =~ $hex ]]; then
+              echo "::error::a head commit is not a lowercase hex commit id"
+              exit 1
+            fi
+          done <<< "$heads"
+          json=$(printf '%s\n' "$heads" | jq -Rnc '[inputs | select(length > 0)] | unique')
+          echo "Head commits to evaluate: ${json}"
+          echo "heads=${json}" >> "$GITHUB_OUTPUT"
+
   evaluate:
     name: evaluate merge gate
+    needs: select
+    if: needs.select.outputs.heads != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: ci-controller
+    strategy:
+      fail-fast: false
+      matrix:
+        head: ${{ fromJSON(needs.select.outputs.heads) }}
+    # One evaluation per head commit at a time. A newer pending run replaces
+    # an older pending one, and a running evaluation is not cancelled, so
+    # the take-over of the check run below does not race.
+    concurrency:
+      group: merge-gate-${{ matrix.head }}
+      cancel-in-progress: false
     env:
       # Integration id of ci-controller-mihi, which posts the check policy.
       CONTROLLER_APP_ID: "6026593"
@@ -66,93 +166,66 @@ jobs:
           permission-pull-requests: read # read the pull request
           permission-contents: read # check out main
 
-      # workflow_run carries only the head commit of the completed run; the
-      # open pull request into main with that head is looked up.
-      # workflow_dispatch names the pull request. Either way the pull
-      # request is read again, and the check goes on its current head
-      # commit. Without exactly one open pull request into main with that
-      # head, the run ends without a check run.
+      # The open pull requests into main with the head commit are looked up
+      # again. Exactly one: its head commit is evaluated. Several: the check
+      # run is created and completed as "ambiguous pull request", as in
+      # policy.yml, because the workflow runs of the head commit cannot be
+      # told apart by pull request. None: the run ends without a check run.
       #
-      # Output mode: skip (no check run) or evaluate.
+      # Output mode: skip (no check run), ambiguous or evaluate.
       - name: Determine the pull request
         id: pr
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          INPUT_PR: ${{ inputs.pr }}
-          RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ matrix.head }}
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
           hex='^([0-9a-f]{40}|[0-9a-f]{64})$'
           num='^[1-9][0-9]*$'
-          # The open pull requests into main whose head is commit $1, one
-          # number per line in ascending order.
-          prs_for() {
-            local found m
-            found=$(gh api --paginate --slurp "repos/${REPO}/commits/${1}/pulls" |
-              jq -r --arg h "$1" '[.[][] | select(.state == "open" and .head.sha == $h and .base.ref == "main") | .number] | unique | .[]') || return 1
-            while IFS= read -r m; do
-              if [ -n "$m" ] && ! [[ "$m" =~ $num ]]; then
-                echo "::error::pull request number is not a positive integer" >&2
-                return 1
-              fi
-            done <<< "$found"
-            printf '%s\n' "$found"
-          }
-          count_of() {
-            printf '%s\n' "$1" | awk 'NF { c++ } END { print c + 0 }'
-          }
-          case "$EVENT" in
-            workflow_dispatch)
-              n="$INPUT_PR"
-              ;;
-            workflow_run)
-              if ! [[ "$RUN_HEAD" =~ $hex ]]; then
-                echo "::error::workflow_run head_sha is not a lowercase hex commit id"
-                exit 1
-              fi
-              matches=$(prs_for "$RUN_HEAD")
-              if [ "$(count_of "$matches")" -ne 1 ]; then
-                echo "Not exactly one open pull request into main has the head commit ${RUN_HEAD}; nothing to evaluate."
-                echo "mode=skip" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              n="$matches"
-              ;;
-            *)
-              echo "::error::unexpected event"
-              exit 1
-              ;;
-          esac
-          if ! [[ "$n" =~ $num ]]; then
-            echo "::error::pull request number is not a positive integer"
+          if ! [[ "$HEAD_SHA" =~ $hex ]]; then
+            echo "::error::head commit is not a lowercase hex commit id"
             exit 1
           fi
+          matches=$(gh api --paginate --slurp "repos/${REPO}/commits/${HEAD_SHA}/pulls" |
+            jq -r --arg h "$HEAD_SHA" '[.[][] | select(.state == "open" and .head.sha == $h and .base.ref == "main") | .number] | unique | .[]')
+          while IFS= read -r m; do
+            if [ -n "$m" ] && ! [[ "$m" =~ $num ]]; then
+              echo "::error::pull request number is not a positive integer"
+              exit 1
+            fi
+          done <<< "$matches"
+          count=$(printf '%s\n' "$matches" | awk 'NF { c++ } END { print c + 0 }')
+          if [ "$count" -eq 0 ]; then
+            echo "No open pull request into main has the head commit ${HEAD_SHA}; nothing to evaluate."
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$count" -gt 1 ]; then
+            list=$(printf '%s\n' "$matches" | sed 's/^/#/' | paste -sd ',' - | sed 's/,/, /g')
+            echo "Several open pull requests into main share the head commit ${HEAD_SHA}: ${list}."
+            {
+              echo "mode=ambiguous"
+              echo "head=${HEAD_SHA}"
+              echo "prs=${list}"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          n="$matches"
           gh api "repos/${REPO}/pulls/${n}" > "$RUNNER_TEMP/pr.json"
           state=$(jq -r '.state' "$RUNNER_TEMP/pr.json")
           base_ref=$(jq -r '.base.ref' "$RUNNER_TEMP/pr.json")
           head=$(jq -r '.head.sha' "$RUNNER_TEMP/pr.json")
-          if [ "$state" != "open" ] || [ "$base_ref" != "main" ]; then
-            echo "Pull request #${n} is not open or does not target main; nothing to evaluate."
-            echo "mode=skip" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! [[ "$head" =~ $hex ]]; then
-            echo "::error::head.sha of pull request #${n} is not a lowercase hex commit id"
-            exit 1
-          fi
-          matches=$(prs_for "$head")
-          if [ "$matches" != "$n" ]; then
-            echo "Pull request #${n} is not the only open pull request into main with the head commit ${head}; nothing to evaluate."
+          if [ "$state" != "open" ] || [ "$base_ref" != "main" ] || [ "$head" != "$HEAD_SHA" ]; then
+            echo "Pull request #${n} is no longer open into main with the head commit ${HEAD_SHA}; nothing to evaluate."
             echo "mode=skip" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           {
             echo "mode=evaluate"
             echo "number=${n}"
-            echo "head=${head}"
+            echo "head=${HEAD_SHA}"
           } >> "$GITHUB_OUTPUT"
 
       # An earlier run may have left the check run in_progress because a
@@ -161,7 +234,7 @@ jobs:
       # concurrency.
       - name: Create or take over the check run
         id: check
-        if: steps.pr.outputs.mode == 'evaluate'
+        if: steps.pr.outputs.mode == 'evaluate' || steps.pr.outputs.mode == 'ambiguous'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -189,6 +262,26 @@ jobs:
           fi
           echo "id=${id}" >> "$GITHUB_OUTPUT"
 
+      - name: Complete the check run for an ambiguous pull request
+        if: steps.pr.outputs.mode == 'ambiguous'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          CHECK_ID: ${{ steps.check.outputs.id }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
+          PRS: ${{ steps.pr.outputs.prs }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$CHECK_ID" =~ ^[1-9][0-9]*$ ]] || ! [[ "$HEAD_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || ! [[ "$PRS" =~ ^#[1-9][0-9]*(,\ #[1-9][0-9]*)+$ ]]; then
+            echo "::error::invalid check run id, head commit or pull request list"
+            exit 1
+          fi
+          jq -n \
+            --arg summary "Multiple open pull requests targeting main share head commit ${HEAD_SHA} (${PRS}). Close all but one." \
+            '{status: "completed", conclusion: "failure", output: {title: "ambiguous pull request", summary: $summary}}' \
+            > "$RUNNER_TEMP/check-ambiguous.json"
+          gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$RUNNER_TEMP/check-ambiguous.json" --silent
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.pr.outputs.mode == 'evaluate'
         with:
@@ -205,8 +298,9 @@ jobs:
           cache: false
 
       # Jobs are read with filter=all, which lists the jobs of every attempt
-      # of a run; qa mergegate picks the newest run and its highest attempt.
-      # Only runs started by pull_request or push can count.
+      # of a run; qa mergegate judges the newest pull_request run of each
+      # workflow and its highest attempt. Only runs started by pull_request
+      # can count, so only their jobs are read.
       - name: Collect the runs, jobs and check runs
         if: steps.pr.outputs.mode == 'evaluate'
         env:
@@ -223,7 +317,7 @@ jobs:
           dir="$RUNNER_TEMP/merge-gate"
           mkdir -p "$dir"
           gh api --paginate --slurp "repos/${REPO}/actions/runs?head_sha=${HEAD_SHA}&per_page=100" > "$dir/runs.json"
-          ids=$(jq -r '[.[].workflow_runs[] | select(.event == "pull_request" or .event == "push") | .id] | unique | .[]' "$dir/runs.json")
+          ids=$(jq -r '[.[].workflow_runs[] | select(.event == "pull_request") | .id] | unique | .[]' "$dir/runs.json")
           echo '[]' > "$dir/jobs.json"
           while IFS= read -r id; do
             [ -n "$id" ] || continue
