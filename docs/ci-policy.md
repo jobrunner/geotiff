@@ -206,7 +206,10 @@ the version history (`repos/{owner}/{repo}/rulesets/{id}/history`): the
 token of `ci-controller-mihi` with administration read can read the
 ruleset, but the history endpoint answers with HTTP 403. GitHub sets a new
 `updated_at` with every change of the ruleset, including a change of the
-bypass actors. The run fails and lists the differences when:
+bypass actors. This was checked on 2026-12-15 in a scratch repository:
+adding a bypass actor, changing only its `bypass_mode` and removing it
+each set a new `updated_at` and a new version; a PUT with an unchanged
+body set neither. The run fails and lists the differences when:
 
 - the `updated_at` of the live ruleset denotes another instant than the
   recorded `updated_at`, earlier or later, reported as `ruleset updated_at
@@ -357,7 +360,9 @@ expired private key and a failed workflow before the check run is created.
   version history either (HTTP 403). A bypass actor added after the
   recorded version is detected through the `updated_at` of the ruleset
   only. The daily job therefore relies on GitHub setting a new
-  `updated_at` with every change of the ruleset. That the recorded version
+  `updated_at` with every change of the ruleset, as observed on
+  2026-12-15; a change of that behaviour by GitHub would go unnoticed
+  until the next owner check. That the recorded version
   itself has no bypass actor rests on the owner check of the section
   Recording an approved ruleset change, whose output is stated in the pull
   request.
