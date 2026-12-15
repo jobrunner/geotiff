@@ -1,0 +1,5 @@
+test (Go 1.26.x)	.github/workflows/ci.yml	test (Go 1.26.x)
+test (Go 1.28.x)	.github/workflows/ci.yml	test (Go 1.28.x)
+coverage	.github/workflows/ci.yml	coverage
+lint	.github/workflows/ci.yml	lint
+policy	-	-

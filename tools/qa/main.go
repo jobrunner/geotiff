@@ -9,10 +9,13 @@
 //	qa select -changes FILE [-rules .github/quality/mutation-select.txt] [-baseline .github/quality/mutation.txt] [-module DIR] -out FILE
 //	qa policy -base SHA -head SHA -changes FILE -surfaces FILE -authorizers FILE -reviews FILE -out FILE [-repo DIR]
 //	qa ruleset -want FILE -got FILE [-history FILE]
+//	qa mergegate -expect FILE -head SHA -runs FILE -jobs FILE -checks FILE -controller-app ID
 //	qa bench -base bench-base.txt -head bench-head.txt -config .github/quality/bench.txt
 //
 // Each subcommand documents its flags with -h. A gate that fails exits with
-// status 1; a usage or input error exits with status 2.
+// status 1; a usage or input error exits with status 2. qa mergegate exits
+// with status 3 when it cannot decide yet because a required check is
+// still pending.
 package main
 
 import (
@@ -26,19 +29,20 @@ import (
 var errGate = errors.New("gate failed")
 
 var commands = map[string]func(args []string) error{
-	"bench":    runBench,
-	"breaking": runBreaking,
-	"coverage": runCoverage,
-	"listed":   runListed,
-	"mutation": runMutation,
-	"policy":   func(args []string) error { return runPolicy(args, os.Stdout) },
-	"ruleset":  func(args []string) error { return runRuleset(args, os.Stdout) },
-	"select":   runSelect,
+	"bench":     runBench,
+	"breaking":  runBreaking,
+	"coverage":  runCoverage,
+	"listed":    runListed,
+	"mergegate": func(args []string) error { return runMergeGate(args, os.Stdout) },
+	"mutation":  runMutation,
+	"policy":    func(args []string) error { return runPolicy(args, os.Stdout) },
+	"ruleset":   func(args []string) error { return runRuleset(args, os.Stdout) },
+	"select":    runSelect,
 }
 
 func main() {
 	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: qa bench|breaking|coverage|listed|mutation|policy|ruleset|select [flags]")
+		fmt.Fprintln(os.Stderr, "usage: qa bench|breaking|coverage|listed|mergegate|mutation|policy|ruleset|select [flags]")
 		os.Exit(2)
 	}
 	err := commands[os.Args[1]](os.Args[2:])
@@ -46,6 +50,8 @@ func main() {
 	case err == nil:
 	case errors.Is(err, errGate):
 		os.Exit(1)
+	case errors.Is(err, errPending):
+		os.Exit(3)
 	default:
 		fmt.Fprintln(os.Stderr, "qa:", err)
 		os.Exit(2)

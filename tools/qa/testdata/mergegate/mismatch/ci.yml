@@ -1,0 +1,25 @@
+# A workflow whose job names differ from required-checks.txt next to it:
+# coverage is named "coverage report", and the matrix has no Go 1.28.x.
+name: CI
+
+on:
+  pull_request:
+
+jobs:
+  test:
+    name: test (Go ${{ matrix.go }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        go: ['1.26.x', '1.27.x']
+    steps:
+      - run: echo test
+  coverage:
+    name: coverage report
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo coverage
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo lint
