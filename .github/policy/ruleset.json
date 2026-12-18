@@ -1,6 +1,6 @@
 {
-  "version_id": 61174415,
-  "updated_at": "2026-12-05T01:44:13.197+01:00",
+  "version_id": 63451158,
+  "updated_at": "2026-12-18T08:34:54.853+01:00",
   "name": "protect-main-branch",
   "target": "branch",
   "enforcement": "active",
@@ -110,6 +110,10 @@
           },
           {
             "context": "policy",
+            "integration_id": 6026593
+          },
+          {
+            "context": "merge-gate",
             "integration_id": 6026593
           }
         ]
