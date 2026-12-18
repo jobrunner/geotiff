@@ -211,8 +211,8 @@ func TestRulesetInvalidJSON(t *testing.T) {
 // .github/policy/ruleset.json. It pins it to the owner snapshot in
 // testdata/ruleset/shipped (live.json and history.json, refreshed with every
 // approved ruleset change, see docs/ci-policy.md): the updated_at of the
-// snapshot, 16 required checks,
-// policy bound to the controller app (6026593) and every other check to
+// snapshot, 17 required checks,
+// policy and merge-gate bound to the controller app (6026593) and every other check to
 // GitHub Actions (15368). The other ruleset tests use the frozen fixtures
 // want.json, live.json, got.json and history.json in testdata/ruleset.
 func TestShippedRuleset(t *testing.T) {
@@ -223,15 +223,15 @@ func TestShippedRuleset(t *testing.T) {
 	for _, c := range checksOf(t, live)["required_status_checks"].([]any) {
 		wantCtx = append(wantCtx, c.(map[string]any)["context"].(string))
 	}
-	if len(wantCtx) != 16 || len(cs) != 16 {
-		t.Fatalf("checks: shipped %d, live %d, want 16", len(cs), len(wantCtx))
+	if len(wantCtx) != 17 || len(cs) != 17 {
+		t.Fatalf("checks: shipped %d, live %d, want 17", len(cs), len(wantCtx))
 	}
 	have := map[string]bool{}
 	for _, c := range cs {
 		cm := c.(map[string]any)
 		ctx := cm["context"].(string)
 		wantID := float64(15368)
-		if ctx == "policy" {
+		if ctx == "policy" || ctx == "merge-gate" {
 			wantID = 6026593
 		}
 		if cm["integration_id"] != wantID {
@@ -244,8 +244,10 @@ func TestShippedRuleset(t *testing.T) {
 			t.Errorf("shipped ruleset lacks check %s", c)
 		}
 	}
-	if !have["policy"] {
-		t.Error("shipped ruleset lacks the policy check")
+	for _, c := range []string{"policy", "merge-gate"} {
+		if !have[c] {
+			t.Errorf("shipped ruleset lacks the %s check", c)
+		}
 	}
 	snapshot := rulesetDoc(t, readTestFile(t, "testdata/ruleset/shipped/live.json"))
 	if at, ok := m["updated_at"].(string); !ok || at == "" || at != snapshot["updated_at"] {
