@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -246,5 +247,161 @@ func TestPolicyDriftWorkflow(t *testing.T) {
 		if strings.Contains(body, "${{") {
 			t.Errorf("policy-drift.yml: run at line %d expands an expression; pass it through env", i+1)
 		}
+	}
+}
+
+// TestMergeGateWorkflowInvariants is a tripwire against accidental
+// regressions in the privileged merge gate workflow, like
+// TestPolicyWorkflowInvariants. It reads the workflow file as plain text.
+func TestMergeGateWorkflowInvariants(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/merge-gate.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := string(data)
+	lines := strings.Split(gate, "\n")
+
+	for _, want := range []string{
+		"permissions: {}",
+		"environment: ci-controller",
+		`.base.ref == "main"`,
+		// One evaluation per head commit; a running one is not cancelled.
+		"group: merge-gate-${{ matrix.head }}",
+		"cancel-in-progress: false",
+		// workflow_dispatch names the head commit it expects.
+		"INPUT_HEAD: ${{ inputs.head }}",
+		`[ "$head" = "$INPUT_HEAD" ]`,
+		// After a review, Policy runs with the head commit of main; every
+		// open pull request into main is evaluated then.
+		`if { [ "$RUN_NAME" = "Policy" ] && [ "$RUN_EVENT" = "workflow_run" ]; } || [ "$RUN_HEAD" = "$main" ]; then`,
+		`"repos/${REPO}/pulls?state=open&base=main&per_page=100"`,
+		// Several open pull requests with the head commit fail the check.
+		`title: "ambiguous pull request"`,
+		"if: steps.pr.outputs.mode == 'evaluate' || steps.pr.outputs.mode == 'ambiguous'",
+		// Only pull_request runs are read.
+		`select(.event == "pull_request") | .id`,
+		"workflows: [CI, Security, Commit Lint, Mutation Testing, Benchmarks, Policy]",
+		`CONTROLLER_APP_ID: "6026593"`,
+		"jobs?filter=all",
+		"-controller-app \"$CONTROLLER_APP_ID\"",
+		`-expect "$GITHUB_WORKSPACE/.github/policy/required-checks.txt"`,
+		"3) echo \"conclusion=pending\"",
+		"if: (failure() || cancelled()) && steps.check.outputs.id != ''",
+	} {
+		if !strings.Contains(gate, want) {
+			t.Errorf("merge-gate.yml: %q is missing", want)
+		}
+	}
+	// Only workflow_run and workflow_dispatch start the gate; the head
+	// commit is never fetched.
+	for _, bad := range []string{"pull_request_target", "pull_request:", "push:", "github.head_ref", "git fetch", "FETCH_HEAD", "refs/pull/", `.event == "push"`, "cancel-in-progress: true"} {
+		if strings.Contains(gate, bad) {
+			t.Errorf("merge-gate.yml: contains %q", bad)
+		}
+	}
+	// The job select runs without the controller key.
+	selectJob := false
+	for i, l := range lines {
+		if l != "  select:" {
+			continue
+		}
+		selectJob = true
+		body := strings.Join(block(lines, i, 2), "\n")
+		for _, bad := range []string{"secrets.", "environment:", "actions/checkout"} {
+			if strings.Contains(body, bad) {
+				t.Errorf("merge-gate.yml: job select contains %q", bad)
+			}
+		}
+	}
+	if !selectJob {
+		t.Error("merge-gate.yml: no job select")
+	}
+
+	checkouts := 0
+	for i, l := range lines {
+		trimmed := strings.TrimSpace(l)
+		if strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.Contains(l, "actions/checkout") {
+			checkouts++
+			step := indent(l)
+			if strings.HasPrefix(trimmed, "uses:") && i > 0 && strings.HasPrefix(strings.TrimSpace(lines[i-1]), "- ") {
+				step = indent(lines[i-1])
+			}
+			body := append([]string{l}, block(lines, i, step)...)
+			hasMain := false
+			for _, s := range body {
+				if strings.Contains(strings.ToLower(s), "head") || strings.Contains(s, "workflow_run") {
+					t.Errorf("merge-gate.yml: the checkout refers to the head: %q", strings.TrimSpace(s))
+				}
+				if strings.TrimSpace(s) == "ref: main" {
+					hasMain = true
+				}
+			}
+			if !hasMain {
+				t.Error("merge-gate.yml: the checkout is not ref: main")
+			}
+		}
+		if strings.HasPrefix(trimmed, "run:") || strings.HasPrefix(trimmed, "- run:") {
+			body := strings.Join(append([]string{l}, block(lines, i, indent(l))...), "\n")
+			if !strings.Contains(body, "set -euo pipefail") {
+				t.Errorf("merge-gate.yml: run at line %d lacks set -euo pipefail", i+1)
+			}
+			if strings.Contains(body, "${{") {
+				t.Errorf("merge-gate.yml: run at line %d expands an expression; pass it through env", i+1)
+			}
+		}
+	}
+	if checkouts != 1 {
+		t.Errorf("merge-gate.yml: %d checkouts, want 1", checkouts)
+	}
+}
+
+// TestRequiredWorkflowsOnlyForMain checks that every workflow listed in
+// .github/policy/required-checks.txt runs on pull_request only for pull
+// requests into main. The merge gate counts the newest pull_request run of
+// a head commit; a pull request from the same head into another branch
+// must not start a newer run. It reads the workflow files as plain text.
+func TestRequiredWorkflowsOnlyForMain(t *testing.T) {
+	exps := readExpectations(t, "../../.github/policy/required-checks.txt")
+	seen := map[string]bool{}
+	for _, e := range exps {
+		if e.Workflow == "-" || seen[e.Workflow] {
+			continue
+		}
+		seen[e.Workflow] = true
+		data, err := os.ReadFile(filepath.Join("../..", e.Workflow))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(data), "\n")
+		found := false
+		for i, l := range lines {
+			if l != "on:" {
+				continue
+			}
+			for j, b := range block(lines, i, 0) {
+				if b != "  pull_request:" {
+					continue
+				}
+				found = true
+				var body []string
+				for _, c := range block(lines, i+1+j, 2) {
+					if strings.TrimSpace(c) != "" && !strings.HasPrefix(strings.TrimSpace(c), "#") {
+						body = append(body, strings.TrimSpace(c))
+					}
+				}
+				if !slices.Equal(body, []string{"branches: [main]"}) {
+					t.Errorf("%s: pull_request is filtered by %q, want only \"branches: [main]\"", e.Workflow, body)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s: no pull_request trigger", e.Workflow)
+		}
+	}
+	if len(seen) == 0 {
+		t.Error("no workflow in required-checks.txt; the test no longer checks anything")
 	}
 }

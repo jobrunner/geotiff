@@ -12,6 +12,9 @@ name: CI
 on:
   push:
   pull_request:
+    # Pull requests into main only: merge-gate.yml counts the newest
+    # pull_request run of a head commit (docs/ci-policy.md, Merge gate).
+    branches: [main]
 
 permissions:
   contents: read

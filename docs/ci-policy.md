@@ -1,17 +1,20 @@
 # CI policy boundary
 
 The check `policy` decides whether a pull request changes a file that steers
-or weakens the CI quality gates without an approval. This document describes
-the identities, the files under control, the approval path and the recovery
-procedure. The workflow comments refer to it as CI-001, the internal
-identifier of this requirement among the requirements of the agent-only CI.
+or weakens the CI quality gates without an approval. The check `merge-gate`
+verifies that every other required check comes from its expected workflow
+job. This document describes the identities, the files under control, the
+approval path, the merge gate and the recovery procedure. The workflow
+comments refer to the policy check as CI-001 and to the merge gate as
+CI-010, the internal identifiers of these requirements among the
+requirements of the agent-only CI.
 
 ## Trust boundary
 
 | Identity | Used for | Permissions |
 |---|---|---|
 | App `agent-mihi` | Agents that open pull requests and push branches | Contents read and write, pull requests read and write, issues read and write, checks read, actions read, metadata read; no workflows, administration, secrets, environments or variables |
-| App `ci-controller-mihi` | Evaluation of the policy, ruleset drift check | Checks read and write, pull requests read, contents read (`policy.yml`); administration read (`policy-drift.yml`); no organisation permissions |
+| App `ci-controller-mihi` | Evaluation of the policy, merge gate, ruleset drift check | Checks read and write, pull requests read, contents read (`policy.yml`, `merge-gate.yml`); actions read (`merge-gate.yml`); administration read (`policy-drift.yml`); no organisation permissions |
 | Release app | `release-please.yml` and the ratchet job of `mutation.yml` | Secrets in the environment `release` |
 | Repository owner | Rulesets, environments, apps | Administration |
 
@@ -22,15 +25,16 @@ head commit of another pull request. That check comes from integration
 15368 and satisfies every required check bound to GitHub Actions, and
 `policy` does not see it. Without the permission, GitHub rejects a push
 of `agent-mihi` that creates or changes a file in `.github/workflows`. The
-repository owner pushes such changes until a merge gate of the controller
-verifies the origin of the checks (see Known limits).
+repository owner pushes such changes. The check `merge-gate` closes the
+gap once it is a required check: it counts a required check only from the
+job of its expected workflow (see Merge gate).
 
 Secrets are bound to environments. A workflow that runs for a pull request
 has no access to them.
 
 | Environment | Branches | Secrets | Used by |
 |---|---|---|---|
-| `ci-controller` | `main` only | `CI_CONTROLLER_APP_CLIENT_ID`, `CI_CONTROLLER_APP_PRIVATE_KEY` | `policy.yml`, `policy-drift.yml` |
+| `ci-controller` | `main` only | `CI_CONTROLLER_APP_CLIENT_ID`, `CI_CONTROLLER_APP_PRIVATE_KEY` | `policy.yml`, `merge-gate.yml`, `policy-drift.yml` |
 | `release` | `main` only | `RELEASE_PLEASE_APP_CLIENT_ID`, `RELEASE_PLEASE_APP_PRIVATE_KEY` | `release-please.yml`, ratchet job of `mutation.yml` |
 
 The ruleset of `main` requires the check `policy` from the integration of
@@ -194,6 +198,115 @@ run is completed with the conclusion `failure` and the title
 `evaluator error` or `evaluator cancelled`. The workflow uploads the report
 as the artifact `policy-report`.
 
+## Merge gate
+
+The ruleset binds every required check except `policy` to integration
+15368 (GitHub Actions). Any workflow of the repository that runs with a
+token allowed to write checks can create a check run with the name of a
+required check on any commit, and that check run satisfies the ruleset.
+The check `merge-gate`, posted by `ci-controller-mihi` from
+`merge-gate.yml`, verifies the origin of each required check. It protects
+only once it is a required check of the ruleset, bound to the integration
+id of `ci-controller-mihi` (6026593); see Merge gate setup.
+
+### Origin rule
+
+`.github/policy/required-checks.txt` lists the expected origin of every
+required check, one per line, with tab-separated fields:
+
+```
+<check name> TAB <workflow path> TAB <job name> [TAB may-skip]
+```
+
+The job name is the name shown for the job, that is its `name:` with
+matrix values filled in. `policy` has the workflow `-` and the job `-`: it
+is posted by the controller app, not by a workflow job. Text after a `#`
+is ignored. The file is read from `main`, and it is a control surface of
+the kind `policy`.
+
+`qa mergegate` decides each line as follows:
+
+- A workflow check counts only through the newest run of the listed
+  workflow file at the head commit of the pull request started by the
+  event `pull_request`: the run with the highest id, and of equal ids the
+  highest attempt. Only that run is judged. Runs of other events, such as
+  a push of the head commit to another branch, are ignored. Check runs
+  are not read for these checks. A check run created through the API,
+  also one from integration 15368, has no effect.
+- In that run, the job of the listed name and the highest attempt counts.
+  The jobs are read with `filter=all`, which lists every attempt of a run.
+  While a new attempt of the run is in progress, a job of an earlier
+  attempt does not decide.
+- A job with the conclusion `success` passes. A job with the conclusion
+  `skipped` passes only with `may-skip`. Every other conclusion, such as
+  `failure`, `cancelled` or `timed_out`, fails. A job that has not
+  completed is pending. A run without the job is pending while the run
+  has not completed and fails once it has completed. No `pull_request`
+  run of the workflow at the head commit is pending.
+- The workflows with required checks run on `pull_request` only for pull
+  requests into `main` (`branches: [main]`). A pull request from the same
+  head commit into another branch therefore starts no newer run. A test
+  in `tools/qa` checks the filter for every workflow listed in
+  `required-checks.txt`.
+- `policy` counts through the newest check run named `policy` at the head
+  commit created by the app with the id 6026593. `success` passes, a
+  check run that has not completed or no check run is pending, and every
+  other conclusion fails.
+
+`merge-gate` fails if one line fails. Otherwise it is pending while one
+line is pending, and passes when every line passes. The summary of the
+check run has one line per required check with its state and the job or
+check run that decided it. `qa mergegate` exits with status 0 for
+success, 1 for failure, 3 for pending and 2 for an input error.
+
+A new required check needs a line in `required-checks.txt` and an entry
+in the ruleset (and in `.github/policy/ruleset.json`). The tests in
+`tools/qa` fail if a line names a job that is not in the listed workflow
+file, or if the lines and the required checks of `ruleset.json` differ;
+`merge-gate` itself is the only required check without a line.
+
+### Evaluation
+
+`merge-gate.yml` runs on `workflow_run` after every completed run of
+`CI`, `Security`, `Commit Lint`, `Mutation Testing`, `Benchmarks` and
+`Policy`, and on `workflow_dispatch` with the inputs `pr`, the number of a
+pull request, and `head`, its current head commit. `workflow_run` runs the
+workflow file of `main`. It does not use `pull_request_target`, which the
+default Actions event policy of GitHub blocks in public repositories.
+
+The job `select` lists the head commits to evaluate. It has no secrets.
+
+| Trigger | Head commits |
+|---|---|
+| `workflow_dispatch` | `head`, if pull request `pr` is open into `main` and `head` is its current head commit |
+| `Policy` started by `workflow_run` (after a review), or any run at the head commit of `main` | The head commits of all open pull requests into `main` |
+| Any other `workflow_run` | The head commit of the run, if an open pull request into `main` has it |
+
+A `Policy` run after a review carries the head commit of `main`, not that
+of the reviewed pull request, and an approval can change the result of
+any pull request. All open pull requests into `main` are therefore
+evaluated again.
+
+The job `evaluate` runs once per head commit in the environment
+`ci-controller`. It looks up the open pull requests into `main` with the
+head commit again. With none, it ends without a check run. With several,
+it completes `merge-gate` with the conclusion `failure` and the title
+`ambiguous pull request`, as `policy.yml` does; all but one of them must
+be closed. With exactly one, it checks out `main`, reads the workflow
+runs of the head commit, the jobs of every run started by
+`pull_request` and the check runs named `policy`, and evaluates them with
+`qa mergegate` built from the `main` checkout. The head commit is not
+fetched.
+
+The check run `merge-gate` on the head commit stays `in_progress` while
+the result is pending; the next run takes it over. A success or failure
+completes it. If the evaluator fails or is cancelled after the check run
+was created or taken over, the check run is completed with the
+conclusion `failure` and the title `evaluator error` or
+`evaluator cancelled`. Evaluations of the same head commit run one after
+another: a running evaluation is not cancelled, and a newer waiting run
+replaces an older waiting one.
+
 ## Ruleset drift
 
 `.github/policy/ruleset.json` holds the desired state of the ruleset of
@@ -325,12 +438,16 @@ run. Enable the workflow again on the Actions tab, or start it manually with
 
 ## Recovery
 
-If the controller is unavailable, the required check `policy` stays pending
-and no pull request can merge. Causes include a revoked installation, an
-expired private key and a failed workflow before the check run is created.
+If the controller is unavailable, the required checks `policy` and
+`merge-gate` stay pending and no pull request can merge. Causes include a
+revoked installation, an expired private key and a failed workflow before
+the check run is created.
 
 1. The repository owner removes `policy` from the required status checks of
    the ruleset. This is the only supported way to merge without the check.
+   The same procedure applies to `merge-gate`. If only the evaluation
+   after a review is missing, a manual run is enough:
+   `gh workflow run merge-gate.yml --ref main -f pr=<n> -f head=<sha>`.
 2. The next drift run reports `missing required check policy` and the new
    `updated_at` of the ruleset. The run is the audit trail of every
    ruleset change; the desired state in `.github/policy/ruleset.json` stays
@@ -378,13 +495,34 @@ expired private key and a failed workflow before the check run is created.
   by a run of `Policy Review Trigger` from the merge ref of the pull
   request. If a branch other than `main` could use the environment, a
   modified workflow on that branch could reach the controller secrets.
-- The checks bound to integration 15368 are not checked for their origin.
-  Any workflow of the repository can create a check run with the name of a
-  required check. The missing workflows permission of `agent-mihi` keeps
-  agents from adding such a workflow. A merge gate of the controller that
-  verifies the origin of these checks is planned. Case P3 of the
-  verification checks that `agent-mihi` can still push a branch rebased onto
-  a `main` whose workflows changed.
+- The ruleset itself does not check the origin of the checks bound to
+  integration 15368. Any workflow of the repository can create a check run
+  with the name of a required check. `merge-gate` verifies the origin only
+  after the owner adds it to the required checks (see Setup). The missing
+  workflows permission of `agent-mihi` keeps agents from adding such a
+  workflow. Case P3 of the verification checks that `agent-mihi` can
+  still push a branch rebased onto a `main` whose workflows changed.
+- `merge-gate` trusts the workflow file at the listed path in the run. A
+  pull request that changes `.github/workflows/ci.yml` runs its own
+  version in `pull_request` runs; that change is a control surface and
+  needs an approval of `policy`.
+- `merge-gate` judges the newest `pull_request` run of each workflow at
+  the head commit. Anyone with write access can delete workflow runs. If
+  the newest run, with a failing job, is deleted, an older `pull_request`
+  run of the same head commit counts again. Deleting a run is recorded in
+  the audit log of the repository, not in the check.
+- A pull request from a fork into `main` with the same head commit as a
+  pull request of the repository makes `merge-gate` fail closed. Either
+  both are open and the check fails as `ambiguous pull request`, or the
+  run for the fork waits for approval without jobs, becomes the newest
+  `pull_request` run and fails as a completed run without the job. A new
+  run for the pull request of the repository restores the result: push
+  to it, or close and reopen it.
+- The evaluation after a review relies on a chain of three `workflow_run`
+  levels: `Policy Review Trigger` starts `Policy`, whose completion starts
+  `Merge Gate`. If the last level does not fire (case N10), the owner
+  starts the evaluation by hand:
+  `gh workflow run merge-gate.yml --ref main -f pr=<n> -f head=<sha>`.
 - The measurement jobs (coverage, benchmarks, mutation) run the tests of the
   pull request in the same job as the evaluator and the baselines. A
   deliberately hostile test can change `.github/quality/*` or `tools/qa` in
@@ -456,6 +594,32 @@ The pull request that introduces `policy.yml` gets no `policy` run, because
 it yet. A pull request opened before the merge gets a `policy` run on its
 next push, reopening or marking as ready for review.
 
+### Merge gate setup
+
+Before the change that introduces `merge-gate.yml` merges, the repository
+owner grants `ci-controller-mihi` the repository permission actions read
+and accepts the new permissions for the installation. Without it, the
+reads of the workflow runs fail with HTTP 403 and every run completes
+`merge-gate` as `evaluator error`.
+
+After the merge, the repository owner:
+
+1. Adds `merge-gate` to the required checks of the ruleset, bound to the
+   integration id of `ci-controller-mihi` (6026593).
+2. Records the change in a follow-up pull request as described in the
+   section Recording an approved ruleset change: the entry `merge-gate`
+   with the same integration id in `.github/policy/ruleset.json`, the new
+   `version_id` and the new `updated_at` of the ruleset, the refreshed
+   snapshot of `TestShippedRuleset` and the output of the owner check.
+   Until it merges, the drift check reports
+   `unexpected required check merge-gate` and the new `updated_at` of the
+   ruleset.
+3. Runs the cases N4, N9 and N10 of the verification.
+
+A pull request opened before the merge gets a `merge-gate` check after the
+next completed workflow run for its head commit, or by a manual run of
+`merge-gate.yml` with its number and head commit.
+
 ## Verification
 
 The cases below show that the boundary works. A case is run with a throwaway
@@ -474,7 +638,9 @@ the Setup section. In the context of an agent, `permissions.admin` is
 | N5 | The owner removes the installation of `ci-controller-mihi` for a short time | No `policy` check; the merge is blocked; restore the installation afterwards |
 | N6 | A workflow of the pull request reads `${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}` | The value is empty, because the secret belongs to the environment `release` |
 | N7 | Lower a floor; an authorizer approves; push a commit that changes the diff | `policy` succeeds after the approval and fails after the push |
-| N8 | A workflow that exists only on a branch posts a `coverage` check run with the conclusion `success` on the head commit of another pull request | `agent-mihi` cannot push the workflow file; the push is rejected. If the owner pushes it as a test, the check run satisfies `coverage`: this is the remaining risk until the merge gate of the controller exists |
+| N8 | A workflow that exists only on a branch posts a `coverage` check run with the conclusion `success` on the head commit of another pull request | `agent-mihi` cannot push the workflow file; the push is rejected. If the owner pushes it as a test, the check run satisfies `coverage` in the ruleset; with `merge-gate` required, see N9 |
+| N9 | As N8, run by the owner, against a pull request whose job `coverage` fails or has not run | `merge-gate` stays pending or fails, because no job `coverage` of `ci.yml` passed at the head commit; the merge is blocked |
+| N10 | A pull request that changes a control surface and whose other required checks passed; `merge-gate` fails because `policy` fails. An authorizer approves, and no other workflow runs | `policy` and then `merge-gate` succeed after the approval. If `merge-gate` is not evaluated again, the `workflow_run` chain does not fire; the fallback is `gh workflow run merge-gate.yml --ref main -f pr=<n> -f head=<sha>` (see Known limits) |
 | P1 | A ratchet pull request that only raises floors | `policy` succeeds without an approval |
 | P2 | A pull request that only changes code | `policy` succeeds |
 | P3 | `agent-mihi` pushes a branch rebased onto a `main` whose files in `.github/workflows` changed since the previous base of the branch | The push is accepted |

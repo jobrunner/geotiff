@@ -27,6 +27,7 @@ skip .github/quality/bench.txt
 skip .github/workflows/bench.yml
 skip .github/workflows/ci.yml
 skip .github/workflows/commitlint.yml
+skip .github/workflows/merge-gate.yml
 skip .github/workflows/policy*.yml
 skip .github/workflows/release*.yml
 skip .github/workflows/scancode.yml

@@ -1,0 +1,17 @@
+[
+  {
+    "check_runs": [
+      {
+        "id": 152623761039,
+        "name": "policy",
+        "status": "completed",
+        "conclusion": "success",
+        "head_sha": "73c61f98c308447fa7dfaaec26fcde941aa94d97",
+        "started_at": "2026-12-15T14:48:32Z",
+        "app": {
+          "id": 6026593
+        }
+      }
+    ]
+  }
+]

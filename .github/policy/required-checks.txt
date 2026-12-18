@@ -1,0 +1,18 @@
+# Expected origin of every required check (read from main by merge-gate.yml).
+# <check name> TAB <workflow path> TAB <job name as shown> [TAB may-skip]
+test (Go 1.26.x)	.github/workflows/ci.yml	test (Go 1.26.x)
+test (Go 1.27.x)	.github/workflows/ci.yml	test (Go 1.27.x)
+golangci-lint	.github/workflows/ci.yml	golangci-lint
+licenses	.github/workflows/ci.yml	licenses
+fuzz (smoke)	.github/workflows/ci.yml	fuzz (smoke)
+SBOM	.github/workflows/ci.yml	SBOM
+coverage	.github/workflows/ci.yml	coverage
+api compatibility	.github/workflows/ci.yml	api compatibility
+govulncheck	.github/workflows/security.yml	govulncheck
+gitleaks	.github/workflows/security.yml	gitleaks
+zizmor	.github/workflows/security.yml	zizmor
+commitlint	.github/workflows/commitlint.yml	commitlint
+rebased	.github/workflows/commitlint.yml	rebased
+gremlins (changed packages)	.github/workflows/mutation.yml	gremlins (changed packages)
+benchmarks	.github/workflows/bench.yml	benchmarks
+policy	-	-
