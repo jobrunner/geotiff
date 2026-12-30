@@ -29,7 +29,8 @@
 #
 # Calibration (2026-12-05, after the move to b.Loop): five A/A runs of main
 # 0a38bb1 on ubuntu-latest (10 rounds of 200ms per side; runners with AMD
-# EPYC 9V45 and 7763, so the noise depends on the runner assigned):
+# EPYC 9V45 (two runs), 7763 and 9V74 and Intel Xeon Platinum 8573C, so the
+# noise depends on the runner assigned):
 #   - allocs/op was constant in all 100 rounds per side for 21 of 23
 #     benchmarks, including BenchmarkRender (22) and
 #     BenchmarkReadWindowLatency (189). BenchmarkOpenRemote reported 388 or
@@ -61,6 +62,16 @@
 #     BenchmarkSampleUncachedLERCMask.
 #   - alpha 0.01 also gives no A/A failure, but needs 50 % for three
 #     benchmarks.
+#   - The p-values are approximate. The rounds are paired and run in a
+#     fixed order, base before head (scripts/bench-compare.sh), so the
+#     samples are not independent and identically distributed as the test
+#     assumes. A systematic order bias, such as the 2.5 % shift of lerc
+#     bluemarble above, can therefore be significant in an A/A run; the
+#     minimum effect absorbs it. Alternating the order (ABBA) or a paired
+#     test of the per-round ratios is a possible follow-up.
+#   - The calibration is in-sample: the minimum effect was chosen on the
+#     same 110 A/A comparisons (5 runs, 22 benchmarks) that
+#     TestTimeVerdictAA pins. Five A/A runs after the merge validate it.
 #
 # A calibration run is started with
 #   gh workflow run bench.yml --ref main -f base=HEAD
