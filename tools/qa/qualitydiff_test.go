@@ -57,6 +57,20 @@ func TestQualityDiff(t *testing.T) {
 			wantReasons: []string{"time_blocking_disabled"}, wantDetails: []string{"time-blocking true -> false"}, wantNeedAuth: []bool{true}},
 		{name: "time blocking enabled", path: ben, base: "time-blocking false\n", head: "time-blocking true\n",
 			wantReasons: []string{"time_blocking_enabled"}, wantDetails: []string{"time-blocking false -> true"}, wantNeedAuth: []bool{false}},
+		{name: "time method changed", path: ben, base: "time-method tolerance\n", head: "time-method mann-whitney\ntime-alpha 0.05\ntime-min-rounds 10\n",
+			wantReasons:  []string{"time_method_changed", "tolerance_narrowed", "tolerance_narrowed"},
+			wantDetails:  []string{"time-method tolerance -> mann-whitney", "time-alpha 0 -> 0.05", "time-min-rounds 0 -> 10"},
+			wantNeedAuth: []bool{true, false, false}},
+		{name: "time method default", path: ben, base: "time-blocking true\n", head: "time-method tolerance\ntime-blocking true\n",
+			wantReasons: []string{"comment_only"}, wantDetails: []string{""}, wantNeedAuth: []bool{false}},
+		{name: "time alpha lowered", path: ben, base: mwBench("0.05", "5", "10"), head: mwBench("0.01", "5", "10"),
+			wantReasons: []string{"tolerance_widened"}, wantDetails: []string{"time-alpha 0.05 -> 0.01"}, wantNeedAuth: []bool{true}},
+		{name: "time alpha raised", path: ben, base: mwBench("0.01", "5", "10"), head: mwBench("0.05", "5", "10"),
+			wantReasons: []string{"tolerance_narrowed"}, wantDetails: []string{"time-alpha 0.01 -> 0.05"}, wantNeedAuth: []bool{false}},
+		{name: "time min effect widened", path: ben, base: mwBench("0.05", "5", "10"), head: mwBench("0.05", "8", "10"),
+			wantReasons: []string{"tolerance_widened"}, wantDetails: []string{"time-min-effect-pct 5 -> 8"}, wantNeedAuth: []bool{true}},
+		{name: "time min rounds lowered", path: ben, base: mwBench("0.05", "5", "10"), head: mwBench("0.05", "5", "5"),
+			wantReasons: []string{"tolerance_widened"}, wantDetails: []string{"time-min-rounds 10 -> 5"}, wantNeedAuth: []bool{true}},
 		{name: "comment only", path: mut, base: "# a\ncodec 82 70\n", head: "# b\ncodec 82 70\n",
 			wantReasons: []string{"comment_only"}, wantDetails: []string{""}, wantNeedAuth: []bool{false}},
 		{name: "comment only bench", path: ben, base: "# a\nexclude x\n", head: "exclude x\n",
@@ -99,6 +113,12 @@ func TestQualityDiff(t *testing.T) {
 			}
 		})
 	}
+}
+
+// mwBench returns a bench.txt with the significance test and the given
+// time-alpha, time-min-effect-pct and time-min-rounds.
+func mwBench(alpha, effect, rounds string) string {
+	return "time-method mann-whitney\ntime-alpha " + alpha + "\ntime-min-effect-pct " + effect + "\ntime-min-rounds " + rounds + "\n"
 }
 
 func TestQualityDiffErrors(t *testing.T) {
