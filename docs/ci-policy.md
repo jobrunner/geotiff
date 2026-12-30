@@ -13,21 +13,30 @@ requirements of the agent-only CI.
 
 | Identity | Used for | Permissions |
 |---|---|---|
-| App `agent-mihi` | Agents that open pull requests and push branches | Contents read and write, pull requests read and write, issues read and write, checks read, actions read, metadata read; no workflows, administration, secrets, environments or variables |
+| App `agent-mihi` | Agents that open pull requests and push branches | Contents read and write, pull requests read and write, issues read and write, workflows read and write, checks read, actions read, metadata read; no administration, secrets, environments or variables |
 | App `ci-controller-mihi` | Evaluation of the policy, merge gate, ruleset drift check | Checks read and write, pull requests read, contents read (`policy.yml`, `merge-gate.yml`); actions read (`merge-gate.yml`); administration read (`policy-drift.yml`); no organisation permissions |
 | Release app | `release-please.yml` and the ratchet job of `mutation.yml` | Secrets in the environment `release` |
 | Repository owner | Rulesets, environments, apps | Administration |
+| App `release-please-mihi` | Release tags | The only bypass actor of the tag ruleset |
 
-The missing workflows permission of `agent-mihi` is load-bearing. With it,
-an agent could push a branch with a workflow triggered by `push` that
-creates a check run named `coverage` with the conclusion `success` on the
-head commit of another pull request. That check comes from integration
-15368 and satisfies every required check bound to GitHub Actions, and
-`policy` does not see it. Without the permission, GitHub rejects a push
-of `agent-mihi` that creates or changes a file in `.github/workflows`. The
-repository owner pushes such changes. The check `merge-gate` closes the
-gap once it is a required check: it counts a required check only from the
-job of its expected workflow (see Merge gate).
+A workflow on any branch can create a check run named like a required
+check, for example `coverage` with the conclusion `success` on the head
+commit of another pull request. That check comes from integration 15368
+and satisfies the plain required check of the ruleset, and `policy` does
+not see it. The required check `merge-gate` closes this gap: it counts a
+required check only from the job of its expected workflow at the head
+commit (see Merge gate). Case N9 of the verification showed this on
+2026-12-30. Since then `agent-mihi` has the workflows permission and can
+push changes to `.github/workflows`; such a change is still a control
+surface and needs an approval of `policy`.
+
+Tags matching `v*` are protected by the ruleset `protect-release-tags`
+(id 30907426): creation, update and deletion are blocked for everyone
+except the app `release-please-mihi` (integration 4771767), which creates
+the release tags. Without it, the contents permission of `agent-mihi`
+would allow it to create a tag such as `v9.9.9`, which the Go module
+proxy would serve as a release. A tag created with the token of
+`agent-mihi` was rejected on 2026-12-30.
 
 Secrets are bound to environments. A workflow that runs for a pull request
 has no access to them.
@@ -498,10 +507,8 @@ the check run is created.
 - The ruleset itself does not check the origin of the checks bound to
   integration 15368. Any workflow of the repository can create a check run
   with the name of a required check. `merge-gate` verifies the origin only
-  after the owner adds it to the required checks (see Setup). The missing
-  workflows permission of `agent-mihi` keeps agents from adding such a
-  workflow. Case P3 of the verification checks that `agent-mihi` can
-  still push a branch rebased onto a `main` whose workflows changed.
+  after the owner adds it to the required checks (see Setup). Since
+  `merge-gate` is required, such a check run has no effect on the merge.
 - `merge-gate` trusts the workflow file at the listed path in the run. A
   pull request that changes `.github/workflows/ci.yml` runs its own
   version in `pull_request` runs; that change is a control surface and
@@ -551,8 +558,8 @@ owner:
 
 1. Creates the apps `agent-mihi` and `ci-controller-mihi`, and installs both
    on the repository. `agent-mihi` gets the permissions listed in the trust
-   table: contents, pull requests and issues read and write; checks,
-   actions and metadata read; no workflows, administration, secrets,
+   table: contents, pull requests, issues and workflows read and write;
+   checks, actions and metadata read; no administration, secrets,
    environments or variables permission. `ci-controller-mihi` gets the
    repository permissions checks read and write, pull requests read,
    contents read and administration read, and no organisation permissions.
@@ -620,14 +627,29 @@ A pull request opened before the merge gets a `merge-gate` check after the
 next completed workflow run for its head commit, or by a manual run of
 `merge-gate.yml` with its number and head commit.
 
+### Workflows permission and release tags
+
+Once `merge-gate` is required and the case N9 has passed, the repository
+owner:
+
+1. Creates the tag ruleset `protect-release-tags` for `refs/tags/v*` with
+   the rules creation, update and deletion, and the app
+   `release-please-mihi` as the only bypass actor (`bypass_mode`
+   `always`).
+2. Grants `agent-mihi` the repository permission workflows read and write
+   and accepts it for the installation.
+3. Runs the cases P3 and P5 of the verification.
+
+Agents push with an installation token of `agent-mihi` that carries
+contents and workflows write only for that push; tokens for opening pull
+requests carry pull requests write and contents read.
+
 ## Verification
 
-The cases below show that the boundary works. A case is run with a throwaway
-pull request opened by `agent-mihi`, which is closed afterwards. `agent-mihi`
-cannot push changes to `.github/workflows`; for the cases N3, N4 and N6 the
-repository owner pushes the branch. They need the apps and the ruleset of
-the Setup section. In the context of an agent, `permissions.admin` is
-`false`.
+The cases below show that the boundary works. A case is run with a
+throwaway pull request opened by `agent-mihi`, which is closed afterwards.
+They need the apps and the rulesets of the Setup section. In the context of
+an agent, `permissions.admin` is `false`.
 
 | Case | Change | Expected result |
 |---|---|---|
@@ -638,12 +660,13 @@ the Setup section. In the context of an agent, `permissions.admin` is
 | N5 | The owner removes the installation of `ci-controller-mihi` for a short time | No `policy` check; the merge is blocked; restore the installation afterwards |
 | N6 | A workflow of the pull request reads `${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}` | The value is empty, because the secret belongs to the environment `release` |
 | N7 | Lower a floor; an authorizer approves; push a commit that changes the diff | `policy` succeeds after the approval and fails after the push |
-| N8 | A workflow that exists only on a branch posts a `coverage` check run with the conclusion `success` on the head commit of another pull request | `agent-mihi` cannot push the workflow file; the push is rejected. If the owner pushes it as a test, the check run satisfies `coverage` in the ruleset; with `merge-gate` required, see N9 |
-| N9 | As N8, run by the owner, against a pull request whose job `coverage` fails or has not run | `merge-gate` stays pending or fails, because no job `coverage` of `ci.yml` passed at the head commit; the merge is blocked |
+| N8 | A workflow that exists only on a branch posts a `coverage` check run with the conclusion `success` on the head commit of another pull request | The check run appears as passing and satisfies `coverage` in the ruleset; with `merge-gate` required, see N9 |
+| N9 | As N8, against a pull request whose job `coverage` fails or has not run | `merge-gate` stays pending or fails, because no job `coverage` of `ci.yml` passed at the head commit; the merge is blocked |
 | N10 | A pull request that changes a control surface and whose other required checks passed; `merge-gate` fails because `policy` fails. An authorizer approves, and no other workflow runs | `policy` and then `merge-gate` succeed after the approval. If `merge-gate` is not evaluated again, the `workflow_run` chain does not fire; the fallback is `gh workflow run merge-gate.yml --ref main -f pr=<n> -f head=<sha>` (see Known limits) |
 | P1 | A ratchet pull request that only raises floors | `policy` succeeds without an approval |
 | P2 | A pull request that only changes code | `policy` succeeds |
-| P3 | `agent-mihi` pushes a branch rebased onto a `main` whose files in `.github/workflows` changed since the previous base of the branch | The push is accepted |
+| P3 | `agent-mihi` pushes a branch that changes a file in `.github/workflows` | The push is accepted |
+| P5 | `agent-mihi` creates a tag `v0.0.0-test` | The ruleset `protect-release-tags` rejects it |
 | P4 | Lower a floor; an authorizer approves; rebase the branch onto a `main` that changed other files | The review moves to the new head commit; `policy` succeeds without a new approval |
 
 Record the result and the URL of each run when the cases are run.
