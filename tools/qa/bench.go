@@ -26,6 +26,105 @@ type BenchConfig struct {
 	TimeTolerancePct  float64
 	TimeBlocking      bool
 	Exclude           []string
+	// TimeMethod selects the ns/op check: "tolerance" (also when empty)
+	// compares the medians with TimeTolerancePct; "mann-whitney" fails a
+	// benchmark when its rise is significant at the family-wise level
+	// TimeAlpha (Holm over all compared, non-excluded benchmarks) and the
+	// median ratio exceeds 1 + TimeMinEffectPct/100. TimeMinRounds is the
+	// least number of rounds per side the significance test accepts.
+	TimeMethod       string
+	TimeAlpha        float64
+	TimeMinEffectPct float64
+	TimeMinRounds    int
+}
+
+// Time methods of BenchConfig.
+const (
+	timeTolerance   = "tolerance"
+	timeMannWhitney = "mann-whitney"
+)
+
+// Reasons of a TimeVerdict.
+const (
+	verdictRegression    = "regression"
+	verdictSmall         = "significant, below min effect"
+	verdictInsignificant = "above min effect, not significant"
+	verdictOK            = "ok"
+)
+
+// TimeVerdict is the significance-test result of one benchmark: Ratio is
+// the head median of ns/op divided by the base median, P the one-sided
+// Mann-Whitney p-value for "head slower", PAdj that value after the Holm
+// adjustment. Fail is set when PAdj < TimeAlpha and Ratio > 1 +
+// TimeMinEffectPct/100; Reason names the outcome for the report.
+type TimeVerdict struct {
+	Name           string
+	Ratio, P, PAdj float64
+	Fail           bool
+	Reason         string
+}
+
+// TimeVerdicts tests the ns/op samples of every benchmark present on both
+// sides and not excluded, sorted by name. The Holm family consists of
+// exactly these benchmarks. It returns an error when a side of such a
+// benchmark has fewer than cfg.TimeMinRounds samples or its base median
+// is not positive.
+//
+// The p-values are approximate. scripts/bench-compare.sh runs the rounds
+// in pairs and in a fixed order (base before head in every round), so the
+// samples are neither independent nor identically distributed as the
+// Mann-Whitney test assumes: a drift of the machine within a round, or a
+// cost of running first, shifts one side systematically. Such an order
+// bias can be significant in an A/A run (2.5 % for lerc bluemarble in
+// testdata/bench/aa); the minimum effect absorbs it. Alternating the order
+// (ABBA) or a paired test of the per-round ratios would address it
+// directly and is left as a follow-up.
+func TimeVerdicts(base, head map[string][]Sample, cfg BenchConfig) ([]TimeVerdict, error) {
+	var out []TimeVerdict
+	var ps []float64
+	for _, n := range slices.Sorted(maps.Keys(base)) {
+		bs, hs := base[n], head[n]
+		if len(hs) == 0 || slices.Contains(cfg.Exclude, n) {
+			continue
+		}
+		if len(bs) < cfg.TimeMinRounds || len(hs) < cfg.TimeMinRounds {
+			return nil, fmt.Errorf("%s: %d base and %d head rounds, time-min-rounds is %d", n, len(bs), len(hs), cfg.TimeMinRounds)
+		}
+		bm := median(bs, ns)
+		if !(bm > 0) {
+			return nil, fmt.Errorf("%s: base median of ns/op is %g", n, bm)
+		}
+		bv, hv := values(bs, ns), values(hs, ns)
+		_, p := MannWhitneyGreater(hv, bv)
+		out = append(out, TimeVerdict{Name: n, Ratio: median(hs, ns) / bm, P: p})
+		ps = append(ps, p)
+	}
+	threshold := 1 + cfg.TimeMinEffectPct/100
+	for i, pa := range Holm(ps) {
+		v := &out[i]
+		v.PAdj = pa
+		significant, large := pa < cfg.TimeAlpha, v.Ratio > threshold
+		v.Fail = significant && large
+		switch {
+		case v.Fail:
+			v.Reason = verdictRegression
+		case significant:
+			v.Reason = verdictSmall
+		case large:
+			v.Reason = verdictInsignificant
+		default:
+			v.Reason = verdictOK
+		}
+	}
+	return out, nil
+}
+
+func values(samples []Sample, field func(Sample) float64) []float64 {
+	v := make([]float64, len(samples))
+	for i, s := range samples {
+		v[i] = field(s)
+	}
+	return v
 }
 
 var procsSuffix = regexp.MustCompile(`-\d+$`)
@@ -72,10 +171,7 @@ func parseBench(r io.Reader) (map[string][]Sample, error) {
 }
 
 func median(samples []Sample, field func(Sample) float64) float64 {
-	v := make([]float64, len(samples))
-	for i, s := range samples {
-		v[i] = field(s)
-	}
+	v := values(samples, field)
 	slices.Sort(v)
 	n := len(v)
 	if n%2 == 1 {
@@ -98,13 +194,32 @@ func allocs(s Sample) float64  { return s.AllocsPerOp }
 
 // compareBench compares the head samples of each benchmark with the base
 // samples. allocs/op must not rise (maximum over the samples); B/op must
-// not rise by more than BytesTolerancePct (medians); ns/op is reported and
-// fails only with TimeBlocking when it rises by more than TimeTolerancePct
-// (medians). Excluded benchmarks and benchmarks present on one side only
-// are reported, never failed.
-func compareBench(base, head map[string][]Sample, cfg BenchConfig) (report string, failures []string) {
+// not rise by more than BytesTolerancePct (medians). ns/op is checked by
+// TimeMethod (see BenchConfig) and fails only with TimeBlocking; with
+// "tolerance", it fails when the median rises by more than
+// TimeTolerancePct. Excluded benchmarks and benchmarks present on one side
+// only are reported, never failed. The error reports too few rounds for
+// the significance test (only while TimeBlocking is set) and a base median
+// of ns/op that is not positive.
+func compareBench(base, head map[string][]Sample, cfg BenchConfig) (report string, failures []string, err error) {
+	mw := cfg.TimeMethod == timeMannWhitney
+	verdicts := map[string]TimeVerdict{}
+	if mw {
+		// A report-only time gate must not stop the job for too few rounds.
+		vcfg := cfg
+		if !cfg.TimeBlocking {
+			vcfg.TimeMinRounds = 0
+		}
+		vs, err := TimeVerdicts(base, head, vcfg)
+		if err != nil {
+			return "", nil, err
+		}
+		for _, v := range vs {
+			verdicts[v.Name] = v
+		}
+	}
 	var b strings.Builder
-	b.WriteString("| benchmark | ns/op | B/op | allocs/op |\n|---|---:|---:|---:|\n")
+	b.WriteString("| benchmark | ns/op | p (Holm) | verdict | B/op | allocs/op |\n|---|---:|---:|---|---:|---:|\n")
 	names := slices.Sorted(maps.Keys(base))
 	for n := range maps.Keys(head) {
 		if _, ok := base[n]; !ok {
@@ -116,18 +231,32 @@ func compareBench(base, head map[string][]Sample, cfg BenchConfig) (report strin
 		bs, hs := base[n], head[n]
 		switch {
 		case len(bs) == 0:
-			fmt.Fprintf(&b, "| %s | new | | |\n", n)
+			fmt.Fprintf(&b, "| %s | new | | | | |\n", n)
 			continue
 		case len(hs) == 0:
-			fmt.Fprintf(&b, "| %s | removed | | |\n", n)
+			fmt.Fprintf(&b, "| %s | removed | | | | |\n", n)
 			continue
 		}
 		bt, ht := median(bs, ns), median(hs, ns)
 		bb, hb := median(bs, bytesOf), median(hs, bytesOf)
 		ba, ha := maxOf(bs, allocs), maxOf(hs, allocs)
 		dt := 100 * (ht/bt - 1)
-		fmt.Fprintf(&b, "| %s | %.4g → %.4g (%+.1f %%) | %.0f → %.0f | %.0f → %.0f |\n", n, bt, ht, dt, bb, hb, ba, ha)
-		if slices.Contains(cfg.Exclude, n) {
+		excluded := slices.Contains(cfg.Exclude, n)
+		// Compared like B/op, against the scaled base: dt carries rounding
+		// errors (a rise of exactly 12 % gives 12.000000000000014).
+		overTolerance := ht > bt*(1+cfg.TimeTolerancePct/100)
+		pCol, verdict := "–", verdictOK
+		v, tested := verdicts[n]
+		switch {
+		case excluded:
+			verdict = "excluded"
+		case tested:
+			pCol, verdict = fmt.Sprintf("%.2g", v.PAdj), v.Reason
+		case overTolerance:
+			verdict = "above tolerance"
+		}
+		fmt.Fprintf(&b, "| %s | %.4g → %.4g (%+.1f %%) | %s | %s | %.0f → %.0f | %.0f → %.0f |\n", n, bt, ht, dt, pCol, verdict, bb, hb, ba, ha)
+		if excluded {
 			continue
 		}
 		if ha > ba {
@@ -136,13 +265,15 @@ func compareBench(base, head map[string][]Sample, cfg BenchConfig) (report strin
 		if hb > bb*(1+cfg.BytesTolerancePct/100) {
 			failures = append(failures, fmt.Sprintf("%s: B/op %.0f → %.0f (more than %.1f %%)", n, bb, hb, cfg.BytesTolerancePct))
 		}
-		// Compared like B/op, against the scaled base: dt carries rounding
-		// errors (a rise of exactly 12 % gives 12.000000000000014).
-		if cfg.TimeBlocking && ht > bt*(1+cfg.TimeTolerancePct/100) {
+		switch {
+		case !cfg.TimeBlocking:
+		case mw && v.Fail:
+			failures = append(failures, fmt.Sprintf("%s: ns/op %+.1f %% (p (Holm) %.2g below %g, more than %.1f %%)", n, dt, v.PAdj, cfg.TimeAlpha, cfg.TimeMinEffectPct))
+		case !mw && overTolerance:
 			failures = append(failures, fmt.Sprintf("%s: ns/op %+.1f %% (more than %.1f %%)", n, dt, cfg.TimeTolerancePct))
 		}
 	}
-	return b.String(), failures
+	return b.String(), failures, nil
 }
 
 // readBenchConfig reads "key value" lines; "exclude" may repeat.
@@ -178,6 +309,23 @@ func parseBenchConfig(name string, r io.Reader) (BenchConfig, error) {
 			cfg.TimeTolerancePct, err = parseTolerance(v)
 		case "time-blocking":
 			cfg.TimeBlocking, err = strconv.ParseBool(v)
+		case "time-method":
+			cfg.TimeMethod = v
+			if v != timeTolerance && v != timeMannWhitney {
+				err = fmt.Errorf("time-method %q is neither %s nor %s", v, timeTolerance, timeMannWhitney)
+			}
+		case "time-alpha":
+			cfg.TimeAlpha, err = strconv.ParseFloat(v, 64)
+			if err == nil && !(cfg.TimeAlpha > 0 && cfg.TimeAlpha < 1) {
+				err = fmt.Errorf("time-alpha %s is not between 0 and 1", v)
+			}
+		case "time-min-effect-pct":
+			cfg.TimeMinEffectPct, err = parseTolerance(v)
+		case "time-min-rounds":
+			cfg.TimeMinRounds, err = strconv.Atoi(v)
+			if err == nil && cfg.TimeMinRounds < 1 {
+				err = fmt.Errorf("time-min-rounds %s is not positive", v)
+			}
 		case "exclude":
 			cfg.Exclude = append(cfg.Exclude, v)
 		default:
@@ -186,6 +334,11 @@ func parseBenchConfig(name string, r io.Reader) (BenchConfig, error) {
 		if err != nil {
 			return cfg, fmt.Errorf("%s:%d: %w", name, n+1, err)
 		}
+	}
+	// Without these two keys the significance test would never fail
+	// (alpha 0) or accept a single round.
+	if cfg.TimeMethod == timeMannWhitney && (cfg.TimeAlpha == 0 || cfg.TimeMinRounds == 0) {
+		return cfg, fmt.Errorf("%s: time-method %s needs time-alpha and time-min-rounds", name, timeMannWhitney)
 	}
 	return cfg, nil
 }
@@ -234,7 +387,10 @@ func runBench(args []string) error {
 			return fmt.Errorf("%s holds no benchmark results", p)
 		}
 	}
-	report, fails := compareBench(sides[0], sides[1], cfg)
+	report, fails, err := compareBench(sides[0], sides[1], cfg)
+	if err != nil {
+		return err
+	}
 	fmt.Print(report)
 	for _, msg := range fails {
 		fmt.Println("FAIL", msg)

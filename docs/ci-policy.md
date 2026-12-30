@@ -112,11 +112,20 @@ The files in `.github/quality` of kind `quality` (`coverage.txt`,
 | Tolerance narrowed | `tolerance_narrowed` | No |
 | Time gate made non-blocking | `time_blocking_disabled` | Yes |
 | Time gate made blocking | `time_blocking_enabled` | No |
+| Time method changed | `time_method_changed` | Yes |
 | Exclusion added | `exclusion_added` | Yes |
 | Exclusion removed | `exclusion_removed` | No |
 
-The tolerances and the time gate belong to `bench.txt`. The ratchet pull
+The tolerances and the time gate belong to `bench.txt`. For the
+significance test, a higher `time-min-effect-pct` and a lower `time-alpha`
+or `time-min-rounds` count as a widened tolerance, the opposite as a
+narrowed one. The ratchet pull
 requests of the weekly mutation run only raise floors and need no approval.
+
+The evaluator runs `qa` from `main` and rejects keys it does not know, so
+that a pull request cannot smuggle in a setting the evaluator ignores. A
+change of the format of a quality file therefore takes two pull requests:
+first the evaluator (`tools/qa`), then the file.
 
 ### Fixtures
 

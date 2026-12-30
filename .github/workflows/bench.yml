@@ -2,9 +2,10 @@
 # benchmarks of the base commit and of the pull request in turns on the same
 # runner and compares them against the tolerances in
 # .github/quality/bench.txt. A rise of allocs/op always fails; B/op fails
-# above its tolerance; ns/op fails above its tolerance only when
-# time-blocking is true there. Absolute timings are never stored: they
-# depend on the runner.
+# above its tolerance; ns/op fails only when time-blocking is true there,
+# with time-method mann-whitney when the rise is significant after the Holm
+# adjustment and larger than the minimum effect. Absolute timings are never
+# stored: they depend on the runner.
 #
 # A calibration run compares a ref with any base, by default with itself
 # (an A/A run, which shows the noise of the runner):

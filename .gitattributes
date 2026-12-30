@@ -1,0 +1,3 @@
+# The A/A benchmark artifacts are kept verbatim, including the trailing
+# spaces of their cpu: lines.
+tools/qa/testdata/bench/aa/** -whitespace

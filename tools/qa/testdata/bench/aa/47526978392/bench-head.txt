@@ -1,0 +1,480 @@
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkSampleCached-4                 	 4317178	        51.97 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleCachedParallel-4         	 4203106	        50.20 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleLonLat-4                 	  633942	       333.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSampleUncached-4               	    6368	     39259 ns/op	   25032 B/op	       8 allocs/op
+BenchmarkOpenRemote-4                   	     980	    242286 ns/op	  164095 B/op	     389 allocs/op
+BenchmarkSampleUncachedLERCMask-4       	   26781	      8899 ns/op	   13192 B/op	      21 allocs/op
+BenchmarkSampleUncachedLERCAllValid-4   	   49556	      5491 ns/op	    4519 B/op	      20 allocs/op
+BenchmarkSampleUncachedLERCZSTD-4       	   31936	      6709 ns/op	    4760 B/op	      21 allocs/op
+BenchmarkReadWindowCached-4             	     696	    342941 ns/op	  114396 B/op	      60 allocs/op
+BenchmarkReadWindowUncached-4           	     352	    782251 ns/op	  498698 B/op	     210 allocs/op
+BenchmarkReadWindowLERCMask-4           	   25759	      9654 ns/op	    3760 B/op	      15 allocs/op
+BenchmarkReadWindowLatency-4            	      50	   5310958 ns/op	  284349 B/op	     189 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/crs
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkFromWGS84UTM-4           	 1000000	       234.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84LAEA-4          	 3267578	        74.14 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84GaussKruger-4   	  699580	       353.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkToWGS84UTM-4             	  713820	       356.8 ns/op	       0 B/op	       0 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/internal/ccitt
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecodeG4-4   	     130	   1806477 ns/op	 572.54 MB/s	   41001 B/op	       1 allocs/op
+BenchmarkDecodeG3-4   	     264	    949374 ns/op	 250.95 MB/s	   14336 B/op	       1 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/lerc
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecode/california_400_400_1_float.lerc2-4         	     291	    890014 ns/op	 198.26 MB/s	 1644875 B/op	      20 allocs/op
+BenchmarkDecode/bluemarble_256_256_3_byte.lerc2-4          	     189	   1298948 ns/op	  43.41 MB/s	  664186 B/op	      56 allocs/op
+BenchmarkDecode/v6_float64_d1_fpl_smooth.lerc2-4           	    2602	     90355 ns/op	  59.85 MB/s	   96688 B/op	      33 allocs/op
+BenchmarkDecode/v6_uint8_huff_geometric.lerc2-4            	    2301	    111458 ns/op	  56.10 MB/s	   51968 B/op	      17 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/tile
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkRender-4   	     186	   1285694 ns/op	  271168 B/op	      22 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkSampleCached-4                 	 4819496	        47.38 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleCachedParallel-4         	 5060341	        47.06 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleLonLat-4                 	  841333	       329.5 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSampleUncached-4               	    5456	     42838 ns/op	   25030 B/op	       8 allocs/op
+BenchmarkOpenRemote-4                   	     876	    328163 ns/op	  163333 B/op	     389 allocs/op
+BenchmarkSampleUncachedLERCMask-4       	   27086	      8631 ns/op	   13192 B/op	      21 allocs/op
+BenchmarkSampleUncachedLERCAllValid-4   	   48834	      5219 ns/op	    4518 B/op	      20 allocs/op
+BenchmarkSampleUncachedLERCZSTD-4       	   38368	      6521 ns/op	    4755 B/op	      21 allocs/op
+BenchmarkReadWindowCached-4             	     733	    318581 ns/op	  114397 B/op	      60 allocs/op
+BenchmarkReadWindowUncached-4           	     282	    723460 ns/op	  499217 B/op	     212 allocs/op
+BenchmarkReadWindowLERCMask-4           	   28477	      8359 ns/op	    3760 B/op	      15 allocs/op
+BenchmarkReadWindowLatency-4            	      51	   5066348 ns/op	  284318 B/op	     189 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/crs
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkFromWGS84UTM-4           	 1000000	       230.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84LAEA-4          	 3115820	        72.02 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84GaussKruger-4   	  621358	       359.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkToWGS84UTM-4             	  748411	       355.7 ns/op	       0 B/op	       0 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/internal/ccitt
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecodeG4-4   	     124	   1918270 ns/op	 539.17 MB/s	   40960 B/op	       1 allocs/op
+BenchmarkDecodeG3-4   	     242	    996124 ns/op	 239.17 MB/s	   14336 B/op	       1 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/lerc
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecode/california_400_400_1_float.lerc2-4         	     258	   1019595 ns/op	 173.06 MB/s	 1644861 B/op	      20 allocs/op
+BenchmarkDecode/bluemarble_256_256_3_byte.lerc2-4          	     192	   1201856 ns/op	  46.92 MB/s	  664186 B/op	      56 allocs/op
+BenchmarkDecode/v6_float64_d1_fpl_smooth.lerc2-4           	    2781	     76157 ns/op	  71.01 MB/s	   96688 B/op	      33 allocs/op
+BenchmarkDecode/v6_uint8_huff_geometric.lerc2-4            	    2568	     98533 ns/op	  63.46 MB/s	   51968 B/op	      17 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/tile
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkRender-4   	     190	   1275781 ns/op	  271138 B/op	      22 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkSampleCached-4                 	 4318221	        56.34 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleCachedParallel-4         	 5109960	        48.90 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleLonLat-4                 	  737658	       328.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSampleUncached-4               	    6114	     37785 ns/op	   25048 B/op	       8 allocs/op
+BenchmarkOpenRemote-4                   	    1213	    225932 ns/op	  163540 B/op	     389 allocs/op
+BenchmarkSampleUncachedLERCMask-4       	   33925	      7398 ns/op	   13192 B/op	      21 allocs/op
+BenchmarkSampleUncachedLERCAllValid-4   	   49743	      4830 ns/op	    4519 B/op	      20 allocs/op
+BenchmarkSampleUncachedLERCZSTD-4       	   37063	      7371 ns/op	    4758 B/op	      21 allocs/op
+BenchmarkReadWindowCached-4             	     692	    317822 ns/op	  114405 B/op	      60 allocs/op
+BenchmarkReadWindowUncached-4           	     342	    691554 ns/op	  498997 B/op	     211 allocs/op
+BenchmarkReadWindowLERCMask-4           	   26208	      9135 ns/op	    3760 B/op	      15 allocs/op
+BenchmarkReadWindowLatency-4            	      50	   4961836 ns/op	  284290 B/op	     189 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/crs
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkFromWGS84UTM-4           	  874702	       249.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84LAEA-4          	 3437518	        70.63 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84GaussKruger-4   	  515553	       388.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkToWGS84UTM-4             	  609956	       381.3 ns/op	       0 B/op	       0 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/internal/ccitt
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecodeG4-4   	     122	   1944594 ns/op	 531.88 MB/s	   41047 B/op	       1 allocs/op
+BenchmarkDecodeG3-4   	     252	    982310 ns/op	 242.54 MB/s	   14336 B/op	       1 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/lerc
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecode/california_400_400_1_float.lerc2-4         	     248	    941622 ns/op	 187.39 MB/s	 1644881 B/op	      20 allocs/op
+BenchmarkDecode/bluemarble_256_256_3_byte.lerc2-4          	     193	   1230590 ns/op	  45.82 MB/s	  664188 B/op	      56 allocs/op
+BenchmarkDecode/v6_float64_d1_fpl_smooth.lerc2-4           	    3309	     82342 ns/op	  65.68 MB/s	   96688 B/op	      33 allocs/op
+BenchmarkDecode/v6_uint8_huff_geometric.lerc2-4            	    2247	    111592 ns/op	  56.03 MB/s	   51968 B/op	      17 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/tile
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkRender-4   	     178	   1345810 ns/op	  271176 B/op	      22 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkSampleCached-4                 	 4216478	        53.56 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleCachedParallel-4         	 5588846	        46.41 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleLonLat-4                 	  783687	       316.5 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSampleUncached-4               	    7353	     34855 ns/op	   25059 B/op	       8 allocs/op
+BenchmarkOpenRemote-4                   	    1345	    198468 ns/op	  163870 B/op	     389 allocs/op
+BenchmarkSampleUncachedLERCMask-4       	   33439	      8141 ns/op	   13192 B/op	      21 allocs/op
+BenchmarkSampleUncachedLERCAllValid-4   	   45913	      5031 ns/op	    4521 B/op	      20 allocs/op
+BenchmarkSampleUncachedLERCZSTD-4       	   34944	      6409 ns/op	    4756 B/op	      21 allocs/op
+BenchmarkReadWindowCached-4             	     777	    295620 ns/op	  114409 B/op	      60 allocs/op
+BenchmarkReadWindowUncached-4           	     271	    866302 ns/op	  503484 B/op	     220 allocs/op
+BenchmarkReadWindowLERCMask-4           	   24393	      8808 ns/op	    3760 B/op	      15 allocs/op
+BenchmarkReadWindowLatency-4            	      49	   4931204 ns/op	  284487 B/op	     189 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/crs
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkFromWGS84UTM-4           	 1000000	       220.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84LAEA-4          	 3630951	        66.21 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84GaussKruger-4   	  682940	       352.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkToWGS84UTM-4             	  734388	       357.3 ns/op	       0 B/op	       0 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/internal/ccitt
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecodeG4-4   	     140	   1720857 ns/op	 601.03 MB/s	   40998 B/op	       1 allocs/op
+BenchmarkDecodeG3-4   	     259	    950619 ns/op	 250.62 MB/s	   14336 B/op	       1 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/lerc
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecode/california_400_400_1_float.lerc2-4         	     205	   1003859 ns/op	 175.77 MB/s	 1644894 B/op	      20 allocs/op
+BenchmarkDecode/bluemarble_256_256_3_byte.lerc2-4          	     216	   1150186 ns/op	  49.03 MB/s	  664187 B/op	      56 allocs/op
+BenchmarkDecode/v6_float64_d1_fpl_smooth.lerc2-4           	    2911	     74779 ns/op	  72.32 MB/s	   96688 B/op	      33 allocs/op
+BenchmarkDecode/v6_uint8_huff_geometric.lerc2-4            	    2398	    101772 ns/op	  61.44 MB/s	   51968 B/op	      17 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/tile
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkRender-4   	     193	   1239827 ns/op	  271164 B/op	      22 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkSampleCached-4                 	 4854367	        49.48 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleCachedParallel-4         	 5121430	        45.60 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleLonLat-4                 	  814898	       306.0 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSampleUncached-4               	    7202	     34455 ns/op	   25046 B/op	       8 allocs/op
+BenchmarkOpenRemote-4                   	    1510	    189757 ns/op	  163015 B/op	     389 allocs/op
+BenchmarkSampleUncachedLERCMask-4       	   34735	      6738 ns/op	   13192 B/op	      21 allocs/op
+BenchmarkSampleUncachedLERCAllValid-4   	   57158	      4293 ns/op	    4518 B/op	      20 allocs/op
+BenchmarkSampleUncachedLERCZSTD-4       	   45582	      5240 ns/op	    4756 B/op	      21 allocs/op
+BenchmarkReadWindowCached-4             	     751	    319915 ns/op	  114399 B/op	      60 allocs/op
+BenchmarkReadWindowUncached-4           	     315	    725393 ns/op	  497826 B/op	     208 allocs/op
+BenchmarkReadWindowLERCMask-4           	   26852	      8659 ns/op	    3760 B/op	      15 allocs/op
+BenchmarkReadWindowLatency-4            	      40	   5712614 ns/op	  284293 B/op	     189 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/crs
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkFromWGS84UTM-4           	 1044974	       230.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84LAEA-4          	 3448839	        69.57 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84GaussKruger-4   	  625140	       392.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkToWGS84UTM-4             	  642970	       365.6 ns/op	       0 B/op	       0 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/internal/ccitt
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecodeG4-4   	     128	   1864445 ns/op	 554.74 MB/s	   40960 B/op	       1 allocs/op
+BenchmarkDecodeG3-4   	     256	    989464 ns/op	 240.78 MB/s	   14336 B/op	       1 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/lerc
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecode/california_400_400_1_float.lerc2-4         	     198	   1138277 ns/op	 155.02 MB/s	 1644839 B/op	      20 allocs/op
+BenchmarkDecode/bluemarble_256_256_3_byte.lerc2-4          	     189	   1246196 ns/op	  45.25 MB/s	  664186 B/op	      56 allocs/op
+BenchmarkDecode/v6_float64_d1_fpl_smooth.lerc2-4           	    2930	     86290 ns/op	  62.67 MB/s	   96690 B/op	      33 allocs/op
+BenchmarkDecode/v6_uint8_huff_geometric.lerc2-4            	    2196	    117838 ns/op	  53.06 MB/s	   51968 B/op	      17 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/tile
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkRender-4   	     169	   1394780 ns/op	  271149 B/op	      22 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkSampleCached-4                 	 4717957	        50.48 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleCachedParallel-4         	 5193043	        44.40 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleLonLat-4                 	  739652	       305.3 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSampleUncached-4               	    7566	     34026 ns/op	   25059 B/op	       8 allocs/op
+BenchmarkOpenRemote-4                   	    1454	    160718 ns/op	  164091 B/op	     389 allocs/op
+BenchmarkSampleUncachedLERCMask-4       	   35810	      7163 ns/op	   13192 B/op	      21 allocs/op
+BenchmarkSampleUncachedLERCAllValid-4   	   56634	      5122 ns/op	    4519 B/op	      20 allocs/op
+BenchmarkSampleUncachedLERCZSTD-4       	   48175	      5184 ns/op	    4763 B/op	      21 allocs/op
+BenchmarkReadWindowCached-4             	     841	    272807 ns/op	  114392 B/op	      60 allocs/op
+BenchmarkReadWindowUncached-4           	     406	    606603 ns/op	  498097 B/op	     210 allocs/op
+BenchmarkReadWindowLERCMask-4           	   28700	      8664 ns/op	    3760 B/op	      15 allocs/op
+BenchmarkReadWindowLatency-4            	      49	   4948202 ns/op	  284289 B/op	     189 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/crs
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkFromWGS84UTM-4           	 1000000	       233.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84LAEA-4          	 3404238	        71.81 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84GaussKruger-4   	  684541	       367.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkToWGS84UTM-4             	  696685	       365.2 ns/op	       0 B/op	       0 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/internal/ccitt
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecodeG4-4   	     124	   2012160 ns/op	 514.02 MB/s	   40961 B/op	       1 allocs/op
+BenchmarkDecodeG3-4   	     228	   1020080 ns/op	 233.56 MB/s	   14336 B/op	       1 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/lerc
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecode/california_400_400_1_float.lerc2-4         	     294	   1009165 ns/op	 174.85 MB/s	 1644858 B/op	      20 allocs/op
+BenchmarkDecode/bluemarble_256_256_3_byte.lerc2-4          	     189	   1233761 ns/op	  45.70 MB/s	  664189 B/op	      56 allocs/op
+BenchmarkDecode/v6_float64_d1_fpl_smooth.lerc2-4           	    3132	     75284 ns/op	  71.84 MB/s	   96688 B/op	      33 allocs/op
+BenchmarkDecode/v6_uint8_huff_geometric.lerc2-4            	    2404	    113892 ns/op	  54.90 MB/s	   51968 B/op	      17 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/tile
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkRender-4   	     186	   1253250 ns/op	  271138 B/op	      22 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkSampleCached-4                 	 4855174	        51.11 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleCachedParallel-4         	 5263256	        43.92 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleLonLat-4                 	  822232	       297.7 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSampleUncached-4               	    6820	     34111 ns/op	   25068 B/op	       8 allocs/op
+BenchmarkOpenRemote-4                   	    1568	    164582 ns/op	  164114 B/op	     389 allocs/op
+BenchmarkSampleUncachedLERCMask-4       	   35691	      7759 ns/op	   13192 B/op	      21 allocs/op
+BenchmarkSampleUncachedLERCAllValid-4   	   45222	      4944 ns/op	    4517 B/op	      20 allocs/op
+BenchmarkSampleUncachedLERCZSTD-4       	   46694	      5355 ns/op	    4749 B/op	      21 allocs/op
+BenchmarkReadWindowCached-4             	     820	    270092 ns/op	  114409 B/op	      60 allocs/op
+BenchmarkReadWindowUncached-4           	     326	    620737 ns/op	  497739 B/op	     210 allocs/op
+BenchmarkReadWindowLERCMask-4           	   28706	      8471 ns/op	    3760 B/op	      15 allocs/op
+BenchmarkReadWindowLatency-4            	      50	   4798072 ns/op	  284289 B/op	     189 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/crs
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkFromWGS84UTM-4           	 1000000	       222.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84LAEA-4          	 3586754	        65.77 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84GaussKruger-4   	  698708	       342.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkToWGS84UTM-4             	  728913	       333.2 ns/op	       0 B/op	       0 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/internal/ccitt
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecodeG4-4   	     128	   1863570 ns/op	 555.00 MB/s	   40960 B/op	       1 allocs/op
+BenchmarkDecodeG3-4   	     238	    972713 ns/op	 244.93 MB/s	   14336 B/op	       1 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/lerc
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecode/california_400_400_1_float.lerc2-4         	     276	    840707 ns/op	 209.88 MB/s	 1644877 B/op	      20 allocs/op
+BenchmarkDecode/bluemarble_256_256_3_byte.lerc2-4          	     225	   1075988 ns/op	  52.41 MB/s	  664186 B/op	      56 allocs/op
+BenchmarkDecode/v6_float64_d1_fpl_smooth.lerc2-4           	    3673	     70127 ns/op	  77.12 MB/s	   96688 B/op	      33 allocs/op
+BenchmarkDecode/v6_uint8_huff_geometric.lerc2-4            	    2331	     98735 ns/op	  63.33 MB/s	   51968 B/op	      17 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/tile
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkRender-4   	     200	   1237372 ns/op	  271160 B/op	      22 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkSampleCached-4                 	 4969352	        49.26 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleCachedParallel-4         	 5617928	        46.02 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleLonLat-4                 	  817633	       295.8 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSampleUncached-4               	    7124	     32864 ns/op	   25028 B/op	       8 allocs/op
+BenchmarkOpenRemote-4                   	    1478	    162606 ns/op	  163771 B/op	     389 allocs/op
+BenchmarkSampleUncachedLERCMask-4       	   30865	      6958 ns/op	   13192 B/op	      21 allocs/op
+BenchmarkSampleUncachedLERCAllValid-4   	   59493	      4116 ns/op	    4520 B/op	      20 allocs/op
+BenchmarkSampleUncachedLERCZSTD-4       	   45130	      5227 ns/op	    4760 B/op	      21 allocs/op
+BenchmarkReadWindowCached-4             	     867	    277145 ns/op	  114400 B/op	      60 allocs/op
+BenchmarkReadWindowUncached-4           	     427	    620697 ns/op	  497750 B/op	     208 allocs/op
+BenchmarkReadWindowLERCMask-4           	   28596	      8449 ns/op	    3760 B/op	      15 allocs/op
+BenchmarkReadWindowLatency-4            	      46	   5010787 ns/op	  284290 B/op	     189 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/crs
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkFromWGS84UTM-4           	 1000000	       229.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84LAEA-4          	 3498559	        66.55 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84GaussKruger-4   	  691234	       346.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkToWGS84UTM-4             	  727153	       352.6 ns/op	       0 B/op	       0 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/internal/ccitt
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecodeG4-4   	     126	   1890101 ns/op	 547.21 MB/s	   41002 B/op	       1 allocs/op
+BenchmarkDecodeG3-4   	     253	    960808 ns/op	 247.97 MB/s	   14336 B/op	       1 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/lerc
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecode/california_400_400_1_float.lerc2-4         	     271	    859468 ns/op	 205.30 MB/s	 1644861 B/op	      20 allocs/op
+BenchmarkDecode/bluemarble_256_256_3_byte.lerc2-4          	     213	   1119029 ns/op	  50.39 MB/s	  664188 B/op	      56 allocs/op
+BenchmarkDecode/v6_float64_d1_fpl_smooth.lerc2-4           	    3010	     76874 ns/op	  70.35 MB/s	   96688 B/op	      33 allocs/op
+BenchmarkDecode/v6_uint8_huff_geometric.lerc2-4            	    2139	    102951 ns/op	  60.74 MB/s	   51968 B/op	      17 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/tile
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkRender-4   	     184	   1249544 ns/op	  271139 B/op	      22 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkSampleCached-4                 	 4287825	        52.75 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleCachedParallel-4         	 5082668	        45.25 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleLonLat-4                 	  831183	       306.4 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSampleUncached-4               	    7642	     35466 ns/op	   25070 B/op	       8 allocs/op
+BenchmarkOpenRemote-4                   	    1011	    226396 ns/op	  163869 B/op	     389 allocs/op
+BenchmarkSampleUncachedLERCMask-4       	   31180	      8517 ns/op	   13192 B/op	      21 allocs/op
+BenchmarkSampleUncachedLERCAllValid-4   	   44443	      5578 ns/op	    4518 B/op	      20 allocs/op
+BenchmarkSampleUncachedLERCZSTD-4       	   37039	      6595 ns/op	    4760 B/op	      21 allocs/op
+BenchmarkReadWindowCached-4             	     708	    325820 ns/op	  114399 B/op	      60 allocs/op
+BenchmarkReadWindowUncached-4           	     321	    722430 ns/op	  500362 B/op	     214 allocs/op
+BenchmarkReadWindowLERCMask-4           	   27099	      8760 ns/op	    3760 B/op	      15 allocs/op
+BenchmarkReadWindowLatency-4            	      50	   5154063 ns/op	  284320 B/op	     189 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/crs
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkFromWGS84UTM-4           	 1000000	       234.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84LAEA-4          	 3425558	        68.39 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84GaussKruger-4   	  696392	       359.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkToWGS84UTM-4             	  714464	       360.7 ns/op	       0 B/op	       0 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/internal/ccitt
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecodeG4-4   	     128	   1889677 ns/op	 547.33 MB/s	   41002 B/op	       1 allocs/op
+BenchmarkDecodeG3-4   	     246	    948560 ns/op	 251.17 MB/s	   14336 B/op	       1 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/lerc
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecode/california_400_400_1_float.lerc2-4         	     291	    811812 ns/op	 217.35 MB/s	 1644858 B/op	      20 allocs/op
+BenchmarkDecode/bluemarble_256_256_3_byte.lerc2-4          	     214	   1192697 ns/op	  47.28 MB/s	  664186 B/op	      56 allocs/op
+BenchmarkDecode/v6_float64_d1_fpl_smooth.lerc2-4           	    3430	     86424 ns/op	  62.58 MB/s	   96688 B/op	      33 allocs/op
+BenchmarkDecode/v6_uint8_huff_geometric.lerc2-4            	    2247	    104201 ns/op	  60.01 MB/s	   51968 B/op	      17 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/tile
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkRender-4   	     190	   1272148 ns/op	  271165 B/op	      22 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkSampleCached-4                 	 4749074	        50.04 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleCachedParallel-4         	 5439961	        44.36 ns/op	       0 B/op	       0 allocs/op
+BenchmarkSampleLonLat-4                 	  796477	       316.2 ns/op	       8 B/op	       1 allocs/op
+BenchmarkSampleUncached-4               	    7573	     34753 ns/op	   25033 B/op	       8 allocs/op
+BenchmarkOpenRemote-4                   	    1320	    173731 ns/op	  164490 B/op	     389 allocs/op
+BenchmarkSampleUncachedLERCMask-4       	   27484	      7632 ns/op	   13192 B/op	      21 allocs/op
+BenchmarkSampleUncachedLERCAllValid-4   	   52225	      4578 ns/op	    4519 B/op	      20 allocs/op
+BenchmarkSampleUncachedLERCZSTD-4       	   45948	      5900 ns/op	    4759 B/op	      21 allocs/op
+BenchmarkReadWindowCached-4             	     800	    297754 ns/op	  114415 B/op	      60 allocs/op
+BenchmarkReadWindowUncached-4           	     434	    596901 ns/op	  498284 B/op	     209 allocs/op
+BenchmarkReadWindowLERCMask-4           	   27832	      8706 ns/op	    3760 B/op	      15 allocs/op
+BenchmarkReadWindowLatency-4            	      50	   5142612 ns/op	  284289 B/op	     189 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/crs
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkFromWGS84UTM-4           	  995210	       228.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84LAEA-4          	 3645924	        69.36 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFromWGS84GaussKruger-4   	  611086	       368.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkToWGS84UTM-4             	  702330	       351.6 ns/op	       0 B/op	       0 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/internal/ccitt
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecodeG4-4   	     132	   1833200 ns/op	 564.20 MB/s	   41000 B/op	       1 allocs/op
+BenchmarkDecodeG3-4   	     248	    940722 ns/op	 253.26 MB/s	   14336 B/op	       1 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/lerc
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkDecode/california_400_400_1_float.lerc2-4         	     216	    954791 ns/op	 184.81 MB/s	 1644866 B/op	      20 allocs/op
+BenchmarkDecode/bluemarble_256_256_3_byte.lerc2-4          	     208	   1138901 ns/op	  49.51 MB/s	  664185 B/op	      56 allocs/op
+BenchmarkDecode/v6_float64_d1_fpl_smooth.lerc2-4           	    3199	     71191 ns/op	  75.97 MB/s	   96688 B/op	      33 allocs/op
+BenchmarkDecode/v6_uint8_huff_geometric.lerc2-4            	    2319	    104580 ns/op	  59.79 MB/s	   51968 B/op	      17 allocs/op
+PASS
+goos: linux
+goarch: amd64
+pkg: github.com/jobrunner/geotiff/tile
+cpu: AMD EPYC 9V45 96-Core Processor                
+BenchmarkRender-4   	     186	   1300211 ns/op	  271168 B/op	      22 allocs/op
+PASS

@@ -1,12 +1,21 @@
 # Tolerances of the benchmark gate (.github/workflows/bench.yml, make
 # bench-compare, tools/qa bench). Base and head run in turns on the same
-# runner; medians are compared for B/op and ns/op, maxima for allocs/op.
+# runner; medians are compared for B/op, maxima for allocs/op.
 #
 #   allocs/op: no rise at all.
 #   B/op:      rise of at most bytes-tolerance-pct.
-#   ns/op:     rise of at most time-tolerance-pct; enforced only while
-#              time-blocking is true, reported otherwise.
-#   exclude:   benchmark reported only, never failed.
+#   ns/op:     checked by time-method (tolerance when the key is absent);
+#              enforced only while time-blocking is true, reported otherwise.
+#              mann-whitney: fails when the one-sided Mann-Whitney U test
+#              (head slower than base) is significant after the Holm
+#              adjustment over all compared, non-excluded benchmarks
+#              (p (Holm) below time-alpha) and the median of head exceeds
+#              the median of base by more than time-min-effect-pct. Each
+#              side needs at least time-min-rounds rounds.
+#              tolerance: fails when the median rises by more than
+#              time-tolerance-pct; the value is kept as the fallback.
+#   exclude:   benchmark reported only, never failed, and not part of the
+#              Holm family.
 #
 # Calibration (2026-12-01): five A/A runs on ubuntu-latest (base = head,
 # 10 rounds of 200ms, Intel Xeon 6975P-C), largest deviation of the
@@ -20,7 +29,8 @@
 #
 # Calibration (2026-12-05, after the move to b.Loop): five A/A runs of main
 # 0a38bb1 on ubuntu-latest (10 rounds of 200ms per side; runners with AMD
-# EPYC 9V45 and 7763, so the noise depends on the runner assigned):
+# EPYC 9V45 (two runs), 7763 and 9V74 and Intel Xeon Platinum 8573C, so the
+# noise depends on the runner assigned):
 #   - allocs/op was constant in all 100 rounds per side for 21 of 23
 #     benchmarks, including BenchmarkRender (22) and
 #     BenchmarkReadWindowLatency (189). BenchmarkOpenRemote reported 388 or
@@ -33,6 +43,38 @@
 #   - ns/op: 10.75 % (lerc california); next 7.53 % (DecodeG4), 7.05 %
 #     (SampleUncachedLERCMask). Tolerance: twice the largest deviation,
 #     rounded up, gives 22 %. A rise below that is reported only.
+#
+# Calibration of the significance test (2026-12-30) for the switch to
+# time-method mann-whitney with time-alpha 0.05, time-min-effect-pct 5 and
+# time-min-rounds 10, which follows in a separate change; until then the
+# tolerance above applies. Same five A/A runs, kept in
+# tools/qa/testdata/bench/aa (TestTimeVerdictAA, TestTimeVerdictInjected).
+# Holm family: 22 benchmarks.
+#   - Without a minimum effect, alpha 0.05 fails one benchmark in one run:
+#     lerc bluemarble with a median ratio of 1.025 (p 0.00053, p (Holm)
+#     0.012). Ten interleaved rounds detect such small, systematic shifts;
+#     the minimum effect keeps them from failing the gate. The largest A/A
+#     median ratio, 1.1075 (lerc california), was not significant.
+#   - Minimum effects from 3 % upward give no A/A failure at alpha 0.05;
+#     3 % to 5 % detect the same injected slowdowns. 5 % is chosen for the
+#     margin above 2.5 %.
+#   - Detection limit with alpha 0.05, 5 %, 10 rounds: a slowdown by 25 %
+#     of any single benchmark fails in all five runs; by 15 %, 19 of 22
+#     benchmarks fail in all five runs; by 10 %, 12 of 22. The three that
+#     need 25 % are BenchmarkOpenRemote, BenchmarkReadWindowCached and
+#     BenchmarkSampleUncachedLERCMask.
+#   - alpha 0.01 also gives no A/A failure, but needs 50 % for three
+#     benchmarks.
+#   - The p-values are approximate. The rounds are paired and run in a
+#     fixed order, base before head (scripts/bench-compare.sh), so the
+#     samples are not independent and identically distributed as the test
+#     assumes. A systematic order bias, such as the 2.5 % shift of lerc
+#     bluemarble above, can therefore be significant in an A/A run; the
+#     minimum effect absorbs it. Alternating the order (ABBA) or a paired
+#     test of the per-round ratios is a possible follow-up.
+#   - The calibration is in-sample: the minimum effect was chosen on the
+#     same 110 A/A comparisons (5 runs, 22 benchmarks) that
+#     TestTimeVerdictAA pins. Five A/A runs after the switch validate it.
 #
 # A calibration run is started with
 #   gh workflow run bench.yml --ref main -f base=HEAD

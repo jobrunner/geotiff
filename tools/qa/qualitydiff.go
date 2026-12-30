@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"maps"
+	"math"
 	"path"
 	"slices"
 	"strconv"
@@ -135,8 +136,10 @@ func diffBenchConfig(p string, base, head []byte, f func(reason, detail string, 
 		return nil, err
 	}
 	var out []Finding
+	// tol compares b and h, where a larger value is the wider gate; keys
+	// whose smaller value is the wider gate pass negated values.
 	tol := func(key string, b, h float64) {
-		detail := fmt.Sprintf("%s %g -> %g", key, b, h)
+		detail := fmt.Sprintf("%s %g -> %g", key, math.Abs(b), math.Abs(h))
 		switch {
 		case h > b:
 			out = append(out, f("tolerance_widened", detail, true))
@@ -146,6 +149,16 @@ func diffBenchConfig(p string, base, head []byte, f func(reason, detail string, 
 	}
 	tol("bytes-tolerance-pct", bc.BytesTolerancePct, hc.BytesTolerancePct)
 	tol("time-tolerance-pct", bc.TimeTolerancePct, hc.TimeTolerancePct)
+	// A switch of the time method changes what the gate measures; neither
+	// direction is plainly stricter, so both need an authorization.
+	if bm, hm := timeMethod(bc), timeMethod(hc); bm != hm {
+		out = append(out, f("time_method_changed", fmt.Sprintf("time-method %s -> %s", bm, hm), true))
+	}
+	// A smaller time-alpha or time-min-rounds makes the significance test
+	// fail less often or accept fewer rounds: both widen the gate.
+	tol("time-alpha", -bc.TimeAlpha, -hc.TimeAlpha)
+	tol("time-min-effect-pct", bc.TimeMinEffectPct, hc.TimeMinEffectPct)
+	tol("time-min-rounds", -float64(bc.TimeMinRounds), -float64(hc.TimeMinRounds))
 	switch {
 	case bc.TimeBlocking && !hc.TimeBlocking:
 		out = append(out, f("time_blocking_disabled", "time-blocking true -> false", true))
@@ -163,4 +176,13 @@ func diffBenchConfig(p string, base, head []byte, f func(reason, detail string, 
 		}
 	}
 	return out, nil
+}
+
+// timeMethod returns the time method of c; an absent time-method key means
+// tolerance.
+func timeMethod(c BenchConfig) string {
+	if c.TimeMethod == "" {
+		return timeTolerance
+	}
+	return c.TimeMethod
 }
