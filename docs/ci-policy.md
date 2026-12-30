@@ -122,6 +122,11 @@ or `time-min-rounds` count as a widened tolerance, the opposite as a
 narrowed one. The ratchet pull
 requests of the weekly mutation run only raise floors and need no approval.
 
+The evaluator runs `qa` from `main` and rejects keys it does not know, so
+that a pull request cannot smuggle in a setting the evaluator ignores. A
+change of the format of a quality file therefore takes two pull requests:
+first the evaluator (`tools/qa`), then the file.
+
 ### Fixtures
 
 A file of kind `fixtures` may be added. Changing or deleting one yields
