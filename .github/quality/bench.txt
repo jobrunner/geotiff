@@ -1,12 +1,21 @@
 # Tolerances of the benchmark gate (.github/workflows/bench.yml, make
 # bench-compare, tools/qa bench). Base and head run in turns on the same
-# runner; medians are compared for B/op and ns/op, maxima for allocs/op.
+# runner; medians are compared for B/op, maxima for allocs/op.
 #
 #   allocs/op: no rise at all.
 #   B/op:      rise of at most bytes-tolerance-pct.
-#   ns/op:     rise of at most time-tolerance-pct; enforced only while
-#              time-blocking is true, reported otherwise.
-#   exclude:   benchmark reported only, never failed.
+#   ns/op:     checked by time-method; enforced only while time-blocking is
+#              true, reported otherwise.
+#              mann-whitney: fails when the one-sided Mann-Whitney U test
+#              (head slower than base) is significant after the Holm
+#              adjustment over all compared, non-excluded benchmarks
+#              (p (Holm) below time-alpha) and the median of head exceeds
+#              the median of base by more than time-min-effect-pct. Each
+#              side needs at least time-min-rounds rounds.
+#              tolerance: fails when the median rises by more than
+#              time-tolerance-pct; the value is kept as the fallback.
+#   exclude:   benchmark reported only, never failed, and not part of the
+#              Holm family.
 #
 # Calibration (2026-12-01): five A/A runs on ubuntu-latest (base = head,
 # 10 rounds of 200ms, Intel Xeon 6975P-C), largest deviation of the
@@ -34,10 +43,33 @@
 #     (SampleUncachedLERCMask). Tolerance: twice the largest deviation,
 #     rounded up, gives 22 %. A rise below that is reported only.
 #
+# Calibration of the significance test (2026-12-30) on the same five A/A
+# runs, kept in tools/qa/testdata/bench/aa (TestTimeVerdictAA,
+# TestTimeVerdictInjected). Holm family: 22 benchmarks.
+#   - Without a minimum effect, alpha 0.05 fails one benchmark in one run:
+#     lerc bluemarble with a median ratio of 1.025 (p 0.00053, p (Holm)
+#     0.012). Ten interleaved rounds detect such small, systematic shifts;
+#     the minimum effect keeps them from failing the gate. The largest A/A
+#     median ratio, 1.1075 (lerc california), was not significant.
+#   - Minimum effects from 3 % upward give no A/A failure at alpha 0.05;
+#     3 % to 5 % detect the same injected slowdowns. 5 % is chosen for the
+#     margin above 2.5 %.
+#   - Detection limit with alpha 0.05, 5 %, 10 rounds: a slowdown by 25 %
+#     of any single benchmark fails in all five runs; by 15 %, 19 of 22
+#     benchmarks fail in all five runs; by 10 %, 12 of 22. The three that
+#     need 25 % are BenchmarkOpenRemote, BenchmarkReadWindowCached and
+#     BenchmarkSampleUncachedLERCMask.
+#   - alpha 0.01 also gives no A/A failure, but needs 50 % for three
+#     benchmarks.
+#
 # A calibration run is started with
 #   gh workflow run bench.yml --ref main -f base=HEAD
 # (base = head unless another base is given).
 bytes-tolerance-pct 1
 time-tolerance-pct 22
 time-blocking true
+time-method mann-whitney
+time-alpha 0.05
+time-min-effect-pct 5
+time-min-rounds 10
 exclude github.com/jobrunner/geotiff/BenchmarkReadWindowUncached

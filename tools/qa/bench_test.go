@@ -429,3 +429,19 @@ func TestTimeVerdictInjected(t *testing.T) {
 		t.Errorf("×1.15 detected in every run for %d benchmarks, want at least 19", detected[1.15])
 	}
 }
+
+// TestBenchConfigCalibrated keeps .github/quality/bench.txt and the
+// calibrated parameters of TestTimeVerdictAA and TestTimeVerdictInjected
+// in step.
+func TestBenchConfigCalibrated(t *testing.T) {
+	cfg, err := readBenchConfig("../../.github/quality/bench.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.BytesTolerancePct != calibratedCfg.BytesTolerancePct || cfg.TimeTolerancePct != calibratedCfg.TimeTolerancePct ||
+		cfg.TimeBlocking != calibratedCfg.TimeBlocking || cfg.TimeMethod != calibratedCfg.TimeMethod ||
+		cfg.TimeAlpha != calibratedCfg.TimeAlpha || cfg.TimeMinEffectPct != calibratedCfg.TimeMinEffectPct ||
+		cfg.TimeMinRounds != calibratedCfg.TimeMinRounds || !slices.Equal(cfg.Exclude, calibratedCfg.Exclude) {
+		t.Errorf("bench.txt %+v, calibrated %+v", cfg, calibratedCfg)
+	}
+}
