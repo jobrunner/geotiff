@@ -67,7 +67,18 @@ type TimeVerdict struct {
 // TimeVerdicts tests the ns/op samples of every benchmark present on both
 // sides and not excluded, sorted by name. The Holm family consists of
 // exactly these benchmarks. It returns an error when a side of such a
-// benchmark has fewer than cfg.TimeMinRounds samples.
+// benchmark has fewer than cfg.TimeMinRounds samples or its base median
+// is not positive.
+//
+// The p-values are approximate. scripts/bench-compare.sh runs the rounds
+// in pairs and in a fixed order (base before head in every round), so the
+// samples are neither independent nor identically distributed as the
+// Mann-Whitney test assumes: a drift of the machine within a round, or a
+// cost of running first, shifts one side systematically. Such an order
+// bias can be significant in an A/A run (2.5 % for lerc bluemarble in
+// testdata/bench/aa); the minimum effect absorbs it. Alternating the order
+// (ABBA) or a paired test of the per-round ratios would address it
+// directly and is left as a follow-up.
 func TimeVerdicts(base, head map[string][]Sample, cfg BenchConfig) ([]TimeVerdict, error) {
 	var out []TimeVerdict
 	var ps []float64
@@ -79,9 +90,13 @@ func TimeVerdicts(base, head map[string][]Sample, cfg BenchConfig) ([]TimeVerdic
 		if len(bs) < cfg.TimeMinRounds || len(hs) < cfg.TimeMinRounds {
 			return nil, fmt.Errorf("%s: %d base and %d head rounds, time-min-rounds is %d", n, len(bs), len(hs), cfg.TimeMinRounds)
 		}
+		bm := median(bs, ns)
+		if !(bm > 0) {
+			return nil, fmt.Errorf("%s: base median of ns/op is %g", n, bm)
+		}
 		bv, hv := values(bs, ns), values(hs, ns)
 		_, p := MannWhitneyGreater(hv, bv)
-		out = append(out, TimeVerdict{Name: n, Ratio: median(hs, ns) / median(bs, ns), P: p})
+		out = append(out, TimeVerdict{Name: n, Ratio: median(hs, ns) / bm, P: p})
 		ps = append(ps, p)
 	}
 	threshold := 1 + cfg.TimeMinEffectPct/100
@@ -184,12 +199,18 @@ func allocs(s Sample) float64  { return s.AllocsPerOp }
 // "tolerance", it fails when the median rises by more than
 // TimeTolerancePct. Excluded benchmarks and benchmarks present on one side
 // only are reported, never failed. The error reports too few rounds for
-// the significance test.
+// the significance test (only while TimeBlocking is set) and a base median
+// of ns/op that is not positive.
 func compareBench(base, head map[string][]Sample, cfg BenchConfig) (report string, failures []string, err error) {
 	mw := cfg.TimeMethod == timeMannWhitney
 	verdicts := map[string]TimeVerdict{}
 	if mw {
-		vs, err := TimeVerdicts(base, head, cfg)
+		// A report-only time gate must not stop the job for too few rounds.
+		vcfg := cfg
+		if !cfg.TimeBlocking {
+			vcfg.TimeMinRounds = 0
+		}
+		vs, err := TimeVerdicts(base, head, vcfg)
 		if err != nil {
 			return "", nil, err
 		}

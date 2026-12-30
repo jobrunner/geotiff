@@ -218,6 +218,21 @@ func TestCompareBenchSignificance(t *testing.T) {
 			t.Errorf("failures %q, error %v, want none for an excluded benchmark", fails, err)
 		}
 	})
+	t.Run("too_few_rounds_not_blocking", func(t *testing.T) {
+		// A report-only time gate must not stop the job.
+		cfg := mwCfg
+		cfg.TimeBlocking = false
+		report, fails, err := compareBench(map[string][]Sample{g4: spread(1000, 3)}, map[string][]Sample{g4: spread(1500, 3)}, cfg)
+		if err != nil || len(fails) != 0 || !strings.Contains(report, "+50.0 %") {
+			t.Errorf("failures %q, error %v, report:\n%s\nwant a report without failures or error", fails, err, report)
+		}
+	})
+	t.Run("zero_base_median", func(t *testing.T) {
+		_, _, err := compareBench(map[string][]Sample{g4: spread(0, 10)}, map[string][]Sample{g4: spread(1000, 10)}, mwCfg)
+		if err == nil || !strings.Contains(err.Error(), g4) {
+			t.Errorf("error %v, want one naming %s", err, g4)
+		}
+	})
 	t.Run("tolerance_method_unchanged", func(t *testing.T) {
 		cfg := mwCfg
 		cfg.TimeMethod = "tolerance"
@@ -392,10 +407,10 @@ func TestTimeVerdictAA(t *testing.T) {
 func TestTimeVerdictInjected(t *testing.T) {
 	// Documented detection limit: a slowdown by 25 % of any single
 	// benchmark fails in every A/A run; by 15 %, 19 of the 22 benchmarks
-	// fail in every run.
+	// fail in every run; by 10 %, 12 of them.
 	runs := loadAA(t)
 	detected := map[float64]int{}
-	for _, factor := range []float64{1.15, 1.25, 1.50} {
+	for _, factor := range []float64{1.10, 1.15, 1.25, 1.50} {
 		for _, n := range slices.Sorted(maps.Keys(runs[0].base)) {
 			if slices.Contains(calibratedCfg.Exclude, n) {
 				continue
@@ -424,6 +439,9 @@ func TestTimeVerdictInjected(t *testing.T) {
 				detected[factor]++
 			}
 		}
+	}
+	if detected[1.10] < 12 {
+		t.Errorf("×1.10 detected in every run for %d benchmarks, want at least 12", detected[1.10])
 	}
 	if detected[1.15] < 19 {
 		t.Errorf("×1.15 detected in every run for %d benchmarks, want at least 19", detected[1.15])
