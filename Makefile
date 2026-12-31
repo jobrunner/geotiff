@@ -23,7 +23,7 @@ MUTATION_REPORTS      ?= .
 MUTATION_HISTORY      ?=
 MUTATION_CONFIRM      ?= 3
 MUTATION_MARGIN       ?=
-# Base of make bench-compare.
+# Base of make bench-compare, mutation-changed and the staged checks.
 BASE                  ?= main
 
 QA = go -C tools/qa run .
@@ -37,9 +37,40 @@ COVERAGE_ARGS = -profile "$(CURDIR)/coverage.out" -baseline "$(CURDIR)/.github/q
 # commit to FILE (docs/qa-report-schema.md).
 REPORT_ARGS = $(if $(QA_REPORT),-report "$(abspath $(QA_REPORT))" -commit "$$(git rev-parse HEAD)")
 
-.PHONY: all test race lint vuln licenses fuzz mutation sbom apicheck coverage ratchet bench-compare mutation-changed
+.PHONY: all test race lint vuln licenses fuzz mutation sbom apicheck coverage ratchet bench-compare mutation-changed \
+	fmt-check vet build qa-test check-fast check-changed check check-deep
 
 all: test lint vuln licenses
+
+# Staged checks (CONTRIBUTING.md, Staged checks): check-changed includes
+# check-fast. check-fast and check-changed test only the
+# packages that the changes since BASE select (scripts/check-changed.sh).
+
+check-fast: fmt-check vet build qa-test ## Formatting, vet, build, tools/qa tests, short tests of the selected packages, policy preview
+	bash scripts/check-changed.sh fast "$(BASE)"
+
+check-changed: check-fast ## check-fast, race tests of the selected packages and the coverage gate
+	bash scripts/check-changed.sh race "$(BASE)"
+	$(MAKE) --no-print-directory coverage
+
+check: test race coverage apicheck lint vuln licenses ## Correctness: all tests, race, coverage, API, lint, vulnerabilities, licenses
+
+# Differential testing joins this tier when it exists (CI-010, Phase 3).
+check-deep: mutation-changed bench-compare ## Deep validation: mutation testing of the selected packages and benchmarks against BASE
+
+fmt-check: ## Fail if a Go file is not gofmt formatted
+	@unformatted=$$(gofmt -l .); \
+	if [ -n "$$unformatted" ]; then echo "gofmt needed on: $$unformatted"; exit 1; fi
+
+vet: ## Run go vet
+	go vet ./...
+
+build: ## Build all packages
+	go build ./...
+
+qa-test: ## Vet and test the tools/qa module
+	go -C tools/qa vet ./...
+	go -C tools/qa test -count=1 ./...
 
 test: ## Run all tests
 	go test -count=1 ./...

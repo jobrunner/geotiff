@@ -19,6 +19,34 @@ should decode to. Security issues are reported privately, see
   `python3 -I testdata/gen.py` (requires GDAL 3.11 or later).
 - Write code, comments and documentation in English.
 
+## Staged checks
+
+The Makefile groups the checks in four tiers, from fast to thorough. CI
+runs the same scripts and tool versions; some CI steps call these targets
+directly.
+
+| Target | Contents |
+|---|---|
+| `make check-fast` | `gofmt`, `go vet`, `go build`, the tests of `tools/qa`, `go test -short` of the selected packages and a preview of the policy check |
+| `make check-changed BASE=main` | `check-fast`, `go test -race` of the selected packages and `make coverage` |
+| `make check` | all tests, race tests, coverage, API compatibility, lint, vulnerabilities and dependency licenses |
+| `make check-deep` | `make mutation-changed` and `make bench-compare` against `BASE`; differential testing will be added here |
+
+`BASE` defaults to `main`. The selected packages are those that `qa
+select` chooses for the tracked files changed between the merge base of
+`BASE` and `HEAD` and the working tree, with the rules of
+`.github/quality/mutation-select.txt`; uncommitted changes count. Only
+packages listed in `.github/quality/mutation.txt` can be selected.
+
+The policy preview runs `qa policy` on the commits since the merge base,
+with the surfaces file of the merge base, no reviews and no authorizers.
+It lists the changes that will need an approving review of an authorizer
+and ends with `policy: NEEDS APPROVAL`, but it does not fail
+`check-fast`: a local run cannot provide the approval, and the required
+check `policy` enforces it on the pull request. Failing here would make
+every legitimate change of a control surface fail locally. An error of
+`qa policy` itself fails `check-fast`.
+
 ## Commit messages
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org):
