@@ -687,7 +687,10 @@ The inputs that the fuzzer generates live in `GOCACHE`. `fuzz.yml` keeps
 them per target in the Actions cache, which only speeds up later runs.
 The Actions cache of a public repository is readable by the workflows of
 fork pull requests, so it holds the inputs of passing runs only, and no
-fuzz job lets `setup-go` cache `GOCACHE`.
+fuzz job lets `setup-go` cache `GOCACHE`. A residual risk remains:
+restoring a cache extracts an archive that can write to any path of the
+workspace, so whoever can write to the cache scope of `main` or of the
+branch of a run can alter what that run executes.
 The regression inputs are the files committed under
 `<package>/testdata/fuzz/<target>/`: `go test` runs them as seed corpus in
 every test run, also without `-fuzz`. They are of kind `fixtures`, so
@@ -730,11 +733,17 @@ user. No fuzz job therefore publishes an input or the output of
   then carries the item `bundle_failed` next to the crash: the
   reproducer and the log are lost, and the target has to be fuzzed again
   to recover them.
-- The certificate is a control surface of kind `policy`; replacing it
-  needs an approval. The private key stays with its holder, outside the
-  repository. A missing, invalid or expired certificate stops the job
-  before `go test` runs, and the gate report has the category
-  `infrastructure`.
+- The certificate is a control surface of kind `policy`, and
+  `scripts/fuzz-run.sh` (kind `script`) pins its SHA-256 fingerprint in
+  the constant `recipient_sha256`; changing either needs an approval. A
+  key rotation replaces both the certificate file and the constant in
+  the same pull request (`TestFuzzWorkflows` checks that they match). The
+  private key stays with its holder, outside the repository. A missing,
+  invalid, expired or other certificate stops the job before `go test`
+  runs, and the gate report has the category `infrastructure`.
+- The script also writes the identifiers of the summary to `crash-ids`,
+  which `qa fuzz -ids` takes over, so that the gate report and the
+  manifest number the inputs alike.
 
 The holder of the private key decrypts a bundle with:
 

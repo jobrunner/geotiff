@@ -39,11 +39,21 @@
 #                the recipient; the only file CI uploads besides the gate
 #                report, as the artifact fuzz-crash-<package>-<target>
 #
+#   crash-ids    the identifiers of the summary (crash-1,crash-2 or none),
+#                which qa fuzz -ids takes over, so that the gate report
+#                and the manifest number the inputs alike
+#
+# The SHA-256 fingerprint of the recipient certificate must equal
+# recipient_sha256 below. Rotating the key replaces both the certificate
+# file and this constant; both are control surfaces. Only the self-test
+# overrides the constant, through FUZZ_RECIPIENT_SHA256.
+#
 # qa fuzz evaluates fuzz.log and fuzz.exit. The script exits with the
-# status of go test. Invalid arguments and a missing, invalid or expired
-# recipient certificate exit with status 2 before go test runs, so that
-# qa fuzz reports an infrastructure error; a failed encryption exits with
-# status 2 as well, after the summary line with bundle=failed.
+# status of go test. Invalid arguments and a missing, invalid, expired or
+# unexpected recipient certificate exit with status 2 before go test
+# runs, so that qa fuzz reports an infrastructure error; a failed
+# encryption exits with status 2 as well, after the summary line with
+# bundle=failed.
 set -uo pipefail
 
 if [ "$#" -ne 5 ]; then
@@ -51,6 +61,9 @@ if [ "$#" -ne 5 ]; then
 	exit 2
 fi
 pkg=$1 target=$2 fuzztime=$3 out=$4 recipient=$5
+
+# The fingerprint of .github/quality/fuzz-recipient.pem.
+recipient_sha256=${FUZZ_RECIPIENT_SHA256:-7804e8c918dab564cda8dd30793368a363d0828a6b61330daa38b0d77619090d}
 
 if ! [[ "$target" =~ ^Fuzz[A-Za-z0-9_]*$ ]]; then
 	echo "$0: not the name of a fuzz target: $target" >&2
@@ -68,9 +81,16 @@ if ! openssl x509 -in "$recipient" -noout -checkend 0 >/dev/null 2>&1; then
 	echo "$0: the recipient certificate $recipient is missing, invalid or expired" >&2
 	exit 2
 fi
+fingerprint=$(openssl x509 -in "$recipient" -noout -fingerprint -sha256 2>/dev/null) || fingerprint=""
+fingerprint=${fingerprint#*=}
+fingerprint=$(printf '%s' "${fingerprint//:/}" | tr 'A-F' 'a-f')
+if [ "$fingerprint" != "$recipient_sha256" ]; then
+	echo "$0: the recipient certificate $recipient is not the expected one (SHA-256 fingerprint $fingerprint)" >&2
+	exit 2
+fi
 
 mkdir -p "$out" || exit 2
-rm -rf "$out/fuzz.log" "$out/fuzz.exit" "$out/reproducers" "$out/manifest.json" "$out/bundle.tar" "$out/crash.cms"
+rm -rf "$out/fuzz.log" "$out/fuzz.exit" "$out/crash-ids" "$out/reproducers" "$out/manifest.json" "$out/bundle.tar" "$out/crash.cms"
 
 dir=$pkg
 arg=./$pkg
@@ -92,7 +112,7 @@ echo "$status" >"$out/fuzz.exit"
 # failure to list them fails the job even if go test passed.
 new=()
 if [ -d "$corpus" ]; then
-	if ! git ls-files -z --others -- "$corpus" >"$out/new-inputs.z"; then
+	if ! git ls-files -z --others -- "$corpus" >"$out/new-inputs.z" 2>/dev/null; then
 		echo "$0: cannot list the new inputs of $target" >&2
 		[ "$status" -ne 0 ] || status=2
 	fi
@@ -120,16 +140,31 @@ for n in "${new[@]}"; do
 	done
 	$seen || ordered+=("$n")
 done
-ids=()
-entries=()
+# summary_ids are printed; manifest_entries, with the paths and hashes,
+# go only into the encrypted manifest. Errors are reported without the
+# path, which names the hash of the input.
+summary_ids=()
+manifest_entries=()
 for f in "${ordered[@]}"; do
-	id=crash-$((${#ids[@]} + 1))
-	mkdir -p "$out/reproducers/$(dirname "$f")"
-	cp "$f" "$out/reproducers/$f"
-	h=$(openssl dgst -sha256 -r "$f" | cut -d' ' -f1)
-	ids+=("$id")
-	entries+=("{\"id\": \"$id\", \"path\": \"$f\", \"sha256\": \"$h\"}")
+	id=crash-$((${#summary_ids[@]} + 1))
+	if ! mkdir -p "$out/reproducers/$(dirname "$f")" 2>/dev/null ||
+		! cp "$f" "$out/reproducers/$f" 2>/dev/null ||
+		! h=$(openssl dgst -sha256 -r "$f" 2>/dev/null | cut -d' ' -f1) || [ -z "$h" ]; then
+		echo "$0: cannot collect a new input of $target" >&2
+		[ "$status" -ne 0 ] || status=2
+		h=unknown
+	fi
+	summary_ids+=("$id")
+	manifest_entries+=("{\"id\": \"$id\", \"path\": \"$f\", \"sha256\": \"$h\"}")
 done
+summary_list=none
+if [ "${#summary_ids[@]}" -gt 0 ]; then
+	summary_list=$(
+		IFS=,
+		echo "${summary_ids[*]}"
+	)
+fi
+echo "$summary_list" >"$out/crash-ids"
 
 if [ "$status" -eq 0 ]; then
 	outcome=ok
@@ -144,9 +179,9 @@ if [ "$status" -ne 0 ]; then
 	[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || commit=unknown
 	goversion=$(go env GOVERSION 2>/dev/null) || goversion=""
 	[[ "$goversion" =~ ^go[0-9A-Za-z.+-]+$ ]] || goversion=unknown
-	list=""
-	for e in "${entries[@]}"; do
-		list+="${list:+, }$e"
+	manifest_list=""
+	for e in "${manifest_entries[@]}"; do
+		manifest_list+="${manifest_list:+, }$e"
 	done
 	cat >"$out/manifest.json" <<EOF
 {
@@ -157,13 +192,13 @@ if [ "$status" -ne 0 ]; then
   "fuzztime": "$fuzztime",
   "exit_status": $status,
   "outcome": "$outcome",
-  "reproducers": [$list]
+  "reproducers": [$manifest_list]
 }
 EOF
 	members=(manifest.json fuzz.log)
 	[ -d "$out/reproducers" ] && members+=(reproducers)
 	bundle=encrypted
-	if ! tar -cf "$out/bundle.tar" -C "$out" "${members[@]}" ||
+	if ! tar -cf "$out/bundle.tar" -C "$out" "${members[@]}" 2>/dev/null ||
 		! openssl cms -encrypt -binary -aes-256-gcm -outform DER \
 			-in "$out/bundle.tar" -out "$out/crash.cms" "$recipient" 2>/dev/null; then
 		echo "$0: cannot encrypt the crash bundle; the reproducers and the log are lost" >&2
@@ -177,13 +212,6 @@ else
 	bundle=none
 fi
 
-list=none
-if [ "${#ids[@]}" -gt 0 ]; then
-	list=$(
-		IFS=,
-		echo "${ids[*]}"
-	)
-fi
-echo "fuzz $pkg $target: outcome=$outcome reproducers=$list artifact=$artifact bundle=$bundle"
+echo "fuzz $pkg $target: outcome=$outcome reproducers=$summary_list artifact=$artifact bundle=$bundle"
 [ "$bundle" != failed ] || exit 2
 exit "$status"

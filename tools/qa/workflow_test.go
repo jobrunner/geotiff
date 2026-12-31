@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -781,6 +784,26 @@ func TestMergeGateFallbackPosts(t *testing.T) {
 	}
 }
 
+// fuzzSecretVarRE matches a use of a variable of scripts/fuzz-run.sh that
+// holds a reproducer path, its hash or a manifest entry, plain ($f),
+// braced (${f}) or as an array (${manifest_entries[@]}).
+var fuzzSecretVarRE = regexp.MustCompile(`\$\{?!?(f|h|n|o|e|rel|corpus|new|ordered|manifest_entries|manifest_list)([^A-Za-z0-9_]|$)`)
+
+// TestFuzzSecretVarRE checks the patterns of the print deny-list.
+func TestFuzzSecretVarRE(t *testing.T) {
+	for _, bad := range []string{`echo "$f"`, `echo "x ${f}"`, `echo "${manifest_entries[@]}"`, `echo "${ordered[*]}"`,
+		`printf '%s' "$h"`, `echo "${#new[@]} $manifest_list"`, `echo $corpus`} {
+		if !fuzzSecretVarRE.MatchString(bad) {
+			t.Errorf("not matched: %s", bad)
+		}
+	}
+	for _, ok := range []string{`echo "$summary_list"`, `echo "fuzz $pkg $target: outcome=$outcome"`, `echo "${summary_ids[*]}"`, `echo "$fuzztime"`} {
+		if fuzzSecretVarRE.MatchString(ok) {
+			t.Errorf("matched: %s", ok)
+		}
+	}
+}
+
 // TestFuzzWorkflows is a tripwire for CI-006: the required check fuzz
 // (smoke) stays the aggregate of the per-target jobs of ci.yml, the
 // scheduled runs have the budgets of scripts/fuzz-budget.sh, a crash
@@ -935,13 +958,20 @@ func TestFuzzWorkflows(t *testing.T) {
 				t.Errorf("scripts/fuzz-run.sh contains %q: %s", bad, code)
 			}
 		}
-		if strings.HasPrefix(code, "echo ") || strings.HasPrefix(code, "printf ") {
-			for _, bad := range []string{"$f", "$h", "$n", "$o", "$rel", "$corpus", "$entries", "$mlist", "fuzz.log"} {
-				if strings.Contains(code, bad+`"`) || strings.Contains(code, bad+" ") || strings.Contains(code, bad+"}") {
-					t.Errorf("scripts/fuzz-run.sh prints %s: %s", bad, code)
-				}
-			}
+		if (strings.HasPrefix(code, "echo ") || strings.HasPrefix(code, "printf ")) &&
+			(fuzzSecretVarRE.MatchString(code) || strings.Contains(code, "fuzz.log")) {
+			t.Errorf("scripts/fuzz-run.sh prints a reproducer path, hash or manifest entry: %s", code)
 		}
+	}
+	// The fingerprint pinned in scripts/fuzz-run.sh is that of the
+	// committed recipient certificate; a key rotation changes both.
+	block, _ := pem.Decode([]byte(read(".github/quality/fuzz-recipient.pem")))
+	if block == nil || block.Type != "CERTIFICATE" {
+		t.Fatal(".github/quality/fuzz-recipient.pem holds no certificate")
+	}
+	pin := fmt.Sprintf("recipient_sha256=${FUZZ_RECIPIENT_SHA256:-%x}", sha256.Sum256(block.Bytes))
+	if !strings.Contains(read("scripts/fuzz-run.sh"), pin) {
+		t.Errorf("scripts/fuzz-run.sh does not pin the fingerprint of .github/quality/fuzz-recipient.pem: want %q", pin)
 	}
 	if !strings.Contains(read("scripts/fuzz-run.sh"), `"$arg" </dev/null >"$out/fuzz.log" 2>&1`) {
 		t.Error("scripts/fuzz-run.sh does not write the output of go test only to the log file")
@@ -951,7 +981,7 @@ func TestFuzzWorkflows(t *testing.T) {
 		if !strings.Contains(text, "\npermissions:\n  contents: read\n") {
 			t.Errorf("%s: the workflow permissions are not contents: read", file)
 		}
-		for _, bad := range []string{"issues: write", "pull-requests: write", "contents: write", "gh issue", "gh pr comment", "gh api", "fuzz.log |", "cat \"$RUNNER_TEMP/fuzz"} {
+		for _, bad := range []string{"issues: write", "pull-requests: write", "contents: write", "gh issue", "gh pr comment", "gh api", "fuzz.log |", "cat \"$RUNNER_TEMP/fuzz", "FUZZ_RECIPIENT_SHA256"} {
 			if strings.Contains(text, bad) {
 				t.Errorf("%s: contains %q; a fuzz finding is never posted (G5, docs/ci-policy.md, Fuzzing)", file, bad)
 			}

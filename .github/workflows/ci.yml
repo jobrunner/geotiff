@@ -316,7 +316,7 @@ jobs:
           commit=$(git rev-parse HEAD)
           go -C tools/qa run . fuzz -package "$PKG" -target "$TARGET" -fuzztime 30s \
             -log "$RUNNER_TEMP/fuzz/fuzz.log" -exit "$RUNNER_TEMP/fuzz/fuzz.exit" \
-            -bundle "$RUNNER_TEMP/fuzz/crash.cms" \
+            -bundle "$RUNNER_TEMP/fuzz/crash.cms" -ids "$RUNNER_TEMP/fuzz/crash-ids" \
             -report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"
 
       # Only after a failed run: the encrypted bundle of scripts/fuzz-run.sh

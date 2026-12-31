@@ -21,9 +21,10 @@
 #     package (package probe_test) runs;
 #   - a committed reproducer that still fails is a crash as well, but is
 #     not collected again;
-#   - invalid arguments, a missing and an invalid recipient certificate
-#     stop the script before go test runs, and qa fuzz then reports an
-#     infrastructure error.
+#   - invalid arguments, a missing and an invalid recipient certificate and
+#     a certificate other than the pinned one stop the script before go
+#     test runs, and qa fuzz then reports an infrastructure error. The
+#     test pins its own certificate through FUZZ_RECIPIENT_SHA256.
 set -uo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -60,6 +61,16 @@ openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/key.pem" -out "$tmp/cert
 	exit 1
 }
 cert=$tmp/cert.pem
+# fingerprint <certificate>: the SHA-256 fingerprint as lowercase hex.
+fingerprint() {
+	local f
+	f=$(openssl x509 -in "$1" -noout -fingerprint -sha256)
+	f=${f#*=}
+	printf '%s' "${f//:/}" | tr 'A-F' 'a-f'
+}
+# The test recipient stands in for the pinned one.
+FUZZ_RECIPIENT_SHA256=$(fingerprint "$cert")
+export FUZZ_RECIPIENT_SHA256
 sha=0123456789abcdef0123456789abcdef01234567
 
 mod="$tmp/mod"
@@ -136,6 +147,12 @@ for args in ". FuzzX" "probe FuzzExternal"; do
 	check "'$args': summary" grep -q "^fuzz $args: outcome=ok reproducers=none artifact=none bundle=none\$" "$tmp/pass.txt"
 done
 
+# The pinned certificate of the repository passes without the override.
+out="$tmp/out-pinned"
+(cd "$mod" && env -u FUZZ_RECIPIENT_SHA256 bash "$script" . FuzzX 1s "$out" "$root/.github/quality/fuzz-recipient.pem" >/dev/null 2>&1)
+status=$?
+check "pinned certificate: exit status $status, want 0" test "$status" -eq 0
+
 # A target that panics.
 out="$tmp/out-panic"
 (cd "$mod" && bash "$script" probe FuzzPanic 30s "$out" "$cert" >"$tmp/panic.txt" 2>&1)
@@ -162,8 +179,9 @@ for field in '"target": "FuzzPanic"' '"package": "probe"' '"fuzztime": "30s"' '"
 	"{\"id\": \"crash-1\", \"path\": \"$repro\", \"sha256\": \"$want\"}"; do
 	check "panicking target: manifest field $field" grep -qF "$field" "$plain/manifest.json"
 done
+check "panicking target: identifiers for qa fuzz" test "$(cat "$out/crash-ids")" = crash-1
 "$tmp/qa" fuzz -package probe -target FuzzPanic -log "$out/fuzz.log" -exit "$out/fuzz.exit" -bundle "$out/crash.cms" \
-	-report "$tmp/report-fuzz.json" -commit "$sha" >"$tmp/qa.txt" 2>&1
+	-ids "$out/crash-ids" -report "$tmp/report-fuzz.json" -commit "$sha" >"$tmp/qa.txt" 2>&1
 status=$?
 check "panicking target: qa fuzz exit status $status, want 1" test "$status" -eq 1
 check "panicking target: report identifier" grep -q '"actual": "crash-1"' "$tmp/report-fuzz.json"
@@ -180,7 +198,7 @@ check "panicking target: category" grep -q '"category": "security"' "$tmp/report
 openssl req -x509 -newkey ed25519 -nodes -keyout "$tmp/ed.key" -out "$tmp/ed.pem" -subj /CN=ed -days 1 >/dev/null 2>&1
 rm -rf "$mod/probe/testdata"
 out="$tmp/out-nobundle"
-(cd "$mod" && bash "$script" probe FuzzPanic 30s "$out" "$tmp/ed.pem" >"$tmp/nobundle.txt" 2>&1)
+(cd "$mod" && FUZZ_RECIPIENT_SHA256=$(fingerprint "$tmp/ed.pem") bash "$script" probe FuzzPanic 30s "$out" "$tmp/ed.pem" >"$tmp/nobundle.txt" 2>&1)
 status=$?
 check "failed bundle: exit status $status, want 2" test "$status" -eq 2
 check "failed bundle: exit file" test "$(cat "$out/fuzz.exit" 2>/dev/null)" = 1
@@ -214,7 +232,8 @@ check "committed reproducer: bundle" test -s "$out/crash.cms"
 printf 'not a certificate\n' >"$tmp/invalid.pem"
 for args in "codec Fuzz.* 2s OUT $cert" "../x FuzzX 2s OUT $cert" "/x FuzzX 2s OUT $cert" \
 	"codec FuzzX 2m;id OUT $cert" "codec FuzzX 1000x OUT $cert" \
-	"probe FuzzPanic 2s OUT $tmp/missing.pem" "probe FuzzPanic 2s OUT $tmp/invalid.pem"; do
+	"probe FuzzPanic 2s OUT $tmp/missing.pem" "probe FuzzPanic 2s OUT $tmp/invalid.pem" \
+	"probe FuzzPanic 2s OUT $tmp/ed.pem"; do
 	out="$tmp/out-invalid"
 	rm -rf "$out"
 	# shellcheck disable=SC2086 # the arguments are split on purpose

@@ -149,6 +149,41 @@ func TestFuzzFailed(t *testing.T) {
 	}
 }
 
+// TestFuzzIDs: with -ids, a crash names the inputs as scripts/fuzz-run.sh
+// numbered them in its manifest; a missing file keeps the numbering of
+// the log, and a file with other content is an error.
+func TestFuzzIDs(t *testing.T) {
+	for _, tt := range []struct{ name, ids, want string }{
+		{"two", "crash-1,crash-2\n", "crash-1, crash-2"},
+		{"none", "none\n", "no reproducer file"},
+		{"missing", "-", "crash-1"},
+		{"invalid", "../x\n", ""},
+		{"zero", "crash-0\n", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, "fuzz.log", fuzzLogCrash, "fuzz.exit", "1\n", "crash.cms", "x")
+			if tt.ids != "-" {
+				writeFiles(t, dir, "crash-ids", tt.ids)
+			}
+			rp := filepath.Join(dir, "report.json")
+			err := runFuzz([]string{"-package", "codec", "-target", "FuzzLZW", "-log", filepath.Join(dir, "fuzz.log"),
+				"-exit", filepath.Join(dir, "fuzz.exit"), "-bundle", filepath.Join(dir, "crash.cms"),
+				"-ids", filepath.Join(dir, "crash-ids"), "-report", rp, "-commit", testSHA})
+			r := readGateReport(t, rp)
+			if tt.want == "" {
+				if err == nil || errors.Is(err, errGate) || r.Status != statusError {
+					t.Fatalf("error %v status %s, want an evaluation error", err, r.Status)
+				}
+				return
+			}
+			if !errors.Is(err, errGate) || len(r.Items) != 1 || r.Items[0].Actual != tt.want {
+				t.Errorf("error %v items %+v, want %q", err, r.Items, tt.want)
+			}
+		})
+	}
+}
+
 // TestFuzzInfrastructure: a run that did not finish, did not start, did
 // not build or timed out is an infrastructure error, never a pass and
 // never a finding of the target.

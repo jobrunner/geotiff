@@ -16,6 +16,9 @@ import (
 // fuzzTargetRE matches the name of a Go fuzz target.
 var fuzzTargetRE = regexp.MustCompile(`^Fuzz[A-Za-z0-9_]*$`)
 
+// fuzzIDsRE matches the identifiers that scripts/fuzz-run.sh prints.
+var fuzzIDsRE = regexp.MustCompile(`^crash-[1-9][0-9]*(,crash-[1-9][0-9]*)*$`)
+
 // runFuzz evaluates one run of go test -fuzz for one target: the log it
 // wrote and its exit status, which the CI step records in a file once go
 // test returns. A failure of the target, a new crashing input or a corpus
@@ -42,6 +45,7 @@ func runFuzz(args []string) (err error) {
 	fuzztime := flags.String("fuzztime", "", "the -fuzztime of the run, for the reproduce command")
 	logFile := flags.String("log", "", "output of go test -fuzz (required)")
 	exitFile := flags.String("exit", "", "file with the exit status of go test -fuzz, written once go test returned (required)")
+	idsFile := flags.String("ids", "", "file with the identifiers of the new inputs that scripts/fuzz-run.sh printed (crash-ids), so that the report numbers them as the manifest does")
 	bundle := flags.String("bundle", "", "the encrypted crash bundle that a failed run must leave (crash.cms of scripts/fuzz-run.sh)")
 	if err := rep.parse(flags, args); err != nil {
 		return err
@@ -92,6 +96,21 @@ func runFuzz(args []string) (err error) {
 	if !ok {
 		return fmt.Errorf("fuzz: go test exited with status %d without a failure of %s; see %s (build, setup or timeout error)", status, *target, filepath.Base(*logFile))
 	}
+	if it.Reason == "crash" && *idsFile != "" {
+		data, rerr := os.ReadFile(*idsFile)
+		switch ids := strings.TrimSpace(string(data)); {
+		case errors.Is(rerr, fs.ErrNotExist):
+			// The script did not get that far; keep the numbering of the log.
+		case rerr != nil:
+			return fmt.Errorf("fuzz: %w", rerr)
+		case ids == "none":
+			it.Actual = "no reproducer file"
+		case fuzzIDsRE.MatchString(ids):
+			it.Actual = strings.ReplaceAll(ids, ",", ", ")
+		default:
+			return fmt.Errorf("fuzz: %s does not hold crash identifiers", filepath.Base(*idsFile))
+		}
+	}
 	fmt.Printf("FAIL %s %s: %s (%s)\n", *pkg, *target, it.Reason, it.Actual)
 	rep.add(it)
 	if *bundle != "" {
@@ -109,7 +128,8 @@ func runFuzz(args []string) (err error) {
 // testdata/fuzz/<target>/ and corpus_failure for an entry of the seed
 // corpus, a committed reproducer or an f.Add value, that fails. A crash
 // names its inputs crash-1, crash-2 in the order of the log, as the
-// manifest of scripts/fuzz-run.sh does; nothing of the log is taken over,
+// manifest of scripts/fuzz-run.sh does (qa fuzz -ids takes the list of
+// the script over, which also counts inputs the log does not name); nothing of the log is taken over,
 // neither the failure message nor a file name, which go test derives from
 // the hash of the input. ok is false when the log holds no failure of
 // target.

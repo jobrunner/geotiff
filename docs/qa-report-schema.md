@@ -145,8 +145,11 @@ log, which the encrypted crash bundle maps to their paths and SHA-256.
 The log can carry input bytes in a panic message or a stack trace, and
 even the hash of a minimised input of a few bytes could be reversed, so
 neither the report nor the output of qa quotes the log, a file name or a
-hash. With `-bundle FILE`, a failed run without that file, the encrypted
-bundle of `scripts/fuzz-run.sh`, adds the item `bundle_failed`. A run without an exit status file (timed out, cancelled or not
+hash. With `-ids FILE` (`crash-ids` of `scripts/fuzz-run.sh`), the
+identifiers are those the script printed and wrote into the manifest;
+without the file they follow the log. With `-bundle FILE`, a failed run
+without that file, the encrypted bundle of `scripts/fuzz-run.sh`, adds
+the item `bundle_failed`. A run without an exit status file (timed out, cancelled or not
 started), a non-zero exit status without a failure of the target (a build
 or setup error, or the timeout of `go test`) and a run that matched no
 fuzz target are evaluation errors with the category `infrastructure`,
