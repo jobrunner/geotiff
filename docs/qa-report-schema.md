@@ -9,9 +9,9 @@ CI-005.
 
 ## Writing a report
 
-The commands `bench`, `breaking`, `coverage`, `listed`, `mergegate`,
-`mutation`, `mutation-diff`, `policy`, `ruleset` and `select` accept two
-flags:
+The commands `bench`, `breaking`, `coverage`, `fuzz`, `listed`,
+`mergegate`, `mutation`, `mutation-diff`, `policy`, `ruleset` and `select`
+accept two flags:
 
 | Flag | Meaning |
 |---|---|
@@ -41,7 +41,7 @@ Schema version 1 has the following fields. All of them are always present.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema_version` | integer | Always `1`. A consumer rejects other values. |
-| `gate` | string | The command that wrote the report: `bench`, `breaking`, `coverage`, `listed`, `mergegate`, `mutation`, `mutdiff`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`, `mutdiff` is `qa mutation-diff`. |
+| `gate` | string | The command that wrote the report: `bench`, `breaking`, `coverage`, `fuzz`, `listed`, `mergegate`, `mutation`, `mutdiff`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`, `mutdiff` is `qa mutation-diff`. |
 | `status` | string | `passed`, `failed`, `error` or `pending` (only for `mergegate`), see [Status](#status). |
 | `category` | string | `code`, `quality_regression`, `infrastructure`, `flaky`, `policy` or `security`, see [Category](#category). |
 | `commit_sha` | string | The revision the gate evaluated (`-commit`). |
@@ -94,6 +94,7 @@ carries the category that a failure of the same gate would have.
 | `coverage`, `bench`, `mutation`, `mutdiff`, `listed`, `select` | `quality_regression` |
 | `mutation` with a missing or unusable measurement of the current run | `infrastructure` |
 | `policy`, `ruleset`, `breaking` | `policy` |
+| `fuzz` | `security` |
 | `mergegate` | `policy`; `infrastructure` when the gate fails only because completed runs lack an expected job |
 | `report` | `infrastructure` |
 | any gate with status `error` | `infrastructure` |
@@ -111,6 +112,7 @@ command of qa writes them yet.
 | `mutation` | `no_report`, `no_metadata`, `invalid_metadata`, `invalid_report`, `incomplete`, `wrong_sha` (the measurement of the current run does not count) and `unconfirmed` (fewer comparable measurements than required). The floors of the package stay unchanged; the status stays `passed`. |
 | `mutdiff` | `mutant_lived` and `mutant_not_covered` (violations: the gate fails), `mutant_timed_out`, `mutant_not_viable` and `mutant_skipped` (not blocking), `equivalent` (listed by an entry that the pull request adds or changes) and `stale_equivalent` (an entry of the equivalents file matches no mutant; not blocking). `name` is the mutator type, `actual` the status, column, ordinal and line text of the mutant; a violation that an unchanged entry matches carries the note "re-approve the entry". |
 | `listed` | `floors_missing` |
+| `fuzz` | `crash` (the fuzzer found a failing input; `file` is the reproducer it wrote) and `corpus_failure` (an entry of the seed corpus fails: a committed reproducer, whose path is in `file`, or a value of `f.Add`) |
 | `policy` | the reason of each finding that needs an approval, as in the policy report: `control_surface_changed`, `floor_lowered`, `exception_added` and others |
 | `mergegate` | `check_failed`, `check_pending`, `job_missing` |
 | `ruleset` | `ruleset_drift` |
@@ -131,6 +133,18 @@ infrastructure failure: the report has the category `infrastructure` and
 because their reports predate the metadata, only lead to `unconfirmed`.
 The floor check of a pull request runs gremlins through
 `scripts/mutation.sh` and writes no report.
+
+`fuzz` evaluates one run of `go test -fuzz` for one fuzz target: its
+log (`-log`) and its exit status (`-exit`), a file that the CI step writes
+once `go test` returns. `-package` is the directory of the package
+relative to the module root and `-target` the name of the target. A
+failure of the target fails the gate with the category `security`; the
+item names the package, the target, the reproducer and the failure
+message. A run without an exit status file (timed out, cancelled or not
+started), a non-zero exit status without a failure of the target (a build
+or setup error, or the timeout of `go test`) and a run that matched no
+fuzz target are evaluation errors with the category `infrastructure`,
+never a pass. `docs/ci-policy.md` (Fuzzing) describes the jobs.
 
 `mutdiff` is the diff mutation gate of a pull request, one report per
 selected package. `qa mutation-diff` reads the gremlins report of the
@@ -169,7 +183,9 @@ job that ends without a report fails. The merge gate runs once per head
 commit and names its artifact `qa-report-mergegate-<head>`; the job `pr`
 runs once per selected package and names its artifact
 `qa-report-mutdiff-<package>`, with `/` in the package replaced by `-` and
-`root` for the root package. `listed` and `breaking` can write reports,
+`root` for the root package. The fuzz jobs run once per fuzz target and
+name their artifact `qa-report-fuzz-<package>-<target>`, with the same
+package name. `listed` and `breaking` can write reports,
 but CI does not upload them: `listed` runs before `select` in the same
 job, and `breaking` runs inside `scripts/apicheck.sh`.
 
@@ -183,22 +199,24 @@ job, and `breaking` runs inside `scripts/apicheck.sh`.
 | `policy` | `policy.yml` | `evaluate` |
 | `mergegate` | `merge-gate.yml` | `evaluate` |
 | `ruleset` | `policy-drift.yml` | `drift` |
+| `fuzz` | `ci.yml`, `fuzz.yml` | `fuzz-run`, `fuzz` |
 
 In `policy.yml` and `merge-gate.yml` the upload is the last step of the
 job and runs only when the job evaluated a head commit, so that a failed
-upload cannot change the check run. In the jobs `select`, `pr`, `ratchet`
-and `drift` it is the last step as well; in `coverage` and `bench` it
+upload cannot change the check run. In the jobs `select`, `pr`, `ratchet`,
+`drift`, `fuzz-run` and `fuzz` it is the last step as well; in `coverage` and `bench` it
 comes just before the gate file tripwire, which stays last.
 
 `qa report check` searches a directory tree for files named
 `report-<gate>.json`, validates each one and fails with status 1 when an
 expected report is missing or a report is invalid. Without `-expect` it
-expects the eight gates of the table. Which reports exist depends on the
+expects the nine gates of the table. Which reports exist depends on the
 context, so a caller passes the gates of the runs it checks: the runs of a
-pull request produce `coverage`, `bench`, `select`, `policy` and
+pull request produce `coverage`, `bench`, `select`, `policy`, `fuzz` and
 `mergegate`, and `mutdiff` when the selection names a package;
 `mutation` comes only from the ratchet job after a full mutation run on
 `main`, and `ruleset` only from the scheduled or manual drift check.
+The scheduled and manual fuzz runs produce `fuzz` as well.
 After downloading the artifacts of the runs of a pull request:
 
 ```sh
@@ -221,6 +239,8 @@ Besides the reports, CI keeps the raw data as artifacts:
 | `mutation-selection` | `selection.json` of the job `select`. |
 | `mutation-pr-<package>`, `mutation-<package>` | The gremlins reports and logs, and `mutation-<package>.meta.json` with `package`, `commit_sha`, `gremlins_version`, `config_sha256`, `complete` and `category` of the measurement. The reports of full runs are kept for 90 days, since the ratchet of later runs reads them. |
 | `policy-report` | The policy report with all findings. |
+| `fuzz-log-<package>-<target>` | `fuzz.log`, the output of `go test -fuzz` of a fuzz job. |
+| `fuzz-reproducer-<package>-<target>` | Only from the scheduled and manual runs of `fuzz.yml`, and only after a crash: the new failing inputs at `<package>/testdata/fuzz/<target>/<hash>`, the path at which a fix commits them. Kept for 7 days. |
 
 ## Example
 

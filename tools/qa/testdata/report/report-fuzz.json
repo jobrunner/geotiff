@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "gate": "fuzz",
+  "status": "failed",
+  "category": "security",
+  "commit_sha": "3f786850e387550fdab836ed7e6dc881de23001b",
+  "tool_version": "devel go1.26.0",
+  "items": [
+    {
+      "package": "codec",
+      "file": "codec/testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6",
+      "name": "FuzzLZW",
+      "reason": "crash",
+      "expected": "no failure",
+      "actual": "panic: runtime error: index out of range [4] with length 4"
+    }
+  ],
+  "reproduce": "go test -run='^$' -fuzz='^FuzzLZW$' -fuzztime=20m ./codec",
+  "artifacts": [
+    "fuzz.log"
+  ],
+  "complete": true
+}
