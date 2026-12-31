@@ -110,9 +110,49 @@ func TestOneSidedBenchmark(t *testing.T) {
 	if len(fails) != 0 || !strings.Contains(report, "new") {
 		t.Errorf("failures %q, report %q", fails, report)
 	}
-	report, fails = compare(t, map[string][]Sample{g4: samples("allocs", 9)}, map[string][]Sample{}, benchCfg)
-	if len(fails) != 0 || !strings.Contains(report, "removed") {
-		t.Errorf("failures %q, report %q", fails, report)
+}
+
+func TestRemovedBenchmark(t *testing.T) {
+	const sub = "example.org/lerc/BenchmarkDecode/v6_uint8.lerc2"
+	other := "example.org/lerc/BenchmarkDecode/v7_float.lerc2"
+	// Removed without an exclusion: fails, also for a sub-benchmark and
+	// while the time gate is not blocking.
+	base := map[string][]Sample{g4: samples("allocs", 9), sub: samples("allocs", 1), other: samples("allocs", 1)}
+	head := map[string][]Sample{other: samples("allocs", 1)}
+	report, fails, err := benchFailures(base, head, benchCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fails) != 2 {
+		t.Fatalf("failures %+v, want two removed benchmarks", fails)
+	}
+	for i, n := range []string{sub, g4} {
+		f := fails[i]
+		if f.item.Name != n || f.item.Reason != "removed" || !strings.Contains(f.item.Expected, "add an approved exclude entry") {
+			t.Errorf("failure %d: %+v", i, f.item)
+		}
+	}
+	if strings.Count(report, "| removed |") != 2 {
+		t.Errorf("report:\n%s", report)
+	}
+	// Removed with an exclusion: reported, not failed.
+	cfg := benchCfg
+	cfg.Exclude = []string{g4, sub}
+	report, fails, err = benchFailures(base, head, cfg)
+	if err != nil || len(fails) != 0 {
+		t.Errorf("failures %+v, error %v; want none for excluded benchmarks", fails, err)
+	}
+	if strings.Count(report, "| removed (excluded) |") != 2 {
+		t.Errorf("report:\n%s", report)
+	}
+	// Renamed: the old name fails as removed, the new one is reported.
+	renamed := map[string][]Sample{"example.org/p/BenchmarkNew": samples("allocs", 9)}
+	report, fails, err = benchFailures(map[string][]Sample{g4: samples("allocs", 9)}, renamed, benchCfg)
+	if err != nil || len(fails) != 1 || fails[0].item.Name != g4 {
+		t.Errorf("failures %+v, error %v; want the old name removed", fails, err)
+	}
+	if !strings.Contains(report, "| example.org/p/BenchmarkNew | new |") {
+		t.Errorf("report:\n%s", report)
 	}
 }
 

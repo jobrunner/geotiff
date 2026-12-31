@@ -339,15 +339,33 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 		`-f "$GITHUB_WORKSPACE/tools/qa/mergegate-precheck.jq"`,
 		`if decision=$(precheck "$RUN_HEAD") && [[ "$decision" =~ $decision_re ]]; then`,
 		`echo "::warning::The pre-check failed or gave no valid decision; evaluating ${RUN_HEAD}."`,
-		// One merge-gate check run per head commit: the newest one is
-		// reopened and updated; a new one is created only if there is
-		// none or it cannot be reopened.
-		`gh api -X PATCH "repos/${REPO}/check-runs/${id}" --input "$RUNNER_TEMP/check-reopen.json"`,
-		`echo "prior=${id}" >> "$GITHUB_OUTPUT"`,
+		// The newest merge-gate check run of the head commit is updated.
+		// GitHub does not reopen a completed check run: a final result
+		// updates it in place, a pending result creates a new check run
+		// next to it. A new check run is also created when there is none.
+		"| sort_by(.started_at, .id) | last | select(. != null) | [.id, .status] | @tsv')",
+		`echo "prior=${prior}" >> "$GITHUB_OUTPUT"`,
+		`if [ "$status" = "completed" ]; then`,
+		`elif [ "$CONCLUSION" != "pending" ]; then` + "\n" + `            target="$PRIOR_ID"`,
+		`created=$(gh api -X POST "repos/${REPO}/check-runs" --input "$dir/check-new.json"`,
+		`got=$(gh api -X PATCH "repos/${REPO}/check-runs/${target}" --input "$dir/check.json"`,
+		// Fallback: a completed check run that does not accept the final
+		// result, the ambiguous failure or the evaluator error is replaced
+		// by a new completed check run, verified by status, conclusion and
+		// app, so that a stale success never stays the newest one.
+		"--jq '[.id, .status, (.conclusion // \"none\"), .app.id] | @tsv')",
+		`if ! [[ "$target" =~ ^[1-9][0-9]*$ ]] || [ "$new_app" != "$CONTROLLER_APP_ID" ]; then`,
+		`if [ "$got" != "$want" ] && [ -z "$CHECK_ID" ]; then` + "\n" +
+			`              echo "::warning::Check run ${target} did not accept the result; a new check run is created."` + "\n" +
+			`              create_check "$dir/check.json"`,
+		`created=$(gh api -X POST "repos/${REPO}/check-runs" --input "$RUNNER_TEMP/check-ambiguous-new.json"`,
+		`created=$(gh api -X POST "repos/${REPO}/check-runs" --input "$RUNNER_TEMP/check-error-new.json"`,
+		// The ambiguous result and the error path complete the check run in
+		// use or, failing that, the newest one, even if it is completed.
 		"CHECK_ID: ${{ steps.check.outputs.id || steps.check.outputs.prior }}",
-		"if: (failure() || cancelled()) && (steps.check.outputs.id != '' || steps.check.outputs.prior != '')",
-		// The reopened and the final state are checked in the response.
-		`if [ "$got" != "${id}"$'\t'"in_progress"$'\t'"none" ]; then`,
+		"CHECK_ID: ${{ steps.update.outputs.id || steps.check.outputs.id || steps.check.outputs.prior }}",
+		"if: (failure() || cancelled()) && (steps.update.outputs.id != '' || steps.check.outputs.id != '' || steps.check.outputs.prior != '')",
+		// The state set is checked in the response.
 		`if [ "$got" != "$want" ]; then`,
 		// Several open pull requests with the head commit fail the check.
 		`title: "ambiguous pull request"`,
@@ -377,6 +395,8 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 		`|| [ "$RUN_HEAD" = "$main" ]`,
 		// The check run is no longer taken over only while in progress.
 		`select(. != null and .status != "completed")`,
+		// A completed check run is never reopened.
+		"check-reopen.json", `status: "in_progress", details_url: $url, output: {title: "Evaluating`,
 	} {
 		if strings.Contains(gate, bad) {
 			t.Errorf("merge-gate.yml: contains %q", bad)
@@ -721,5 +741,40 @@ func TestRatchetWorkflow(t *testing.T) {
 	}
 	if !uploaded {
 		t.Error("mutation.yml: the full job does not keep its reports for 90 days")
+	}
+}
+
+// TestMergeGateFallbackPosts checks that the ambiguous step and the error
+// step verify their PATCH and fall back to a new completed failure check
+// run of the controller app. It reads the workflow file as plain text.
+func TestMergeGateFallbackPosts(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/merge-gate.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := strings.Split(string(data), "      - name: ")
+	for _, name := range []string{"Complete the check run for an ambiguous pull request", "Complete the check run after an error"} {
+		i := slices.IndexFunc(steps, func(s string) bool { return strings.HasPrefix(s, name+"\n") })
+		if i < 0 {
+			t.Errorf("merge-gate.yml: no step %q", name)
+			continue
+		}
+		step := steps[i]
+		for _, want := range []string{
+			`--jq '[.status, (.conclusion // "none")] | @tsv') || got=""`,
+			`if [ "$got" != "completed"$'\t'"failure" ]; then`,
+			`gh api -X POST "repos/${REPO}/check-runs"`,
+			`'. + {name: "merge-gate", head_sha: $head}'`,
+			`--jq '[.status, (.conclusion // "none"), .app.id] | @tsv')`,
+			`if [ "$created" != "completed"$'\t'"failure"$'\t'"${CONTROLLER_APP_ID}" ]; then`,
+			"HEAD_SHA: ${{ steps.pr.outputs.head }}",
+		} {
+			if !strings.Contains(step, want) {
+				t.Errorf("merge-gate.yml: step %q lacks %q", name, want)
+			}
+		}
+		if strings.Contains(step, "--silent") {
+			t.Errorf("merge-gate.yml: step %q does not check the response", name)
+		}
 	}
 }

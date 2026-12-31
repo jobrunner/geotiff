@@ -236,6 +236,7 @@ func TestEvaluatePolicy(t *testing.T) {
 			nil, false, false},
 		{"read_error", []Change{{'M', "codec/lzw.go", ""}}, map[string]string{}, nil, false, true},
 	}
+	tests = append(tests, benchPolicyTests...)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := EvaluatePolicy(tt.changes, memRead(tt.files), regularMode, surfaces, "B", "H")
@@ -515,5 +516,84 @@ func TestRepoSurfacesFile(t *testing.T) {
 		if got := surfaceKind(s, p); got != want {
 			t.Errorf("%s: kind %q, want %q", p, got, want)
 		}
+	}
+}
+
+// Benchmark sources for the workload cases of TestEvaluatePolicy.
+const (
+	policyBenchA = "package a\n\nimport \"testing\"\n\nfunc BenchmarkA(b *testing.B) {\n\tfor b.Loop() {\n\t\tf(16)\n\t}\n}\n"
+	// The same body with a comment and a blank line.
+	policyBenchAComment = "package a\n\nimport \"testing\"\n\n// BenchmarkA measures f.\nfunc BenchmarkA(b *testing.B) {\n\n\tfor b.Loop() {\n\t\tf(16) // sixteen\n\t}\n}\n"
+	policyBenchAChanged = "package a\n\nimport \"testing\"\n\nfunc BenchmarkA(b *testing.B) {\n\tfor b.Loop() {\n\t\tf(4096)\n\t}\n}\n"
+	policyBenchRenamed  = "package a\n\nimport \"testing\"\n\nfunc BenchmarkB(b *testing.B) {\n\tfor b.Loop() {\n\t\tf(16)\n\t}\n}\n"
+	policyBenchAdded    = policyBenchA + "\nfunc BenchmarkC(b *testing.B) {\n\tfor b.Loop() {\n\t}\n}\n"
+	policyNoBench       = "package a\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {}\n"
+)
+
+// benchPolicyTests are the cases of TestEvaluatePolicy for changed
+// benchmark workloads.
+var benchPolicyTests = []struct {
+	name    string
+	changes []Change
+	files   map[string]string
+	reasons []string
+	auth    bool
+	wantErr bool
+}{
+	{"bench_body_changed", []Change{{'M', "a/a_test.go", ""}},
+		map[string]string{"B:a/a_test.go": policyBenchA, "H:a/a_test.go": policyBenchAChanged},
+		[]string{"bench_workload_changed"}, true, false},
+	{"bench_comment_only", []Change{{'M', "a/a_test.go", ""}},
+		map[string]string{"B:a/a_test.go": policyBenchA, "H:a/a_test.go": policyBenchAComment},
+		nil, false, false},
+	{"bench_removed", []Change{{'M', "a/a_test.go", ""}},
+		map[string]string{"B:a/a_test.go": policyBenchA, "H:a/a_test.go": policyNoBench},
+		[]string{"bench_workload_changed"}, true, false},
+	{"bench_file_deleted", []Change{{'D', "a/a_test.go", ""}},
+		map[string]string{"B:a/a_test.go": policyBenchA},
+		[]string{"bench_workload_changed"}, true, false},
+	{"bench_renamed", []Change{{'M', "a/a_test.go", ""}},
+		map[string]string{"B:a/a_test.go": policyBenchA, "H:a/a_test.go": policyBenchRenamed},
+		[]string{"bench_workload_changed"}, true, false},
+	{"bench_file_renamed_unchanged", []Change{{'R', "a/b_test.go", "a/a_test.go"}},
+		map[string]string{"B:a/a_test.go": policyBenchA, "H:a/b_test.go": policyBenchA},
+		nil, false, false},
+	{"bench_new", []Change{{'M', "a/a_test.go", ""}},
+		map[string]string{"B:a/a_test.go": policyBenchA, "H:a/a_test.go": policyBenchAdded},
+		nil, false, false},
+	{"bench_new_file", []Change{{'A', "a/a_test.go", ""}},
+		map[string]string{"H:a/a_test.go": policyBenchA},
+		nil, false, false},
+	// A head that does not parse runs no benchmark: they count as removed.
+	{"bench_unparsable", []Change{{'M', "a/a_test.go", ""}},
+		map[string]string{"B:a/a_test.go": policyBenchA, "H:a/a_test.go": "func BenchmarkA(b *testing.B) {\n"},
+		[]string{"bench_workload_changed"}, true, false},
+	{"bench_renamed_to_non_test", []Change{{'R', "a/a.go", "a/a_test.go"}},
+		map[string]string{"B:a/a_test.go": policyBenchA, "H:a/a.go": policyBenchA},
+		[]string{"bench_workload_changed"}, true, false},
+	{"bench_moved_to_ignored", []Change{{'R', "_old/a_test.go", "a/a_test.go"}},
+		map[string]string{"B:a/a_test.go": policyBenchA, "H:_old/a_test.go": policyBenchA},
+		[]string{"bench_workload_changed"}, true, false},
+	{"bench_testdata", []Change{{'M', "a/testdata/x_test.go", ""}},
+		map[string]string{"B:a/testdata/x_test.go": policyBenchA, "H:a/testdata/x_test.go": policyBenchAChanged},
+		[]string{"fixture_changed"}, true, false},
+	{"bench_not_test_file", []Change{{'M', "a/a.go", ""}},
+		map[string]string{"B:a/a.go": policyBenchA, "H:a/a.go": policyBenchAChanged},
+		nil, false, false},
+}
+
+func TestBenchWorkloadFindingDetail(t *testing.T) {
+	surfaces, _ := ParseSurfaces(strings.NewReader(testSurfaces))
+	files := map[string]string{"B:a/a_test.go": policyBenchA + "\nfunc BenchmarkZ(b *testing.B) {}\n", "H:a/a_test.go": policyBenchAChanged}
+	got, err := EvaluatePolicy([]Change{{'M', "a/a_test.go", ""}}, memRead(files), regularMode, surfaces, "B", "H")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Finding{
+		{Path: "a/a_test.go", Kind: "benchmark", Reason: "bench_workload_changed", Detail: "BenchmarkA: body changed", NeedsAuth: true},
+		{Path: "a/a_test.go", Kind: "benchmark", Reason: "bench_workload_changed", Detail: "BenchmarkZ: removed", NeedsAuth: true},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("findings %+v, want %+v", got, want)
 	}
 }

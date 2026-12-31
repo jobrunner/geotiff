@@ -11,7 +11,13 @@
 # both sides alike. Each run uses a fixed benchmark time; with a fixed
 # iteration count, B/op would include set-up costs spread over few
 # iterations. The raw outputs are written to bench-base.txt and
-# bench-head.txt, and benchstat prints a readable comparison. With
+# bench-head.txt, and benchstat prints a readable comparison. A benchmark
+# whose function body differs between BASE_REF and the working tree is
+# listed in bench-workload.txt (qa benchwork); qa bench reports it as
+# workload_changed and does not fail it, because base and head no longer
+# measure the same work. qa policy requires an approval for the same
+# changes. A benchmark of BASE_REF that the working tree no longer runs
+# fails unless .github/quality/bench.txt excludes it. With
 # QA_REPORT set to a file, qa bench also writes its gate report for the
 # checked-out commit there (docs/qa-report-schema.md).
 set -euo pipefail
@@ -69,6 +75,11 @@ build() {
 }
 build base "$tmp/base"
 build head "$root"
+go -C tools/qa run . benchwork -base "$(git -C "$tmp/base" rev-parse HEAD)" -repo "$root" -out "$root/bench-workload.txt"
+if grep -q '^[^#]' bench-workload.txt; then
+	echo "benchmarks with a changed workload (reported, not compared):"
+	grep '^[^#]' bench-workload.txt
+fi
 
 : > bench-base.txt
 : > bench-head.txt
@@ -85,4 +96,4 @@ done
 go run "golang.org/x/perf/cmd/benchstat@${BENCHSTAT_VERSION}" bench-base.txt bench-head.txt || true
 echo
 go -C tools/qa run . bench -base "$root/bench-base.txt" -head "$root/bench-head.txt" \
-	-config "$root/.github/quality/bench.txt" ${report_args[@]+"${report_args[@]}"}
+	-config "$root/.github/quality/bench.txt" -workload "$root/bench-workload.txt" ${report_args[@]+"${report_args[@]}"}

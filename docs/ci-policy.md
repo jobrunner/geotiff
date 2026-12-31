@@ -231,6 +231,55 @@ before the line feed.
 Changes of `require` and `go` lines in `go.mod` need no approval unless they
 are directly next to a matching line.
 
+### Benchmark workloads
+
+The benchmark gate (`bench.yml`, `make bench-compare`) does not compare a
+benchmark whose function body differs between the base and the head:
+`qa benchwork` lists such benchmarks, and `qa bench -workload` reports
+them with the verdict `workload_changed` instead of failing them on time,
+B/op or allocs/op. They are also left out of the Holm family. Otherwise a
+pull request could hide a regression by changing the work a benchmark
+measures, so `qa policy` asks for a review instead.
+
+`qa policy` and `qa benchwork` find these benchmarks with the same
+function over a `git diff --name-status -M` change list (policy: merge
+base to pull request head; bench: first parent of the merge commit to its
+working tree), so every benchmark that `qa bench` treats as
+`workload_changed` also yields a policy finding. The two lists agree for
+benchmark bodies because a change that only `main` made is present on
+both sides of the merge diff and cancels out. For each change, the base side is the old path (none for
+an added or copied file) and the head side the new path (none for a
+deleted file). A side counts only if it is a file ending in `_test.go`
+outside a directory that `go` ignores (`testdata`, or a name starting with
+`.` or `_`); a rename is evaluated whenever its old path counts. On both
+sides, the functions of the form `func BenchmarkXxx(b *testing.B)` are
+compared; comments, blank lines and indentation are ignored. A side that
+does not count, or whose source does not parse, has no benchmarks.
+
+| Change of a benchmark function | Reason | Needs approval |
+|---|---|---|
+| Body changed | `bench_workload_changed` | Yes |
+| Removed, also by a rename of the function or of the file | `bench_workload_changed` | Yes |
+| Added | none | No |
+
+A change that `qa policy` does not see as a body change is not exempted
+by `qa benchwork` either, so the benchmark is measured and compared as
+usual. Neither detects a change of a helper function, a constant or the
+data that a benchmark reads.
+
+Removing a benchmark is checked at the measurement, which also covers
+moves to another package, build constraints and file name suffixes: `qa
+bench` fails every benchmark, and every sub-benchmark, that the results of
+the base contain and those of the head lack, whatever `time-blocking`
+says. The report lists it as `removed` with the hint to add an exclude
+entry. Such a benchmark passes only if `bench.txt` of the head excludes it
+(`exclude <package>/<name>`); adding the exclusion needs an approval
+(`exclusion_added`). An exclusion matches one exact name, so a removed
+benchmark with N sub-benchmarks needs N lines. The exclusions of removed
+benchmarks should be deleted in a later pull request, which needs no
+approval (`exclusion_removed`): a benchmark added again under an excluded
+name would otherwise go unmeasured.
+
 ### Symbolic links
 
 A file that is a symbolic link at the head yields `symlink_changed` and needs
@@ -422,16 +471,58 @@ runs of the head commit, the jobs of every run started by
 `qa mergegate` built from the `main` checkout. The head commit is not
 fetched.
 
-Each head commit has one check run `merge-gate`. An evaluation reopens
-the newest check run of `ci-controller-mihi` on the head commit
-(`in_progress`) and updates it with the result; it creates a new check
-run only if there is none or if the response does not confirm the
-reopening. The check run stays `in_progress` while the result is pending
-and is completed by a success or failure; the response must confirm the
-state set, otherwise the evaluation fails. If the evaluator fails or is
-cancelled after the check run was found or created, the check run is
-completed with the conclusion `failure` and the title `evaluator error`
-or `evaluator cancelled`. Evaluations of the same head commit run one
+An evaluation updates the newest check run `merge-gate` of
+`ci-controller-mihi` on the head commit. GitHub does not reopen a
+completed check run (on 2026-12-31 every evaluation reported that the
+check run could not be reopened), but it accepts a new conclusion and
+output for one. Therefore:
+
+- If there is no such check run, the evaluation creates one
+  (`in_progress`) before it evaluates.
+- If the newest check run is not completed, the evaluation keeps it
+  `in_progress` while the result is pending and completes it with a
+  success or failure.
+- If the newest check run is completed, a success or failure updates it
+  in place with the new conclusion and output. A pending result creates
+  a new check run `in_progress` next to it; GitHub and the pre-check use
+  the newest one.
+
+A head commit therefore usually has one check run `merge-gate`, and
+another one after each change from a completed result back to pending,
+for example after a re-run of a required workflow. The response must
+confirm the state set. If the evaluator fails or is cancelled after the
+check run was found or created, the check run in use, or else the newest
+one found, is completed with the conclusion `failure` and the title
+`evaluator error` or `evaluator cancelled`; a head commit with several
+open pull requests gets the conclusion `failure` with the title
+`ambiguous pull request` in the same way.
+
+Updating a completed check run is not guaranteed to succeed. If it fails
+or the response does not report the state set, the evaluation creates a
+new completed check run with the same conclusion and output, and checks
+that the response reports that status and conclusion and names
+`ci-controller-mihi`. The same fallback applies to `evaluator error`,
+`evaluator cancelled` and `ambiguous pull request`. A new check run is the
+newest one, so an earlier success cannot remain the newest result,
+unless both the update and the fallback creation fail; the job then fails
+and the old result stays until the next evaluation.
+
+A completed result stays visible on the head commit until the next
+evaluation finishes: if `merge-gate` is completed with `success` and a
+required workflow of the same head commit is then re-run, `merge-gate`
+keeps reporting `success` until the evaluation after the next completed
+workflow run sets it to pending (a new check run `in_progress`) or to a
+new conclusion. This window is acceptable for two reasons. A new head
+commit never inherits the check: its check run `merge-gate` is created by
+its own evaluation, and the required checks are strict, so a pull request
+cannot merge with a result of another commit. And the evaluation runs
+after every completed run of a required workflow whose result may change
+the gate: the pre-check evaluates whenever the newest check run is
+completed without `failure` (see above). The window therefore ends with
+the evaluation after the next completed run of a required workflow, at
+the latest after the re-run itself has completed and been evaluated, and
+a merge in this window uses a result that the re-run had not yet
+changed. Evaluations of the same head commit run one
 after another: a running evaluation is not cancelled, and a newer waiting
 run replaces an older waiting one.
 
