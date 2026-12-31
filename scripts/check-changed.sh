@@ -54,10 +54,10 @@ done
 if [ ${#pkgs[@]} -eq 0 ]; then
 	echo "No package selected for the changes since $base_ref."
 elif [ "$mode" = fast ]; then
-	echo "go test -short ${pkgs[*]}"
+	echo "go test -short -count=1 ${pkgs[*]}"
 	go test -short -count=1 "${pkgs[@]}"
 else
-	echo "go test -race ${pkgs[*]}"
+	echo "go test -race -count=1 ${pkgs[*]}"
 	go test -race -count=1 "${pkgs[@]}"
 fi
 
@@ -75,7 +75,7 @@ qa policy -base "$merge_base" -head "$head" -changes "$tmp/policy-changes.z" \
 case $status in
 0) echo "policy: no change since $base_ref needs an approval." ;;
 1)
-	grep -E '^\|' "$tmp/policy.md" | awk -F' \\| ' 'NR <= 2 || $NF ~ /true/'
+	grep -E '^\|' "$tmp/policy.md" | awk -F' \\| ' 'NR <= 2 || $NF ~ /true/' || true
 	echo "policy: NEEDS APPROVAL. The changes above need an approving review of an authorizer" \
 		"on the pull request (docs/ci-policy.md); this does not fail make check-fast."
 	;;
