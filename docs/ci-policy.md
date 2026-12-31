@@ -140,9 +140,10 @@ diff mutation gate (CI-003) closes this gap. Each package job of
 `mutation.yml` in a pull request runs gremlins once through
 `scripts/mutation.sh`, which checks the floors, and then
 `qa mutation-diff`, which filters the same gremlins report against the
-diff between the base revision of the pull request and the checked-out
-head. There is no second run on the base: both checks read one
-measurement made with one method.
+diff between the checked-out merge commit and its first parent, the
+commit of `main` it was merged onto, so later commits on `main` never
+appear as changed lines. There is no second run on the base: both checks
+read one measurement made with one method.
 
 A line of the head is changed when the line diff of `qa policy` (longest
 common subsequence) does not keep it, that is when the pull request adds

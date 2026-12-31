@@ -122,11 +122,11 @@ jobs:
       matrix:
         package: ${{ fromJSON(needs.select.outputs.list) }}
     steps:
-      # The full history: qa mutation-diff reads the files of the base
-      # revision.
+      # The merge commit and its first parent: qa mutation-diff reads the
+      # files of both.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Set up Go
@@ -156,20 +156,27 @@ jobs:
       # the floor check above failed, so the log shows both results; a
       # missing report is an infrastructure error. The equivalents file
       # comes from the checkout of the pull request: it is a control surface
-      # of kind policy, so every change to it needs an approval.
+      # of kind policy, so every change to it needs an approval. The base is
+      # the first parent of the checked-out merge commit, the commit of main
+      # it was merged onto, as in bench.yml: later commits on main never
+      # appear as changed lines.
       - name: Check the mutants on changed lines
         if: ${{ !cancelled() }}
         env:
           PKG: ${{ matrix.package }}
           NAME: ${{ steps.name.outputs.name }}
-          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
+          base=$(git rev-parse HEAD^1)
+          if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the first parent of HEAD is not a commit id: $base"
+            exit 1
+          fi
           go -C tools/qa run . mutation-diff \
             -mutants "$PWD/mutation-${NAME}.json" \
             -package "$PKG" \
-            -base "$BASE" \
+            -base "$base" \
             -head "$head" \
             -repo "$PWD" \
             -equivalent "$PWD/.github/quality/mutation-equivalent.txt" \
