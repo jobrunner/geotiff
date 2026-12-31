@@ -497,8 +497,8 @@ that the response reports that status and conclusion and names
 `ci-controller-mihi`. The same fallback applies to `evaluator error`,
 `evaluator cancelled` and `ambiguous pull request`. A new check run is the
 newest one, so an earlier success cannot remain the newest result,
-whatever GitHub does with the update. If the new check run cannot be
-created either, the job fails.
+unless both the update and the fallback creation fail; the job then fails
+and the old result stays until the next evaluation.
 
 A completed result stays visible on the head commit until the next
 evaluation finishes: if `merge-gate` is completed with `success` and a
