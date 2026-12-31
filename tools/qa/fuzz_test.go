@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -55,9 +58,17 @@ const (
 	fuzzLogNoTarget = "testing: warning: no fuzz tests to fuzz\nPASS\nok  \tgithub.com/jobrunner/geotiff/codec\t0.01s\n"
 )
 
+// fuzzRepro is the content of the reproducers that runFuzzCase writes,
+// and fuzzReproSHA its SHA-256.
+const (
+	fuzzRepro    = "go test fuzz v1\n[]byte(\"xxxx\")\n"
+	fuzzReproSHA = "sha256:b3dab02ddf6758a32b5466cddf9924d42bf52aacde9ed1bec5813c58f8637c53"
+)
+
 // runFuzzCase writes the log and the exit status file (each only when not
-// "-") and runs qa fuzz for pkg and target with a report.
-func runFuzzCase(t *testing.T, pkg, target, log, exit string) (Report, error) {
+// "-") and the reproducers at the given paths below the reproducer
+// directory, and runs qa fuzz for pkg and target with a report.
+func runFuzzCase(t *testing.T, pkg, target, log, exit string, repros ...string) (Report, error) {
 	t.Helper()
 	dir := t.TempDir()
 	if log != "-" {
@@ -66,11 +77,27 @@ func runFuzzCase(t *testing.T, pkg, target, log, exit string) (Report, error) {
 	if exit != "-" {
 		writeFiles(t, dir, "fuzz.exit", exit)
 	}
+	for _, r := range repros {
+		p := filepath.Join(dir, "reproducers", filepath.FromSlash(r))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(fuzzRepro), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rp := filepath.Join(dir, "report.json")
 	err := runFuzz([]string{"-package", pkg, "-target", target, "-fuzztime", "30s",
 		"-log", filepath.Join(dir, "fuzz.log"), "-exit", filepath.Join(dir, "fuzz.exit"),
+		"-reproducers", filepath.Join(dir, "reproducers"),
 		"-report", rp, "-commit", testSHA})
 	return readGateReport(t, rp), err
+}
+
+func TestFuzzReproSHA(t *testing.T) {
+	if got := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(fuzzRepro))); got != fuzzReproSHA {
+		t.Fatalf("fuzzReproSHA is %s", got)
+	}
 }
 
 func TestFuzzPassed(t *testing.T) {
@@ -84,35 +111,43 @@ func TestFuzzPassed(t *testing.T) {
 	if r.Reproduce != "go test -run='^$' -fuzz='^FuzzLZW$' -fuzztime=30s ./codec" {
 		t.Errorf("reproduce %q", r.Reproduce)
 	}
-	if !slices.Equal(r.Artifacts, []string{"fuzz.log"}) {
-		t.Errorf("artifacts %v", r.Artifacts)
+	if len(r.Artifacts) != 0 {
+		t.Errorf("artifacts %v; the log is only in the encrypted bundle", r.Artifacts)
 	}
 }
 
+// TestFuzzFailed: a failure of the target fails the gate with the
+// category security. The item names the reproducer and its SHA-256, but
+// never the failure message or the stack trace of the log, which can
+// carry input bytes (G5).
 func TestFuzzFailed(t *testing.T) {
+	const lzw = "codec/testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6"
 	for _, tt := range []struct {
 		name, pkg, log string
+		repros         []string
 		want           Item
 	}{
-		{"crash", "codec", fuzzLogCrash, Item{Package: "codec", File: "codec/testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6",
-			Name: "FuzzLZW", Reason: "crash", Expected: "no failure",
-			Actual: "panic: runtime error: index out of range [4] with length 4"}},
-		{"crash_root", ".", strings.ReplaceAll(fuzzLogCrash, "geotiff/codec", "geotiff"), Item{Package: ".",
-			File: "testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6", Name: "FuzzLZW", Reason: "crash", Expected: "no failure",
-			Actual: "panic: runtime error: index out of range [4] with length 4"}},
-		{"crash_nested", "internal/ccitt", fuzzLogCrash, Item{Package: "internal/ccitt",
-			File: "internal/ccitt/testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6", Name: "FuzzLZW", Reason: "crash",
-			Expected: "no failure", Actual: "panic: runtime error: index out of range [4] with length 4"}},
-		{"hung", "codec", fuzzLogHung, Item{Package: "codec", File: "codec/testdata/fuzz/FuzzLZW/77aa00ff",
-			Name: "FuzzLZW", Reason: "crash", Expected: "no failure",
-			Actual: "fuzzing process hung or terminated unexpectedly: exit status 2"}},
-		{"corpus", "codec", fuzzLogCorpus, Item{Package: "codec", File: "codec/testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6",
-			Name: "FuzzLZW", Reason: "corpus_failure", Expected: "no failure", Actual: "decoded 3 bytes, want 4"}},
-		{"seed", "codec", fuzzLogSeed, Item{Package: "codec", Name: "FuzzLZW", Reason: "corpus_failure",
-			Expected: "no failure", Actual: "panic: boom"}},
+		{"crash", "codec", fuzzLogCrash, []string{lzw}, Item{Package: "codec", File: lzw,
+			Name: "FuzzLZW", Reason: "crash", Expected: "no failure", Actual: fuzzReproSHA}},
+		{"crash_without_reproducer_file", "codec", fuzzLogCrash, nil, Item{Package: "codec", File: lzw,
+			Name: "FuzzLZW", Reason: "crash", Expected: "no failure"}},
+		{"crash_root", ".", strings.ReplaceAll(fuzzLogCrash, "geotiff/codec", "geotiff"),
+			[]string{"testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6"}, Item{Package: ".",
+				File: "testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6", Name: "FuzzLZW", Reason: "crash", Expected: "no failure",
+				Actual: fuzzReproSHA}},
+		{"crash_nested", "internal/ccitt", fuzzLogCrash, []string{"internal/ccitt/testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6"},
+			Item{Package: "internal/ccitt", File: "internal/ccitt/testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6",
+				Name: "FuzzLZW", Reason: "crash", Expected: "no failure", Actual: fuzzReproSHA}},
+		{"hung", "codec", fuzzLogHung, []string{"codec/testdata/fuzz/FuzzLZW/77aa00ff"}, Item{Package: "codec",
+			File: "codec/testdata/fuzz/FuzzLZW/77aa00ff", Name: "FuzzLZW", Reason: "crash", Expected: "no failure",
+			Actual: fuzzReproSHA}},
+		{"corpus", "codec", fuzzLogCorpus, nil, Item{Package: "codec", File: lzw,
+			Name: "FuzzLZW", Reason: "corpus_failure", Expected: "no failure"}},
+		{"seed", "codec", fuzzLogSeed, nil, Item{Package: "codec", Name: "FuzzLZW", Reason: "corpus_failure",
+			Expected: "no failure"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := runFuzzCase(t, tt.pkg, "FuzzLZW", tt.log, "1\n")
+			r, err := runFuzzCase(t, tt.pkg, "FuzzLZW", tt.log, "1\n", tt.repros...)
 			if !errors.Is(err, errGate) {
 				t.Fatalf("error %v, want the gate to fail", err)
 			}
@@ -121,6 +156,12 @@ func TestFuzzFailed(t *testing.T) {
 			}
 			if len(r.Items) != 1 || r.Items[0] != tt.want {
 				t.Errorf("items %+v, want %+v", r.Items, tt.want)
+			}
+			data, _ := json.Marshal(r)
+			for _, secret := range []string{"panic", "index out of range", "boom", "decoded 3 bytes", "hung", "goroutine", "xxxx"} {
+				if strings.Contains(string(data), secret) {
+					t.Errorf("the report carries %q from the log or the input: %s", secret, data)
+				}
 			}
 		})
 	}

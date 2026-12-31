@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,10 +18,6 @@ import (
 // fuzzTargetRE matches the name of a Go fuzz target.
 var fuzzTargetRE = regexp.MustCompile(`^Fuzz[A-Za-z0-9_]*$`)
 
-// fuzzFileLineRE matches the location prefix go test puts before a
-// failure message, such as "testing.go:1927: ".
-var fuzzFileLineRE = regexp.MustCompile(`^[\w.-]+\.go:\d+: `)
-
 // runFuzz evaluates one run of go test -fuzz for one target: the log it
 // wrote and its exit status, which the CI step records in a file once go
 // test returns. A failure of the target, a new crashing input or a corpus
@@ -29,6 +26,12 @@ var fuzzFileLineRE = regexp.MustCompile(`^[\w.-]+\.go:\d+: `)
 // that failed without a failure of the target (a build or setup error, or
 // the timeout of go test) and one that ran no fuzz target are errors with
 // the category infrastructure, never a pass.
+//
+// The log can carry input bytes in a panic message or a stack trace, and
+// a crashing input can be security relevant, so neither the report nor
+// the output of qa fuzz quotes the log: an item names the reproducer and
+// its SHA-256 only. The log itself travels in the encrypted bundle of
+// scripts/fuzz-run.sh.
 func runFuzz(args []string) (err error) {
 	flags := flag.NewFlagSet("fuzz", flag.ContinueOnError)
 	rep := newGateReport("fuzz", categorySecurity, "")
@@ -38,6 +41,7 @@ func runFuzz(args []string) (err error) {
 	fuzztime := flags.String("fuzztime", "", "the -fuzztime of the run, for the reproduce command")
 	logFile := flags.String("log", "", "output of go test -fuzz (required)")
 	exitFile := flags.String("exit", "", "file with the exit status of go test -fuzz, written once go test returned (required)")
+	reproducers := flags.String("reproducers", "", "directory with the new failing inputs at their paths relative to the repository root, for their SHA-256")
 	if err := rep.parse(flags, args); err != nil {
 		return err
 	}
@@ -75,7 +79,6 @@ func runFuzz(args []string) (err error) {
 	if rerr != nil {
 		return fmt.Errorf("fuzz: %w", rerr)
 	}
-	rep.artifact(filepath.Base(*logFile))
 
 	if status == 0 {
 		if strings.Contains(string(log), "no fuzz tests to fuzz") {
@@ -88,11 +91,23 @@ func runFuzz(args []string) (err error) {
 	if !ok {
 		return fmt.Errorf("fuzz: go test exited with status %d without a failure of %s; see %s (build, setup or timeout error)", status, *target, filepath.Base(*logFile))
 	}
-	where := it.File
+	if it.File != "" && *reproducers != "" {
+		data, rerr := os.ReadFile(filepath.Join(*reproducers, filepath.FromSlash(it.File)))
+		switch {
+		case rerr == nil:
+			it.Actual = fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+		case !errors.Is(rerr, fs.ErrNotExist):
+			return fmt.Errorf("fuzz: %w", rerr)
+		}
+	}
+	where, sum := it.File, it.Actual
 	if where == "" {
 		where = "no reproducer file"
 	}
-	fmt.Printf("FAIL %s %s: %s (%s): %s\n", *pkg, *target, it.Reason, where, it.Actual)
+	if sum == "" {
+		sum = "no hash"
+	}
+	fmt.Printf("FAIL %s %s: %s (%s, %s)\n", *pkg, *target, it.Reason, where, sum)
 	rep.add(it)
 	return errGate
 }
@@ -102,7 +117,8 @@ func runFuzz(args []string) (err error) {
 // testdata/fuzz/<target>/ and corpus_failure for an entry of the seed
 // corpus, a committed reproducer or an f.Add value, that fails. The file
 // of the item is the reproducer relative to the repository root, when
-// there is one. ok is false when the log holds no failure of target.
+// there is one. The failure message is not taken over: it can carry input
+// bytes. ok is false when the log holds no failure of target.
 func fuzzFailure(log, pkg, target string) (it Item, ok bool) {
 	q := regexp.QuoteMeta(target)
 	failRE := regexp.MustCompile(`^--- FAIL: ` + q + ` \(`)
@@ -111,14 +127,13 @@ func fuzzFailure(log, pkg, target string) (it Item, ok bool) {
 
 	it = Item{Package: pkg, Name: target, Reason: "crash", Expected: "no failure"}
 	corpus := false
-	inFailure := false
 	sc := bufio.NewScanner(strings.NewReader(log))
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
 		line := sc.Text()
 		switch {
 		case failRE.MatchString(line):
-			ok, inFailure = true, true
+			ok = true
 		case corpusRE.MatchString(line):
 			corpus = true
 			if name := corpusRE.FindStringSubmatch(line)[1]; regexp.MustCompile(`^[0-9A-Za-z]+$`).MatchString(name) {
@@ -126,16 +141,6 @@ func fuzzFailure(log, pkg, target string) (it Item, ok bool) {
 			}
 		case writtenRE.MatchString(line):
 			it.File = path.Join(pkg, writtenRE.FindStringSubmatch(line)[1])
-		case inFailure && it.Actual == "":
-			msg := strings.TrimSpace(line)
-			if msg == "" || strings.HasPrefix(msg, "--- FAIL: ") {
-				continue
-			}
-			if !strings.HasPrefix(line, " ") {
-				inFailure = false
-				continue
-			}
-			it.Actual = fuzzFileLineRE.ReplaceAllString(msg, "")
 		}
 	}
 	if corpus {

@@ -12,12 +12,10 @@
       "name": "FuzzLZW",
       "reason": "crash",
       "expected": "no failure",
-      "actual": "panic: runtime error: index out of range [4] with length 4"
+      "actual": "sha256:b3dab02ddf6758a32b5466cddf9924d42bf52aacde9ed1bec5813c58f8637c53"
     }
   ],
   "reproduce": "go test -run='^$' -fuzz='^FuzzLZW$' -fuzztime=20m ./codec",
-  "artifacts": [
-    "fuzz.log"
-  ],
+  "artifacts": [],
   "complete": true
 }
