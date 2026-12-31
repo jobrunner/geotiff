@@ -44,12 +44,10 @@
 #     (SampleUncachedLERCMask). Tolerance: twice the largest deviation,
 #     rounded up, gives 22 %. A rise below that is reported only.
 #
-# Calibration of the significance test (2026-12-30) for the switch to
-# time-method mann-whitney with time-alpha 0.05, time-min-effect-pct 5 and
-# time-min-rounds 10, which follows in a separate change; until then the
-# tolerance above applies. Same five A/A runs, kept in
-# tools/qa/testdata/bench/aa (TestTimeVerdictAA, TestTimeVerdictInjected).
-# Holm family: 22 benchmarks.
+# Calibration of the significance test (2026-12-30) on the same five A/A
+# runs, kept in tools/qa/testdata/bench/aa (TestTimeVerdictAA,
+# TestTimeVerdictInjected). Holm family: 22 benchmarks. time-tolerance-pct
+# stays as the fallback for time-method tolerance.
 #   - Without a minimum effect, alpha 0.05 fails one benchmark in one run:
 #     lerc bluemarble with a median ratio of 1.025 (p 0.00053, p (Holm)
 #     0.012). Ten interleaved rounds detect such small, systematic shifts;
@@ -74,7 +72,7 @@
 #     test of the per-round ratios is a possible follow-up.
 #   - The calibration is in-sample: the minimum effect was chosen on the
 #     same 110 A/A comparisons (5 runs, 22 benchmarks) that
-#     TestTimeVerdictAA pins. Five A/A runs after the switch validate it.
+#     TestTimeVerdictAA pins. Five A/A runs after the merge validate it.
 #
 # A calibration run is started with
 #   gh workflow run bench.yml --ref main -f base=HEAD
@@ -82,4 +80,8 @@
 bytes-tolerance-pct 1
 time-tolerance-pct 22
 time-blocking true
+time-method mann-whitney
+time-alpha 0.05
+time-min-effect-pct 5
+time-min-rounds 10
 exclude github.com/jobrunner/geotiff/BenchmarkReadWindowUncached

@@ -375,8 +375,10 @@ repeated measurements on the CI runner:
 - API compatibility: an incompatible change of the exported API since the
   latest release requires a commit marked as a breaking change.
 - Benchmarks: the benchmarks of the pull request and of its base run in turns
-  on the same runner; allocs/op must not rise, B/op and ns/op may rise by at
-  most the tolerances in `bench.txt`.
+  on the same runner; allocs/op must not rise, B/op may rise by at most the
+  tolerance in `bench.txt`, and ns/op fails when a one-sided Mann-Whitney
+  test, adjusted by Holm over the benchmarks that are not excluded, finds a
+  significant rise larger than the minimum effect in `bench.txt`.
 
 After the weekly full mutation run, the coverage and mutation floors are
 raised to the new measurements in a pull request; they are never lowered
