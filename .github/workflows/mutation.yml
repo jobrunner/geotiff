@@ -156,10 +156,12 @@ jobs:
       # the floor check above failed, so the log shows both results; a
       # missing report is an infrastructure error. The equivalents file
       # comes from the checkout of the pull request: it is a control surface
-      # of kind policy, so every change to it needs an approval. The base is
-      # the first parent of the checked-out merge commit, the commit of main
-      # it was merged onto, as in bench.yml: later commits on main never
-      # appear as changed lines.
+      # of kind policy, so every change to it needs an approval. Only an
+      # entry that the pull request adds or changes exempts a mutant on a
+      # changed line; the copy of the base, empty when the base has none,
+      # tells which entries are unchanged. The base is the first parent of
+      # the checked-out merge commit, the commit of main it was merged onto,
+      # as in bench.yml: later commits on main never appear as changed lines.
       - name: Check the mutants on changed lines
         if: ${{ !cancelled() }}
         env:
@@ -173,13 +175,20 @@ jobs:
             echo "::error::the first parent of HEAD is not a commit id: $base"
             exit 1
           fi
+          eq=.github/quality/mutation-equivalent.txt
+          if git cat-file -e "$base:$eq" 2> /dev/null; then
+            git show "$base:$eq" > "$RUNNER_TEMP/mutation-equivalent-base.txt"
+          else
+            : > "$RUNNER_TEMP/mutation-equivalent-base.txt"
+          fi
           go -C tools/qa run . mutation-diff \
             -mutants "$PWD/mutation-${NAME}.json" \
             -package "$PKG" \
             -base "$base" \
             -head "$head" \
             -repo "$PWD" \
-            -equivalent "$PWD/.github/quality/mutation-equivalent.txt" \
+            -equivalent "$PWD/$eq" \
+            -equivalent-base "$RUNNER_TEMP/mutation-equivalent-base.txt" \
             -report "$PWD/report-mutdiff.json" \
             -commit "$head"
 

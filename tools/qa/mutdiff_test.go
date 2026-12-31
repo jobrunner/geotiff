@@ -86,6 +86,14 @@ func TestRunMutDiff(t *testing.T) {
 	}
 	shifted := "package codec\n\n// A reports a positive x.\n// It has no other use.\n" + strings.TrimPrefix(mutDiffBase, "package codec\n")
 	changedA := strings.Replace(mutDiffBase, "x > 0", "x >= 0", 1)
+	reordered := "package codec\n\nfunc B(x int) bool {\n\treturn x < 10\n}\n\nfunc A(x int) bool {\n\treturn x > 0\n}\n"
+	inserted := "package codec\n\nfunc Z(x int) bool {\n\treturn x > 0\n}\n\n" + strings.TrimPrefix(mutDiffBase, "package codec\n\n")
+	reformatted := strings.Replace(mutDiffBase, "\treturn x > 0", "\treturn  x > 0", 1)
+	approvedEntry := "codec/a.go\tCONDITIONALS_BOUNDARY\t1\treturn x > 0\tapproved\n"
+	staleEntries := "codec/a.go\tCONDITIONALS_BOUNDARY\t1\treturn x > 0\tgone\n" +
+		"codec/a.go\tCONDITIONALS_BOUNDARY\t1\treturn x < 10\tunchanged line, still matches\n" +
+		"tile/t.go\tCONDITIONALS_BOUNDARY\t1\treturn x\tother package\n" +
+		"codec/sub/x.go\tCONDITIONALS_BOUNDARY\t1\treturn x\tnested\n"
 	lived := func(line int) []testMutation {
 		return []testMutation{{"CONDITIONALS_BOUNDARY", "LIVED", line, 11}}
 	}
@@ -95,16 +103,28 @@ func TestRunMutDiff(t *testing.T) {
 		base, head map[string]string
 		report     map[string][]testMutation // nil: no report file
 		equivalent string
-		wantErr    string // "gate" for errGate, "" for none, else a substring
-		reasons    []string
-		out        []string
+		// equivalentBase is the equivalents file of the base; it is
+		// passed together with equivalent.
+		equivalentBase string
+		wantErr        string // "gate" for errGate, "" for none, else a substring
+		reasons        []string
+		out            []string
 	}{
 		{
 			// The function moves down by two lines; its code is unchanged.
-			name: "moved_function", pkg: "codec",
+			name: "shifted_code", pkg: "codec",
 			base: map[string]string{"codec/a.go": mutDiffBase}, head: map[string]string{"codec/a.go": shifted},
 			report: map[string][]testMutation{"a.go": lived(7)},
 			out:    []string{"0 violations"},
+		},
+		{
+			// B moves above A: the line diff keeps one of them, the other
+			// counts as changed (docs/ci-policy.md).
+			name: "reordered_function", pkg: "codec",
+			base: map[string]string{"codec/a.go": mutDiffBase}, head: map[string]string{"codec/a.go": reordered},
+			report:  map[string][]testMutation{"a.go": {{"CONDITIONALS_BOUNDARY", "LIVED", 4, 11}, {"CONDITIONALS_BOUNDARY", "LIVED", 8, 11}}},
+			wantErr: "gate", reasons: []string{"mutant_lived"},
+			out: []string{"1 violations"},
 		},
 		{
 			name: "new_lived_in_changed_line", pkg: "codec",
@@ -142,20 +162,45 @@ func TestRunMutDiff(t *testing.T) {
 		{
 			name: "equivalent_listed", pkg: "codec",
 			base: map[string]string{"codec/a.go": mutDiffBase}, head: map[string]string{"codec/a.go": changedA},
-			report:     map[string][]testMutation{"a.go": lived(4)},
-			equivalent: "# header\ncodec/a.go\tCONDITIONALS_BOUNDARY\t1\treturn  x >= 0\tx is never 0 here\n",
-			reasons:    []string{"equivalent"},
-			out:        []string{"Equivalent", "0 violations"},
+			report: map[string][]testMutation{"a.go": lived(4)},
+			// The entry is new in the pull request; policy requires the
+			// approval.
+			equivalent:     "# header\ncodec/a.go\tCONDITIONALS_BOUNDARY\t1\treturn  x >= 0\tx is never 0 here\n",
+			equivalentBase: "# header\n",
+			reasons:        []string{"equivalent"},
+			out:            []string{"Equivalent", "0 violations"},
 		},
 		{
 			name: "stale_equivalent_entry", pkg: "codec",
 			base: map[string]string{"codec/a.go": mutDiffBase}, head: map[string]string{"codec/a.go": changedA},
 			report: map[string][]testMutation{"a.go": lived(8)},
-			equivalent: "codec/a.go\tCONDITIONALS_BOUNDARY\t1\treturn x > 0\tgone\n" +
-				"codec/a.go\tCONDITIONALS_BOUNDARY\t1\treturn x < 10\tunchanged line, still matches\n" +
-				"tile/t.go\tCONDITIONALS_BOUNDARY\t1\treturn x\tother package\n",
-			reasons: []string{"stale_equivalent"},
-			out:     []string{"Stale", "line 1: codec/a.go"},
+			// Unchanged entries; the one for a nested file counts for the
+			// package by its prefix.
+			equivalent: staleEntries, equivalentBase: staleEntries,
+			reasons: []string{"stale_equivalent", "stale_equivalent"},
+			out:     []string{"Stale", "line 1: codec/a.go", "line 4: codec/sub/x.go"},
+		},
+		{
+			// The reviewer's exploit: an approved entry for A's mutant; the
+			// pull request inserts Z with the same line above A, whose new
+			// mutant takes ordinal 1 while A's mutant moves to an
+			// unchanged line.
+			name: "approved_entry_inherited_by_inserted_code", pkg: "codec",
+			base: map[string]string{"codec/a.go": mutDiffBase}, head: map[string]string{"codec/a.go": inserted},
+			report:     map[string][]testMutation{"a.go": {{"CONDITIONALS_BOUNDARY", "LIVED", 4, 11}, {"CONDITIONALS_BOUNDARY", "LIVED", 8, 11}}},
+			equivalent: approvedEntry, equivalentBase: approvedEntry,
+			wantErr: "gate", reasons: []string{"mutant_lived"},
+			out: []string{"codec/a.go:4:11 CONDITIONALS_BOUNDARY LIVED", "re-approve the entry", "0 stale entries"},
+		},
+		{
+			// Reformatting keeps the normalised text but changes the line:
+			// the unchanged entry no longer exempts the mutant.
+			name: "unchanged_entry_reformatted_line", pkg: "codec",
+			base: map[string]string{"codec/a.go": mutDiffBase}, head: map[string]string{"codec/a.go": reformatted},
+			report:     map[string][]testMutation{"a.go": lived(4)},
+			equivalent: approvedEntry, equivalentBase: approvedEntry,
+			wantErr: "gate", reasons: []string{"mutant_lived"},
+			out: []string{"re-approve the entry"},
 		},
 		{
 			name: "timeout_not_blocking", pkg: "codec",
@@ -190,6 +235,13 @@ func TestRunMutDiff(t *testing.T) {
 			report:  map[string][]testMutation{"a.go": lived(40)},
 			wantErr: "the head has",
 		},
+		{
+			// changedA has 9 lines and a final line feed.
+			name: "line_after_final_newline", pkg: "codec",
+			base: map[string]string{"codec/a.go": mutDiffBase}, head: map[string]string{"codec/a.go": changedA},
+			report:  map[string][]testMutation{"a.go": lived(10)},
+			wantErr: "the head has 9 lines",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, base, head := mutDiffRepo(t, tc.base, tc.head)
@@ -202,7 +254,8 @@ func TestRunMutDiff(t *testing.T) {
 			args := []string{"-mutants", mutants, "-package", tc.pkg, "-base", base, "-head", head, "-repo", dir,
 				"-report", rp, "-commit", head}
 			if tc.equivalent != "" {
-				args = append(args, "-equivalent", writeFiles(t, tmp, "eq.txt", tc.equivalent)[0])
+				f := writeFiles(t, tmp, "eq.txt", tc.equivalent, "eq-base.txt", tc.equivalentBase)
+				args = append(args, "-equivalent", f[0], "-equivalent-base", f[1])
 			}
 			var out bytes.Buffer
 			err := runMutDiff(args, &out)
@@ -277,7 +330,7 @@ func TestMutantOrdinal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := EvaluateMutDiff(rep, "p", blob, "B", "H", nil)
+	res, err := EvaluateMutDiff(rep, "p", blob, "B", "H", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,6 +386,24 @@ func TestParseGremlinsMutants(t *testing.T) {
 	}
 }
 
+func TestInPackage(t *testing.T) {
+	for _, c := range []struct {
+		file, pkg string
+		want      bool
+	}{
+		{"codec/a.go", "codec", true},
+		{"codec/sub/x.go", "codec", true},
+		{"codecs/a.go", "codec", false},
+		{"a.go", ".", true},
+		{"codec/a.go", ".", false},
+		{"internal/ccitt/ccitt.go", "internal/ccitt", true},
+	} {
+		if got := inPackage(c.file, c.pkg); got != c.want {
+			t.Errorf("inPackage(%q, %q) = %t", c.file, c.pkg, got)
+		}
+	}
+}
+
 func TestRunMutDiffFlags(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	for _, args := range [][]string{
@@ -342,6 +413,8 @@ func TestRunMutDiffFlags(t *testing.T) {
 		{"-mutants", "x.json", "-package", "../codec", "-base", sha, "-head", sha},
 		{"-mutants", "x.json", "-package", "codec/", "-base", sha, "-head", sha},
 		{"-mutants", "x.json", "-package", "codec", "-base", sha, "-head", sha, "extra"},
+		{"-mutants", "x.json", "-package", "codec", "-base", sha, "-head", sha, "-equivalent", "eq.txt"},
+		{"-mutants", "x.json", "-package", "codec", "-base", sha, "-head", sha, "-equivalent-base", "eq.txt"},
 		{"-mutants", "x.json", "-package", "codec", "-base", sha, "-head", sha, "-report", "r.json", "-commit", strings.Repeat("b", 40)},
 	} {
 		if err := runMutDiff(args, &bytes.Buffer{}); err == nil || errors.Is(err, errGate) {

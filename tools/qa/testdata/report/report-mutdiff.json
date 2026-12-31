@@ -16,7 +16,7 @@
       "actual": "NOT COVERED at column 7, ordinal 1: if n > limit {"
     }
   ],
-  "reproduce": "scripts/mutation.sh internal/ccitt && go -C tools/qa run . mutation-diff -mutants \"$PWD/mutation-internal-ccitt.json\" -package internal/ccitt -base 9d07b9c0000000000000000000000000000000aa -head 3f786850e387550fdab836ed7e6dc881de23001b -repo \"$PWD\" -equivalent \"$PWD/.github/quality/mutation-equivalent.txt\"",
+  "reproduce": "scripts/mutation.sh internal/ccitt && go -C tools/qa run . mutation-diff -mutants \"$PWD/mutation-internal-ccitt.json\" -package internal/ccitt -base 9d07b9c0000000000000000000000000000000aa -head 3f786850e387550fdab836ed7e6dc881de23001b -repo \"$PWD\" -equivalent \"$PWD/.github/quality/mutation-equivalent.txt\" -equivalent-base <(git show 9d07b9c0000000000000000000000000000000aa:.github/quality/mutation-equivalent.txt 2>/dev/null)",
   "artifacts": [
     "mutation-equivalent.txt",
     "mutation-internal-ccitt.json"

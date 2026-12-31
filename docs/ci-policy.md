@@ -149,15 +149,17 @@ A line of the head is changed when the line diff of `qa policy` (longest
 common subsequence) does not keep it, that is when the pull request adds
 or edits it. Every line of a new file is changed; a file that the pull
 request does not touch has no changed lines, and code that only shifts
-because lines above it were added or removed keeps its lines. On a changed
-line:
+because lines above it were added or removed keeps its lines. A renamed
+file counts as new, since its head path does not exist at the base: all
+its lines are changed. The check thus fails closed; there is no mapping
+of renames. On a changed line:
 
 | Mutant status | Result |
 |---|---|
 | `LIVED`, `NOT COVERED` | Violation; the job fails. |
 | `TIMED OUT`, `NOT VIABLE`, `SKIPPED` | Reported, not blocking. |
 | `KILLED` | Not reported. |
-| Listed in the equivalents file | Reported as `equivalent`, not blocking. |
+| Listed by an entry that the pull request adds or changes | Reported as `equivalent`, not blocking. |
 
 Mutants on unchanged lines are left to the floors. A missing or invalid
 gremlins report is an infrastructure error (exit status 2), never a kill.
@@ -168,19 +170,29 @@ untested function as `SKIPPED`.
 A mutant is identified by its file relative to the module root, its
 mutator type, the text of its line (trimmed, inner white space collapsed)
 and its ordinal among the mutants of the file with the same type and text.
-The identity does not contain the line number, so an entry stays valid
-when code above it moves. A block that changes its order relative to
-other code, such as a function moved below another, counts as changed
-where the line diff does not keep it.
+A block that changes its order relative to other code, such as a function
+moved below another, counts as changed where the line diff does not keep
+it.
 
 `.github/quality/mutation-equivalent.txt` lists mutants that no test can
 kill, one tab-separated entry per line: file, mutator type, ordinal, line
 text and reason. `qa mutation-diff` prints the entry for each violation.
-An entry that matches no mutant of its package is reported as stale and
-does not block. The package job reads the file from the checkout of the
-pull request, so a pull request can add an entry; the file is a control
-surface of kind `policy`, and every change to it needs an approval
+The package job reads the file from the checkout of the pull request and
+the same file from the base revision. An entry exempts a mutant on a
+changed line only when the pull request adds or changes it, that is when
+the base holds no identical entry. The file is a control surface of kind
+`policy`, so such an entry needs an approval
 (see [Approval path](#approval-path)).
+
+An unchanged entry never exempts a mutant on a changed line. Otherwise
+code with the same line text, inserted above an approved mutant, would
+take over its ordinal and its exemption while the approved mutant moves
+to an unchanged line. A pull request that touches the line of an exempted
+mutant therefore has to confirm the entry again: it reports the mutant as
+a violation with the note "re-approve the entry", and the entry has to be
+changed, for example in its reason, and approved anew. An entry that
+matches no mutant of its package (the files below the package directory)
+is reported as stale and does not block.
 
 ### Fixtures
 

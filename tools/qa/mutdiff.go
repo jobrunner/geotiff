@@ -59,10 +59,12 @@ type gremlinsReport struct {
 // module root. Text is the normalised text of its line in the head and
 // Ordinal counts, from 1, the mutants of the file with the same type and
 // text in the order of line and column. File, Type, Ordinal and Text
-// identify the mutant independently of its line number.
+// identify the mutant independently of its line number. Reapprove marks
+// a violation that an unchanged entry of the equivalents file matches.
 type Mutant struct {
 	Package, File, Type, Status, Text string
 	Line, Column, Ordinal             int
+	Reapprove                         bool
 }
 
 // Equivalent is one entry of the equivalents file.
@@ -70,6 +72,21 @@ type Equivalent struct {
 	File, Type, Text, Reason string
 	Ordinal                  int
 	Line                     int // line in the equivalents file
+}
+
+// sameEntry reports whether two entries agree in every field but the line.
+func sameEntry(a, b Equivalent) bool {
+	return a.File == b.File && a.Type == b.Type && a.Ordinal == b.Ordinal && a.Text == b.Text && a.Reason == b.Reason
+}
+
+// inPackage reports whether the module-relative file lies below the
+// package directory pkg; for the root package, whether it lies in the
+// module root itself.
+func inPackage(file, pkg string) bool {
+	if pkg == "." {
+		return !strings.Contains(file, "/")
+	}
+	return strings.HasPrefix(file, pkg+"/")
 }
 
 // MutDiffResult classifies the mutants on changed lines.
@@ -168,11 +185,24 @@ func changedLines(base []byte, baseExists bool, head []byte) []bool {
 
 // EvaluateMutDiff classifies the mutants of the gremlins report of the
 // package pkg ("." for the root) that lie on lines changed between base
-// and head. Equivalents of other packages are ignored.
-func EvaluateMutDiff(rep gremlinsReport, pkg string, blob BlobFunc, base, head string, equivalents []Equivalent) (MutDiffResult, error) {
+// and head. A file that does not exist at base under its head path, such
+// as the destination of a rename, has only changed lines.
+//
+// equivalents is the equivalents file of the head, baseEquivalents that of
+// the base. Only an entry that the base does not hold, which needs an
+// approval as a change of a policy surface, exempts a mutant on a changed
+// line. A mutant that an unchanged entry matches stays a violation with
+// Reapprove set: code with the same line text inserted above a listed
+// mutant would otherwise inherit its ordinal and its exemption. Every
+// entry of the package that matches no mutant is stale.
+func EvaluateMutDiff(rep gremlinsReport, pkg string, blob BlobFunc, base, head string, equivalents, baseEquivalents []Equivalent) (MutDiffResult, error) {
 	var res MutDiffResult
 	var onChanged []Mutant
 	matched := make([]bool, len(equivalents))
+	isNew := make([]bool, len(equivalents))
+	for j, e := range equivalents {
+		isNew[j] = !slices.ContainsFunc(baseEquivalents, func(b Equivalent) bool { return sameEntry(e, b) })
+	}
 	same := func(e Equivalent, m Mutant) bool {
 		return e.File == m.File && e.Type == m.Type && e.Ordinal == m.Ordinal && e.Text == m.Text
 	}
@@ -191,10 +221,15 @@ func EvaluateMutDiff(rep gremlinsReport, pkg string, blob BlobFunc, base, head s
 		}
 		lines := strings.Split(string(h), "\n")
 		changed := changedLines(b, baseOK, h)
+		// A final line feed ends the last line and starts no new one.
+		n := len(lines)
+		if strings.HasSuffix(string(h), "\n") {
+			n--
+		}
 		var ms []Mutant
 		for _, m := range f.Mutations {
-			if m.Line > len(lines) {
-				return res, fmt.Errorf("%s: mutant on line %d, the head has %d lines", file, m.Line, len(lines))
+			if m.Line > n {
+				return res, fmt.Errorf("%s: mutant on line %d, the head has %d lines", file, m.Line, n)
 			}
 			ms = append(ms, Mutant{Package: pkg, File: file, Type: m.Type, Status: m.Status,
 				Text: normaliseLine(lines[m.Line-1]), Line: m.Line, Column: m.Column})
@@ -221,18 +256,27 @@ func EvaluateMutDiff(rep gremlinsReport, pkg string, blob BlobFunc, base, head s
 		}
 	}
 	for _, m := range onChanged {
+		listed := false
+		exempt := false
+		for j, e := range equivalents {
+			if same(e, m) {
+				listed = true
+				exempt = exempt || isNew[j]
+			}
+		}
 		switch {
 		case m.Status == mutantKilled:
-		case slices.ContainsFunc(equivalents, func(e Equivalent) bool { return same(e, m) }):
+		case exempt:
 			res.Equivalent = append(res.Equivalent, m)
 		case m.Status == mutantLived || m.Status == mutantNotCovered:
+			m.Reapprove = listed
 			res.Violations = append(res.Violations, m)
 		default:
 			res.NonBlocking = append(res.NonBlocking, m)
 		}
 	}
 	for j, e := range equivalents {
-		if !matched[j] && path.Dir(e.File) == pkg {
+		if !matched[j] && inPackage(e.File, pkg) {
 			res.Stale = append(res.Stale, e)
 		}
 	}
@@ -265,10 +309,17 @@ func equivalentEntry(m Mutant) string {
 	return fmt.Sprintf("%s\t%s\t%d\t%s\t<reason>", m.File, m.Type, m.Ordinal, m.Text)
 }
 
+// reapproveHint is the note on a violation that an unchanged entry of the
+// equivalents file matches.
+const reapproveHint = "listed by an unchanged entry of the equivalents file; re-approve the entry"
+
 func mutantItem(m Mutant, reason string) Item {
+	actual := fmt.Sprintf("%s at column %d, ordinal %d: %s", m.Status, m.Column, m.Ordinal, m.Text)
+	if m.Reapprove {
+		actual += " (" + reapproveHint + ")"
+	}
 	return Item{Package: m.Package, File: m.File, Line: m.Line, Name: m.Type, Reason: reason,
-		Expected: mutantKilled,
-		Actual:   fmt.Sprintf("%s at column %d, ordinal %d: %s", m.Status, m.Column, m.Ordinal, m.Text)}
+		Expected: mutantKilled, Actual: actual}
 }
 
 func mutDiffText(r MutDiffResult, pkg string) string {
@@ -280,7 +331,11 @@ func mutDiffText(r MutDiffResult, pkg string) string {
 		}
 		fmt.Fprintf(&b, "%s:\n", title)
 		for _, m := range ms {
-			fmt.Fprintf(&b, "  %s:%d:%d %s %s\n", m.File, m.Line, m.Column, m.Type, m.Status)
+			fmt.Fprintf(&b, "  %s:%d:%d %s %s", m.File, m.Line, m.Column, m.Type, m.Status)
+			if m.Reapprove {
+				fmt.Fprintf(&b, " (%s)", reapproveHint)
+			}
+			b.WriteString("\n")
 		}
 		b.WriteString("\n")
 	}
@@ -296,7 +351,8 @@ func mutDiffText(r MutDiffResult, pkg string) string {
 	}
 	if len(r.Violations) > 0 {
 		b.WriteString("Add tests that kill these mutants. A mutant that no test can kill is listed in\n")
-		b.WriteString(".github/quality/mutation-equivalent.txt with a reason; the change needs an approval:\n")
+		b.WriteString(".github/quality/mutation-equivalent.txt with a reason; the change needs an approval.\n")
+		b.WriteString("An entry exempts a mutant on a changed line only when the pull request adds or changes it:\n")
 		for _, m := range r.Violations {
 			fmt.Fprintf(&b, "  %s\n", equivalentEntry(m))
 		}
@@ -317,7 +373,8 @@ func runMutDiff(args []string, stdout io.Writer) (err error) {
 	base := fs.String("base", "", "base revision as a full lowercase hex commit id (required)")
 	head := fs.String("head", "", "head revision as a full lowercase hex commit id (required)")
 	repo := fs.String("repo", ".", "git working directory at the module root")
-	equivalent := fs.String("equivalent", "", "equivalents file, such as .github/quality/mutation-equivalent.txt")
+	equivalent := fs.String("equivalent", "", "equivalents file of the head, such as .github/quality/mutation-equivalent.txt")
+	equivalentBase := fs.String("equivalent-base", "", "equivalents file of the base revision, empty when the base has none (required with -equivalent)")
 	if err := gate.parse(fs, args); err != nil {
 		return err
 	}
@@ -339,19 +396,34 @@ func runMutDiff(args []string, stdout io.Writer) (err error) {
 		return fmt.Errorf("mutation-diff: -package %q is not a clean module-relative directory", *pkg)
 	}
 	if pkgRE.MatchString(p) {
-		gate.rep.Reproduce = fmt.Sprintf(`scripts/mutation.sh %s && go -C tools/qa run . mutation-diff -mutants "$PWD/%s" -package %s -base %s -head %s -repo "$PWD" -equivalent "$PWD/.github/quality/mutation-equivalent.txt"`,
-			p, filepath.Base(*mutants), p, *base, *head)
+		gate.rep.Reproduce = fmt.Sprintf(`scripts/mutation.sh %s && go -C tools/qa run . mutation-diff -mutants "$PWD/%s" -package %s -base %s -head %s -repo "$PWD" -equivalent "$PWD/.github/quality/mutation-equivalent.txt" -equivalent-base <(git show %s:.github/quality/mutation-equivalent.txt 2>/dev/null)`,
+			p, filepath.Base(*mutants), p, *base, *head, *base)
 	}
-	var eqs []Equivalent
-	if *equivalent != "" {
-		data, err := os.ReadFile(*equivalent) //nolint:gosec // G304: reading the equivalents file named on the command line is the purpose
+	if (*equivalent == "") != (*equivalentBase == "") {
+		return errors.New("mutation-diff: -equivalent and -equivalent-base go together")
+	}
+	readEquivalents := func(name string) ([]Equivalent, error) {
+		if name == "" {
+			return nil, nil
+		}
+		data, err := os.ReadFile(name) //nolint:gosec // G304: reading the equivalents file named on the command line is the purpose
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if eqs, err = ParseEquivalents(bytes.NewReader(data)); err != nil {
-			return fmt.Errorf("%s: %w", *equivalent, err)
+		eqs, err := ParseEquivalents(bytes.NewReader(data))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
-		gate.artifact(filepath.Base(*equivalent))
+		gate.artifact(filepath.Base(name))
+		return eqs, nil
+	}
+	eqs, err := readEquivalents(*equivalent)
+	if err != nil {
+		return err
+	}
+	baseEqs, err := readEquivalents(*equivalentBase)
+	if err != nil {
+		return err
 	}
 	data, err := os.ReadFile(*mutants) //nolint:gosec // G304: reading the report named on the command line is the purpose
 	if err != nil {
@@ -362,7 +434,7 @@ func runMutDiff(args []string, stdout io.Writer) (err error) {
 		return fmt.Errorf("%s: %w", *mutants, err)
 	}
 	gate.artifact(filepath.Base(*mutants))
-	res, err := EvaluateMutDiff(rep, p, gitBlob(*repo), *base, *head, eqs)
+	res, err := EvaluateMutDiff(rep, p, gitBlob(*repo), *base, *head, eqs, baseEqs)
 	if err != nil {
 		return err
 	}

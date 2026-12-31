@@ -1,6 +1,8 @@
 # Equivalent mutants for qa mutation-diff (docs/ci-policy.md, Diff
-# mutation). A mutant listed here is not a violation when it survives on a
-# changed line of a pull request; the output lists it as equivalent.
+# mutation). An entry that a pull request adds or changes exempts the
+# mutant it names on a changed line of that pull request; the output lists
+# it as equivalent. An unchanged entry exempts nothing: a pull request that
+# touches the line of a listed mutant has to confirm the entry again.
 #
 # Format: one entry per line, five fields separated by tabs:
 #

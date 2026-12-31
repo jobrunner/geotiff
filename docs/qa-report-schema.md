@@ -109,7 +109,7 @@ command of qa writes them yet.
 | `coverage` | `below_baseline`, `not_measured`, `missing_from_baseline`, `no_tests` |
 | `bench` | `allocs_increased`, `bytes_increased`, `time_increased` |
 | `mutation` | `no_report`, `no_metadata`, `invalid_metadata`, `invalid_report`, `incomplete`, `wrong_sha` (the measurement of the current run does not count) and `unconfirmed` (fewer comparable measurements than required). The floors of the package stay unchanged; the status stays `passed`. |
-| `mutdiff` | `mutant_lived` and `mutant_not_covered` (violations: the gate fails), `mutant_timed_out`, `mutant_not_viable` and `mutant_skipped` (not blocking), `equivalent` (listed in the equivalents file) and `stale_equivalent` (an entry of the equivalents file matches no mutant; not blocking). `name` is the mutator type, `actual` the status, column, ordinal and line text of the mutant. |
+| `mutdiff` | `mutant_lived` and `mutant_not_covered` (violations: the gate fails), `mutant_timed_out`, `mutant_not_viable` and `mutant_skipped` (not blocking), `equivalent` (listed by an entry that the pull request adds or changes) and `stale_equivalent` (an entry of the equivalents file matches no mutant; not blocking). `name` is the mutator type, `actual` the status, column, ordinal and line text of the mutant; a violation that an unchanged entry matches carries the note "re-approve the entry". |
 | `listed` | `floors_missing` |
 | `policy` | the reason of each finding that needs an approval, as in the policy report: `control_surface_changed`, `floor_lowered`, `exception_added` and others |
 | `mergegate` | `check_failed`, `check_pending`, `job_missing` |
@@ -169,10 +169,9 @@ job that ends without a report fails. The merge gate runs once per head
 commit and names its artifact `qa-report-mergegate-<head>`; the job `pr`
 runs once per selected package and names its artifact
 `qa-report-mutdiff-<package>`, with `/` in the package replaced by `-` and
-`root` for the root package. `listed` and
-`breaking` can write reports, but CI does not upload them: `listed` runs
-before `select` in the same job, and `breaking` runs inside
-`scripts/apicheck.sh`.
+`root` for the root package. `listed` and `breaking` can write reports,
+but CI does not upload them: `listed` runs before `select` in the same
+job, and `breaking` runs inside `scripts/apicheck.sh`.
 
 | Gate | Workflow | Job |
 |---|---|---|
@@ -187,9 +186,9 @@ before `select` in the same job, and `breaking` runs inside
 
 In `policy.yml` and `merge-gate.yml` the upload is the last step of the
 job and runs only when the job evaluated a head commit, so that a failed
-upload cannot change the check run. In the jobs `select`, `pr`, `ratchet` and
-`drift` it is the last step as well; in `coverage` and `bench` it comes
-just before the gate file tripwire, which stays last.
+upload cannot change the check run. In the jobs `select`, `pr`, `ratchet`
+and `drift` it is the last step as well; in `coverage` and `bench` it
+comes just before the gate file tripwire, which stays last.
 
 `qa report check` searches a directory tree for files named
 `report-<gate>.json`, validates each one and fails with status 1 when an
@@ -199,8 +198,8 @@ context, so a caller passes the gates of the runs it checks: the runs of a
 pull request produce `coverage`, `bench`, `select`, `policy` and
 `mergegate`, and `mutdiff` when the selection names a package;
 `mutation` comes only from the ratchet job after a full mutation run on
-`main`, and `ruleset` only from the scheduled or manual drift check. After downloading the artifacts of
-the runs of a pull request:
+`main`, and `ruleset` only from the scheduled or manual drift check.
+After downloading the artifacts of the runs of a pull request:
 
 ```sh
 gh run download RUN_ID --dir reports
