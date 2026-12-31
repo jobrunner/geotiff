@@ -691,16 +691,51 @@ adding one needs no approval, while changing or deleting one yields
 `fixture_changed` and needs an approval (`TestFuzzCorpusIsFixture` in
 `tools/qa`). Losing the cache never loses a reproducer.
 
+### Crash bundles
+
+A crashing input can be security relevant, and the artifacts and logs of
+a workflow run in a public repository can be read by any signed-in GitHub
+user. No fuzz job therefore publishes an input or the output of
+`go test -fuzz`, in the pull request jobs of `ci.yml` as in `fuzz.yml`:
+
+- `scripts/fuzz-run.sh` writes the output of `go test` to a file and
+  prints only the command and one summary line with the target, the
+  outcome (`ok`, `crash` or `infrastructure`), the SHA-256 of each new
+  reproducer and the name of the artifact. The gate report names the
+  reproducer and its SHA-256, never the failure message.
+- After a failed run, the script packs the new reproducers (at
+  `<package>/testdata/fuzz/<target>/<hash>`), the full output of
+  `go test` and `manifest.json` (target, package, commit, Go version,
+  fuzz time, exit status and the hash of each reproducer) into one tar and
+  encrypts it with CMS (AES-256-GCM) to the certificate
+  `.github/quality/fuzz-recipient.pem`. Only the encrypted `crash.cms` is
+  uploaded, as the artifact `fuzz-crash-<package>-<target>`, kept for 7
+  days. `TestFuzzWorkflows` in `tools/qa` fails when a fuzz job uploads
+  anything else besides its gate report.
+- The certificate is a control surface of kind `policy`; replacing it
+  needs an approval. The private key stays with its holder, outside the
+  repository. A missing, invalid or expired certificate stops the job
+  before `go test` runs, and the gate report has the category
+  `infrastructure`.
+
+The holder of the private key decrypts a bundle with:
+
+```sh
+gh run download RUN_ID --name fuzz-crash-<package>-<target>
+openssl cms -decrypt -binary -inform DER -inkey <key> -in crash.cms | tar -x
+```
+
+The author of a pull request whose smoke job crashes reproduces the crash
+locally with `make fuzz` or the command in the gate report.
+
 When a target crashes:
 
-1. The job fails. A scheduled or manual run uploads each new failing
-   input as the artifact `fuzz-reproducer-<package>-<target>`, kept for 7
-   days, at the path `<package>/testdata/fuzz/<target>/<hash>`. The
-   workflow opens no issue and posts no comment, because a crashing input
-   can be security relevant. The triage follows privately as a draft
+1. The job fails and uploads the encrypted bundle. The workflow opens no
+   issue and posts no comment. The triage follows privately as a draft
    security advisory (CI-011); until then the failed run is the only
    signal.
-2. To reproduce it, copy the file to that path in a checkout and run
+2. To reproduce it, the holder of the key copies the reproducer from the
+   bundle to its path in a checkout and runs
    `go test -run='^<target>$' ./<package>`.
 3. The pull request with the fix commits the reproducer at that path, so
    that it stays a regression test. A fix without the reproducer is
@@ -825,10 +860,6 @@ the check run is created.
 - Neutralising tests without an exception marker is not detected by the
   policy check. Examples are deleting a test, `//go:build ignore` and
   `testing.Short`. The coverage and mutation gates have to catch these.
-- The artifacts and logs of a workflow run in a public repository can be
-  read by any signed-in GitHub user. A reproducer of a scheduled fuzz run
-  and the stack trace in its log are therefore not confidential while the
-  artifact exists; the workflow only refrains from posting them.
 
 ## Setup
 
