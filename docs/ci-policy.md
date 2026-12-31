@@ -216,6 +216,13 @@ run is completed with the conclusion `failure` and the title
 `evaluator error` or `evaluator cancelled`. The workflow uploads the report
 as the artifact `policy-report`.
 
+Runs of `policy.yml` for the same head commit run one after another
+(`cancel-in-progress: false`): a running evaluation is not cancelled, and
+a newer waiting run replaces an older waiting one. Each run reads the pull
+request and its reviews when it starts. A cancelled evaluation would
+complete its check run as `evaluator cancelled` and show the pull request
+as failing although a newer run passed.
+
 ## Merge gate
 
 The ruleset binds every required check except `policy` to integration
@@ -292,18 +299,46 @@ pull request, and `head`, its current head commit. `workflow_run` runs the
 workflow file of `main`. It does not use `pull_request_target`, which the
 default Actions event policy of GitHub blocks in public repositories.
 
-The job `select` lists the head commits to evaluate. It has no secrets.
+The job `select` lists the head commits to evaluate. It has no secrets and
+reads with the `GITHUB_TOKEN` (actions, checks, contents and pull requests
+read).
 
 | Trigger | Head commits |
 |---|---|
 | `workflow_dispatch` | `head`, if pull request `pr` is open into `main` and `head` is its current head commit |
-| `Policy` started by `workflow_run` (after a review), or any run at the head commit of `main` | The head commits of all open pull requests into `main` |
-| Any other `workflow_run` | The head commit of the run, if an open pull request into `main` has it |
+| `Policy` started by `workflow_run` (after a review) | The head commits of all open pull requests into `main` |
+| Any other run at the head commit of `main`, such as a push run on `main` | None |
+| Any other `workflow_run` | The head commit of the run, if an open pull request into `main` has it and the pre-check selects it |
 
 A `Policy` run after a review carries the head commit of `main`, not that
 of the reviewed pull request, and an approval can change the result of
 any pull request. All open pull requests into `main` are therefore
-evaluated again.
+evaluated again. Other runs at the head commit of `main` do not evaluate
+pull requests: the required checks are strict, so a pull request that is
+behind `main` cannot merge until it is updated, and the update gives it a
+new head commit with new runs.
+
+The pre-check (`tools/qa/mergegate-precheck.jq`) avoids an evaluation
+after every single completed workflow. It reads the `pull_request` runs
+and the `merge-gate` check runs of the head commit, and
+`required-checks.txt` and the jq program from a sparse checkout of
+`main`. For each workflow listed in `required-checks.txt` (not `policy`),
+it takes the newest `pull_request` run, as `qa mergegate` does. The head
+commit is evaluated if:
+
+- every listed workflow has such a run and all of them have completed,
+- one of these runs has completed with a conclusion other than `success`,
+  such as `failure`, `cancelled` or `timed_out`, or
+- the newest `merge-gate` check run of the head commit is completed
+  without the conclusion `failure`. A new run of a required workflow, for
+  example a re-run or the runs after reopening the pull request, makes
+  the gate pending; skipping would keep the earlier result.
+
+Otherwise the job logs the workflows it waits for and selects nothing. If
+the pre-check fails, for example on an API error, the head commit is
+evaluated. The pre-check only decides when to evaluate; `qa mergegate`
+decides the result. `workflow_dispatch` and the `Policy` run after a
+review always evaluate.
 
 The job `evaluate` runs once per head commit in the environment
 `ci-controller`. It looks up the open pull requests into `main` with the
@@ -316,14 +351,18 @@ runs of the head commit, the jobs of every run started by
 `qa mergegate` built from the `main` checkout. The head commit is not
 fetched.
 
-The check run `merge-gate` on the head commit stays `in_progress` while
-the result is pending; the next run takes it over. A success or failure
-completes it. If the evaluator fails or is cancelled after the check run
-was created or taken over, the check run is completed with the
-conclusion `failure` and the title `evaluator error` or
-`evaluator cancelled`. Evaluations of the same head commit run one after
-another: a running evaluation is not cancelled, and a newer waiting run
-replaces an older waiting one.
+Each head commit has one check run `merge-gate`. An evaluation reopens
+the newest check run of `ci-controller-mihi` on the head commit
+(`in_progress`) and updates it with the result; it creates a new check
+run only if there is none or if the response does not confirm the
+reopening. The check run stays `in_progress` while the result is pending
+and is completed by a success or failure; the response must confirm the
+state set, otherwise the evaluation fails. If the evaluator fails or is
+cancelled after the check run was found or created, the check run is
+completed with the conclusion `failure` and the title `evaluator error`
+or `evaluator cancelled`. Evaluations of the same head commit run one
+after another: a running evaluation is not cancelled, and a newer waiting
+run replaces an older waiting one.
 
 ## Ruleset drift
 
@@ -534,6 +573,20 @@ the check run is created.
   `pull_request` run and fails as a completed run without the job. A new
   run for the pull request of the repository restores the result: push
   to it, or close and reopen it.
+- A pull request whose required workflows are still running shows no
+  `merge-gate` check until they have completed or one of them has failed:
+  the pre-check skips the evaluation in between. The ruleset treats a
+  missing required check as pending, so the pull request cannot merge in
+  the meantime. A required workflow that never starts a `pull_request` run
+  at the head commit therefore leaves the pull request without a
+  `merge-gate` check instead of a pending one; the owner starts the
+  evaluation by hand:
+  `gh workflow run merge-gate.yml --ref main -f pr=<n> -f head=<sha>`.
+- `merge-gate.yml` starts only when a workflow run completes. When a
+  re-run of a required workflow starts, an earlier `merge-gate` result
+  stays until the next run of the head commit completes. A success is
+  evaluated again then and turns pending; a failure stays until the
+  re-run completes or fails.
 - The evaluation after a review relies on a chain of three `workflow_run`
   levels: `Policy Review Trigger` starts `Policy`, whose completion starts
   `Merge Gate`. If the last level does not fire (case N10), the owner
