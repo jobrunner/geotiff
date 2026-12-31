@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,73 +15,13 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
-
-// changedWorkloads returns the sorted names of the benchmark functions
-// whose body differs between the module trees base and head, in the form
-// of the keys of parseBench without sub-benchmarks: import path, "/",
-// function name. Only functions present in both trees are compared: a
-// benchmark of one side only is new or removed, and a renamed benchmark is
-// both. The bodies are compared as normalised by benchSourceBodies. A
-// change outside the function body, for example of a helper or of the
-// test data it reads, is not detected.
-func changedWorkloads(base, head string) ([]string, error) {
-	b, err := benchBodies(base)
-	if err != nil {
-		return nil, err
-	}
-	h, err := benchBodies(head)
-	if err != nil {
-		return nil, err
-	}
-	changed, _ := diffBenchBodies(b, h)
-	return changed, nil
-}
-
-// benchBodies returns the normalised body of every benchmark function in
-// the test files of the packages of the module in dir, as listed by go list
-// (the packages scripts/bench-compare.sh benchmarks), keyed like the result
-// of changedWorkloads.
-func benchBodies(dir string) (map[string]string, error) {
-	cmd := exec.CommandContext(context.Background(), "go", "list", "-json", "./...") //nolint:gosec // G204: the arguments are fixed
-	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	stdout, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("go list in %s: %w: %s", dir, err, strings.TrimSpace(stderr.String()))
-	}
-	out := map[string]string{}
-	dec := json.NewDecoder(bytes.NewReader(stdout))
-	for {
-		var lp listedPackage
-		if err := dec.Decode(&lp); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return nil, fmt.Errorf("go list in %s: %w", dir, err)
-		}
-		for _, name := range slices.Concat(lp.TestGoFiles, lp.XTestGoFiles) {
-			path := filepath.Join(lp.Dir, name)
-			src, err := os.ReadFile(path) //nolint:gosec // G304: the test files of the module that go list names
-			if err != nil {
-				return nil, err
-			}
-			bodies, err := benchSourceBodies(path, src)
-			if err != nil {
-				return nil, err
-			}
-			for fn, body := range bodies {
-				out[lp.ImportPath+"/"+fn] = body
-			}
-		}
-	}
-	return out, nil
-}
 
 // benchSourceBodies parses the Go source src (name appears in error
 // messages) and returns the body of each of its benchmark functions, keyed
@@ -125,22 +64,6 @@ func diffBenchBodies(base, head map[string]string) (changed, removed []string) {
 		}
 	}
 	return changed, removed
-}
-
-// diffBenchSources is diffBenchBodies for two versions of one Go source
-// file; a nil source stands for a missing file without benchmarks.
-func diffBenchSources(name string, base, head []byte) (changed, removed []string, err error) {
-	var sides [2]map[string]string
-	for i, src := range [][]byte{base, head} {
-		if src == nil {
-			continue
-		}
-		if sides[i], err = benchSourceBodies(name, src); err != nil {
-			return nil, nil, err
-		}
-	}
-	changed, removed = diffBenchBodies(sides[0], sides[1])
-	return changed, removed, nil
 }
 
 // testingName returns the name under which the file f refers to the
@@ -243,20 +166,190 @@ func workloadChanged(n string, names []string) bool {
 	})
 }
 
-// runBenchWork writes the benchmarks whose workload changed between two
-// module trees, one per line, to -out or stdout.
+// benchChange is a benchmark function that a change of a test file
+// alters: its body changed (Removed false; Path holds it in the head) or
+// it is no longer in the file (Removed true).
+type benchChange struct {
+	Path    string
+	Func    string
+	Removed bool
+}
+
+// benchChanges returns the benchmark functions that the changes alter,
+// as compared by benchSourceBodies and diffBenchBodies. qa policy and qa
+// benchwork both call it, so that every benchmark qa bench treats as
+// workload_changed also yields a policy finding. For each change, the base
+// side is the base path (the old path of a rename, none for an added or
+// copied file) and the head side the path in the head (none for a
+// deletion); a side counts only if it is a test file that go does not
+// ignore (benchFile). A side without such a file, or whose source does not
+// parse, has no benchmarks, so its benchmarks of the base count as
+// removed. Path of a removed benchmark is the path of the change.
+func benchChanges(changes []Change, read ReadFunc, base, head string) ([]benchChange, error) {
+	var out []benchChange
+	for _, c := range changes {
+		basePath := c.Path
+		switch c.Status {
+		case 'A', 'C':
+			basePath = ""
+		case 'R':
+			basePath = c.OldPath
+		}
+		headPath := c.Path
+		if c.Status == 'D' {
+			headPath = ""
+		}
+		if !benchFile(basePath) {
+			basePath = ""
+		}
+		if !benchFile(headPath) {
+			headPath = ""
+		}
+		if basePath == "" && headPath == "" {
+			continue
+		}
+		var sides [2]map[string]string
+		for i, side := range []struct{ rev, path string }{{base, basePath}, {head, headPath}} {
+			if side.path == "" {
+				continue
+			}
+			src, err := read(side.rev, side.path)
+			if err != nil {
+				return nil, err
+			}
+			// A source that does not parse runs no benchmark.
+			sides[i], _ = benchSourceBodies(side.path, src)
+		}
+		changed, removed := diffBenchBodies(sides[0], sides[1])
+		for _, n := range changed {
+			out = append(out, benchChange{Path: headPath, Func: n})
+		}
+		for _, n := range removed {
+			out = append(out, benchChange{Path: c.Path, Func: n, Removed: true})
+		}
+	}
+	return out, nil
+}
+
+// benchFile reports whether p is a test file that go builds: it ends in
+// _test.go and no directory on the way is named testdata or starts with
+// "." or "_". Build constraints and file name suffixes are not evaluated;
+// the benchmark gate fails a benchmark they remove.
+func benchFile(p string) bool {
+	if !strings.HasSuffix(p, "_test.go") {
+		return false
+	}
+	segs := strings.Split(p, "/")
+	return !slices.ContainsFunc(segs[:len(segs)-1], func(d string) bool {
+		return d == "testdata" || strings.HasPrefix(d, ".") || strings.HasPrefix(d, "_")
+	})
+}
+
+// workloadKeys returns the sorted benchmarks whose body the changes alter,
+// in the form of the keys of parseBench without sub-benchmarks: the
+// import path of the package directory in the module module, "/", the
+// function name. Removed benchmarks are left out; qa bench fails them.
+func workloadKeys(changes []Change, read ReadFunc, base, head, module string) ([]string, error) {
+	bcs, err := benchChanges(changes, read, base, head)
+	if err != nil {
+		return nil, err
+	}
+	keys := map[string]bool{}
+	for _, bc := range bcs {
+		if bc.Removed {
+			continue
+		}
+		pkg := module
+		if d := path.Dir(bc.Path); d != "." {
+			pkg += "/" + d
+		}
+		keys[pkg+"/"+bc.Func] = true
+	}
+	return slices.Sorted(maps.Keys(keys)), nil
+}
+
+// benchWorkloadFindings yields bench_workload_changed, which needs an
+// approval, for every benchmark function whose body the change c alters
+// or that it removes, as found by benchChanges. A renamed benchmark counts
+// as removed; a new benchmark needs no approval. The benchmark gate does
+// not compare a benchmark whose workload changed (qa bench -workload), so
+// the change is reviewed instead.
+func benchWorkloadFindings(c Change, read ReadFunc, base, head string) ([]Finding, error) {
+	bcs, err := benchChanges([]Change{c}, read, base, head)
+	if err != nil {
+		return nil, err
+	}
+	var out []Finding
+	for _, bc := range bcs {
+		detail := bc.Func + ": body changed"
+		if bc.Removed {
+			detail = bc.Func + ": removed"
+		}
+		out = append(out, Finding{Path: bc.Path, Kind: "benchmark", Reason: "bench_workload_changed", Detail: detail, NeedsAuth: true})
+	}
+	return out, nil
+}
+
+// worktreeRev names the working tree as a revision for worktreeRead.
+const worktreeRev = ""
+
+// worktreeRead reads the revision worktreeRev from the working tree of
+// repo and every other revision with git show.
+func worktreeRead(repo string) ReadFunc {
+	show := gitShow(repo)
+	return func(rev, p string) ([]byte, error) {
+		if rev != worktreeRev {
+			return show(rev, p)
+		}
+		return os.ReadFile(filepath.Join(repo, filepath.FromSlash(p))) //nolint:gosec // G304: a path from git diff in the repository named on the command line
+	}
+}
+
+// modulePath returns the module path declared in the go.mod file data.
+func modulePath(data []byte) (string, error) {
+	for l := range strings.SplitSeq(string(data), "\n") {
+		if f := strings.Fields(l); len(f) >= 2 && f[0] == "module" {
+			return strings.Trim(f[1], `"`), nil
+		}
+	}
+	return "", errors.New("go.mod: no module line")
+}
+
+// runBenchWork writes the benchmarks whose body changed between the
+// revision -base and the working tree of -repo, one per line, to -out or
+// stdout. The changes come from git diff --name-status -M, as in
+// policy.yml.
 func runBenchWork(args []string) error {
 	fs := flag.NewFlagSet("benchwork", flag.ContinueOnError)
-	base := fs.String("base", "", "module tree of the base (required)")
-	head := fs.String("head", "", "module tree of the head (required)")
+	base := fs.String("base", "", "base revision (required)")
+	repo := fs.String("repo", ".", "git working directory; its working tree is the head")
 	out := fs.String("out", "", "output file (default stdout)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *base == "" || *head == "" || fs.NArg() > 0 {
-		return errors.New("benchwork: -base and -head are required and no arguments are allowed")
+	if *base == "" || strings.HasPrefix(*base, "-") || fs.NArg() > 0 {
+		return errors.New("benchwork: -base is required and no arguments are allowed")
 	}
-	names, err := changedWorkloads(*base, *head)
+	cmd := exec.CommandContext(context.Background(), "git", "-C", *repo, "diff", "--no-ext-diff", "--name-status", "-M", "-z", *base, "--") //nolint:gosec // G204: the base revision comes from scripts/bench-compare.sh
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	diff, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("git diff %s: %w: %s", *base, err, strings.TrimSpace(stderr.String()))
+	}
+	changes, err := ParseNameStatus(bytes.NewReader(diff))
+	if err != nil {
+		return err
+	}
+	gomod, err := os.ReadFile(filepath.Join(*repo, "go.mod")) //nolint:gosec // G304: go.mod of the repository named on the command line
+	if err != nil {
+		return err
+	}
+	module, err := modulePath(gomod)
+	if err != nil {
+		return err
+	}
+	names, err := workloadKeys(changes, worktreeRead(*repo), *base, worktreeRev, module)
 	if err != nil {
 		return err
 	}
@@ -270,64 +363,4 @@ func runBenchWork(args []string) error {
 		return err
 	}
 	return os.WriteFile(*out, []byte(b.String()), 0o600)
-}
-
-// benchWorkloadFindings yields bench_workload_changed, which needs an
-// approval, for every benchmark function of a changed test file whose
-// body changed or that was removed, as compared by diffBenchSources. A
-// renamed benchmark counts as removed; a new benchmark needs no approval.
-// The benchmark gate does not compare a benchmark whose workload changed
-// (qa bench -workload), so the change is reviewed instead. A rename or
-// copy of the file compares the old path in the base with the new path in
-// the head. Files that go ignores (below testdata or a directory starting
-// with "." or "_") and sources that do not parse yield nothing: such code
-// runs no benchmark, and a test file that does not parse fails the build.
-func benchWorkloadFindings(c Change, read ReadFunc, base, head string) ([]Finding, error) {
-	if !strings.HasSuffix(c.Path, "_test.go") || goIgnored(c.Path) {
-		return nil, nil
-	}
-	basePath := c.Path
-	switch c.Status {
-	case 'A', 'C':
-		basePath = ""
-	case 'R':
-		basePath = c.OldPath
-		if !strings.HasSuffix(basePath, "_test.go") || goIgnored(basePath) {
-			basePath = ""
-		}
-	}
-	var b, h []byte
-	var err error
-	if basePath != "" {
-		if b, err = read(base, basePath); err != nil {
-			return nil, err
-		}
-	}
-	if c.Status != 'D' {
-		if h, err = read(head, c.Path); err != nil {
-			return nil, err
-		}
-	}
-	changed, removed, perr := diffBenchSources(c.Path, b, h)
-	if perr != nil {
-		// A source that does not parse runs no benchmark, see above.
-		changed, removed = nil, nil
-	}
-	var out []Finding
-	for _, n := range changed {
-		out = append(out, Finding{Path: c.Path, Kind: "benchmark", Reason: "bench_workload_changed", Detail: n + ": body changed", NeedsAuth: true})
-	}
-	for _, n := range removed {
-		out = append(out, Finding{Path: c.Path, Kind: "benchmark", Reason: "bench_workload_changed", Detail: n + ": removed", NeedsAuth: true})
-	}
-	return out, nil
-}
-
-// goIgnored reports whether go ignores the slash separated path p: a
-// directory on the way is named testdata or starts with "." or "_".
-func goIgnored(p string) bool {
-	segs := strings.Split(p, "/")
-	return slices.ContainsFunc(segs[:len(segs)-1], func(d string) bool {
-		return d == "testdata" || strings.HasPrefix(d, ".") || strings.HasPrefix(d, "_")
-	})
 }

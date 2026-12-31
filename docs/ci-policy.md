@@ -241,17 +241,37 @@ B/op or allocs/op. They are also left out of the Holm family. Otherwise a
 pull request could hide a regression by changing the work a benchmark
 measures, so `qa policy` asks for a review instead.
 
-For every changed file ending in `_test.go`, `qa policy` compares the
-functions of the form `func BenchmarkXxx(b *testing.B)` in the base and
-the head. A benchmark whose body changed, or that was removed, yields
-`bench_workload_changed` (kind `benchmark`) and needs an approval. A
-renamed benchmark counts as removed and added. Comments, blank lines and
-indentation are ignored; `qa policy` and `qa benchwork` use the same
-comparison. A new benchmark needs no approval. A renamed or copied file
-is compared from its old path; files that `go` ignores (below `testdata`
-or a directory starting with `.` or `_`) and sources that do not parse
-are skipped, because they run no benchmark. A change of a helper function
-or of the data a benchmark reads is not detected.
+`qa policy` and `qa benchwork` find these benchmarks with the same
+function over the same list of changes (`git diff --name-status -M`), so
+every benchmark that `qa bench` treats as `workload_changed` also yields a
+policy finding. For each change, the base side is the old path (none for
+an added or copied file) and the head side the new path (none for a
+deleted file). A side counts only if it is a file ending in `_test.go`
+outside a directory that `go` ignores (`testdata`, or a name starting with
+`.` or `_`); a rename is evaluated whenever its old path counts. On both
+sides, the functions of the form `func BenchmarkXxx(b *testing.B)` are
+compared; comments, blank lines and indentation are ignored. A side that
+does not count, or whose source does not parse, has no benchmarks.
+
+| Change of a benchmark function | Reason | Needs approval |
+|---|---|---|
+| Body changed | `bench_workload_changed` | Yes |
+| Removed, also by a rename of the function or of the file | `bench_workload_changed` | Yes |
+| Added | none | No |
+
+A change that `qa policy` does not see as a body change is not exempted
+by `qa benchwork` either, so the benchmark is measured and compared as
+usual. Neither detects a change of a helper function, a constant or the
+data that a benchmark reads.
+
+Removing a benchmark is checked at the measurement, which also covers
+moves to another package, build constraints and file name suffixes: `qa
+bench` fails every benchmark, and every sub-benchmark, that the results of
+the base contain and those of the head lack, whatever `time-blocking`
+says. The report lists it as `removed` with the hint to add an exclude
+entry. Such a benchmark passes only if `bench.txt` of the head excludes it
+(`exclude <package>/<name>`); adding the exclusion needs an approval
+(`exclusion_added`).
 
 ### Symbolic links
 

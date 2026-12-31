@@ -15,7 +15,9 @@
 # whose function body differs between BASE_REF and the working tree is
 # listed in bench-workload.txt (qa benchwork); qa bench reports it as
 # workload_changed and does not fail it, because base and head no longer
-# measure the same work. With
+# measure the same work. qa policy requires an approval for the same
+# changes. A benchmark of BASE_REF that the working tree no longer runs
+# fails unless .github/quality/bench.txt excludes it. With
 # QA_REPORT set to a file, qa bench also writes its gate report for the
 # checked-out commit there (docs/qa-report-schema.md).
 set -euo pipefail
@@ -73,7 +75,7 @@ build() {
 }
 build base "$tmp/base"
 build head "$root"
-go -C tools/qa run . benchwork -base "$tmp/base" -head "$root" -out "$root/bench-workload.txt"
+go -C tools/qa run . benchwork -base "$(git -C "$tmp/base" rev-parse HEAD)" -repo "$root" -out "$root/bench-workload.txt"
 if grep -q '^[^#]' bench-workload.txt; then
 	echo "benchmarks with a changed workload (reported, not compared):"
 	grep '^[^#]' bench-workload.txt

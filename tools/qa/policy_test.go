@@ -564,10 +564,16 @@ var benchPolicyTests = []struct {
 	{"bench_new_file", []Change{{'A', "a/a_test.go", ""}},
 		map[string]string{"H:a/a_test.go": policyBenchA},
 		nil, false, false},
-	// Code that does not parse cannot run benchmarks; the build fails.
+	// A head that does not parse runs no benchmark: they count as removed.
 	{"bench_unparsable", []Change{{'M', "a/a_test.go", ""}},
 		map[string]string{"B:a/a_test.go": policyBenchA, "H:a/a_test.go": "func BenchmarkA(b *testing.B) {\n"},
-		nil, false, false},
+		[]string{"bench_workload_changed"}, true, false},
+	{"bench_renamed_to_non_test", []Change{{'R', "a/a.go", "a/a_test.go"}},
+		map[string]string{"B:a/a_test.go": policyBenchA, "H:a/a.go": policyBenchA},
+		[]string{"bench_workload_changed"}, true, false},
+	{"bench_moved_to_ignored", []Change{{'R', "_old/a_test.go", "a/a_test.go"}},
+		map[string]string{"B:a/a_test.go": policyBenchA, "H:_old/a_test.go": policyBenchA},
+		[]string{"bench_workload_changed"}, true, false},
 	{"bench_testdata", []Change{{'M', "a/testdata/x_test.go", ""}},
 		map[string]string{"B:a/testdata/x_test.go": policyBenchA, "H:a/testdata/x_test.go": policyBenchAChanged},
 		[]string{"fixture_changed"}, true, false},

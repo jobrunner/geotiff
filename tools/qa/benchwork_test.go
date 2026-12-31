@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -91,42 +92,29 @@ func BenchmarkNew(b *testing.B) {
 func helper(b *testing.B) { b.Helper() }
 `
 
-func TestChangedWorkloads(t *testing.T) {
-	base := writeModule(t, map[string]string{
-		"a/a.go":      "package a\n",
-		"a/a_test.go": benchBaseSrc,
-		"x/x_test.go": "package x_test\n\nimport \"testing\"\n\nfunc BenchmarkX(b *testing.B) {\n\tfor b.Loop() {\n\t}\n}\n",
-	})
-	head := writeModule(t, map[string]string{
-		"a/a.go":      "package a\n",
-		"a/a_test.go": benchHeadSrc,
-		"x/x_test.go": "package x_test\n\nimport \"testing\"\n\nfunc BenchmarkX(b *testing.B) {\n\tb.ReportAllocs()\n\tfor b.Loop() {\n\t}\n}\n",
-	})
-	got, err := changedWorkloads(base, head)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// BenchmarkSame and BenchmarkComment are compared, BenchmarkOld and
-	// BenchmarkNew (a rename) are removed and new, helper is no benchmark.
-	want := []string{"example.org/m/a/BenchmarkChanged", "example.org/m/x/BenchmarkX"}
-	if !slices.Equal(got, want) {
-		t.Errorf("changed workloads %q, want %q", got, want)
-	}
-}
-
-func TestChangedWorkloadsParseError(t *testing.T) {
-	base := writeModule(t, map[string]string{"a/a_test.go": "package a\n\nfunc BenchmarkA(b *testing.B) {\n"})
-	head := writeModule(t, map[string]string{"a/a_test.go": benchHeadSrc})
-	if _, err := changedWorkloads(base, head); err == nil {
-		t.Error("no error for a test file that does not parse")
-	}
-}
-
 func TestRunBenchWork(t *testing.T) {
-	base := writeModule(t, map[string]string{"a/a_test.go": benchBaseSrc})
-	head := writeModule(t, map[string]string{"a/a_test.go": benchHeadSrc})
+	dir := writeModule(t, map[string]string{
+		"a/a.go":       "package a\n",
+		"a/a_test.go":  benchBaseSrc,
+		"x/x_test.go":  "package x_test\n\nimport \"testing\"\n\nfunc BenchmarkX(b *testing.B) {\n\tfor b.Loop() {\n\t}\n}\n",
+		"root_test.go": "package m\n\nimport \"testing\"\n\nfunc BenchmarkR(b *testing.B) {\n\tfor b.Loop() {\n\t}\n}\n",
+	})
+	gitCmd(t, dir, "init", "-q")
+	gitCmd(t, dir, "add", ".")
+	gitCmd(t, dir, "commit", "-q", "-m", "base")
+	base := gitRev(t, dir)
+	// The head is the working tree, without a commit.
+	for p, src := range map[string]string{
+		"a/a_test.go":  benchHeadSrc,
+		"x/x_test.go":  "package x_test\n\nimport \"testing\"\n\nfunc BenchmarkX(b *testing.B) {\n\tb.ReportAllocs()\n\tfor b.Loop() {\n\t}\n}\n",
+		"root_test.go": "package m\n\nimport \"testing\"\n\nfunc BenchmarkR(b *testing.B) {\n\tfor b.Loop() {\n\t\t_ = 1\n\t}\n}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	out := filepath.Join(t.TempDir(), "workload.txt")
-	if err := runBenchWork([]string{"-base", base, "-head", head, "-out", out}); err != nil {
+	if err := runBenchWork([]string{"-base", base, "-repo", dir, "-out", out}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(out)
@@ -137,11 +125,14 @@ func TestRunBenchWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(names, []string{"example.org/m/a/BenchmarkChanged"}) {
-		t.Errorf("workload file %q", data)
+	// BenchmarkSame and BenchmarkComment are unchanged, BenchmarkOld and
+	// BenchmarkNew (a rename) are removed and new, helper is no benchmark.
+	want := []string{"example.org/m/BenchmarkR", "example.org/m/a/BenchmarkChanged", "example.org/m/x/BenchmarkX"}
+	if !slices.Equal(names, want) {
+		t.Errorf("workload file %q, want %q", data, want)
 	}
-	if err := runBenchWork([]string{"-base", base, "-out", out}); err == nil {
-		t.Error("no error without -head")
+	if err := runBenchWork([]string{"-repo", dir, "-out", out}); err == nil {
+		t.Error("no error without -base")
 	}
 }
 
@@ -256,19 +247,96 @@ func TestBenchSourceBodiesTestingQualifier(t *testing.T) {
 	}
 }
 
-func TestDiffBenchSources(t *testing.T) {
-	changed, removed, err := diffBenchSources("a_test.go", []byte(benchBaseSrc), []byte(benchHeadSrc))
+func TestBenchChanges(t *testing.T) {
+	files := map[string]string{
+		"B:a/a_test.go": benchBaseSrc, "H:a/a_test.go": benchHeadSrc,
+		"B:d/d_test.go": benchBaseSrc,
+		"H:n/n_test.go": benchHeadSrc,
+	}
+	got, err := benchChanges([]Change{{'M', "a/a_test.go", ""}, {'D', "d/d_test.go", ""}, {'A', "n/n_test.go", ""}}, memRead(files), "B", "H")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(changed, []string{"BenchmarkChanged"}) || !slices.Equal(removed, []string{"BenchmarkOld"}) {
-		t.Errorf("changed %q, removed %q", changed, removed)
+	want := []benchChange{
+		{Path: "a/a_test.go", Func: "BenchmarkChanged"},
+		{Path: "a/a_test.go", Func: "BenchmarkOld", Removed: true},
+		{Path: "d/d_test.go", Func: "BenchmarkChanged", Removed: true},
+		{Path: "d/d_test.go", Func: "BenchmarkComment", Removed: true},
+		{Path: "d/d_test.go", Func: "BenchmarkOld", Removed: true},
+		{Path: "d/d_test.go", Func: "BenchmarkSame", Removed: true},
 	}
-	// A missing base has only new benchmarks; a missing head removes all.
-	if changed, removed, err := diffBenchSources("a_test.go", nil, []byte(benchHeadSrc)); err != nil || changed != nil || removed != nil {
-		t.Errorf("new file: changed %q, removed %q, error %v", changed, removed, err)
+	if !slices.Equal(got, want) {
+		t.Errorf("changes %+v, want %+v", got, want)
 	}
-	if _, removed, err := diffBenchSources("a_test.go", []byte(benchBaseSrc), nil); err != nil || len(removed) != 4 {
-		t.Errorf("deleted file: removed %q, error %v", removed, err)
+	if _, err := benchChanges([]Change{{'M', "a/a_test.go", ""}}, memRead(map[string]string{}), "B", "H"); err == nil {
+		t.Error("no error for a file that cannot be read")
+	}
+}
+
+// TestWorkloadKeysSubsetOfPolicy checks the invariant between qa benchwork
+// and qa policy: every benchmark that qa bench treats as workload_changed
+// has a policy finding, also for changes that try to avoid one.
+func TestWorkloadKeysSubsetOfPolicy(t *testing.T) {
+	surfaces, _ := ParseSurfaces(strings.NewReader(testSurfaces))
+	files := map[string]string{
+		"B:a/a_test.go": benchBaseSrc, "H:a/a_test.go": benchHeadSrc,
+		// A rename between test files with a changed body.
+		"B:r/old_test.go": benchBaseSrc, "H:s/new_test.go": benchHeadSrc,
+		// A rename to a file that is no test file and into an ignored
+		// directory: the benchmarks are removed.
+		"B:t/t_test.go": benchBaseSrc, "H:t/t.go": benchHeadSrc,
+		"B:u/u_test.go": benchBaseSrc, "H:_u/u_test.go": benchHeadSrc,
+		// A rename out of an ignored directory: only new benchmarks.
+		"B:_v/v_test.go": benchBaseSrc, "H:v/v_test.go": benchHeadSrc,
+		// A head that does not parse removes the benchmarks of the base.
+		"B:w/w_test.go": benchBaseSrc, "H:w/w_test.go": "package w\n\nfunc BenchmarkSame(b *testing.B) {\n",
+		"B:c/c_test.go": benchBaseSrc, "H:c/c_test.go": benchBaseSrc + "\n// comment\n",
+	}
+	changes := []Change{
+		{'M', "a/a_test.go", ""}, {'R', "s/new_test.go", "r/old_test.go"}, {'R', "t/t.go", "t/t_test.go"},
+		{'R', "_u/u_test.go", "u/u_test.go"}, {'R', "v/v_test.go", "_v/v_test.go"}, {'M', "w/w_test.go", ""},
+		{'M', "c/c_test.go", ""},
+	}
+	read := memRead(files)
+	keys, err := workloadKeys(changes, read, "B", "H", "example.org/m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"example.org/m/a/BenchmarkChanged", "example.org/m/s/BenchmarkChanged"}; !slices.Equal(keys, want) {
+		t.Errorf("workload keys %q, want %q", keys, want)
+	}
+	findings, err := EvaluatePolicy(changes, read, regularMode, surfaces, "B", "H")
+	if err != nil {
+		t.Fatal(err)
+	}
+	covered := map[string]bool{}
+	removed := 0
+	for _, f := range findings {
+		if f.Reason != "bench_workload_changed" || !f.NeedsAuth {
+			continue
+		}
+		if fn, ok := strings.CutSuffix(f.Detail, ": body changed"); ok {
+			covered["example.org/m/"+path.Dir(f.Path)+"/"+fn] = true
+		} else {
+			removed++
+		}
+	}
+	for _, k := range keys {
+		if !covered[k] {
+			t.Errorf("%s is workload_changed in qa bench but has no policy finding", k)
+		}
+	}
+	// a, r->s, t, u and w each remove BenchmarkOld or all four benchmarks.
+	if removed != 1+1+4+4+4 {
+		t.Errorf("%d removal findings, want 14: %+v", removed, findings)
+	}
+}
+
+func TestModulePath(t *testing.T) {
+	if m, err := modulePath([]byte("// x\nmodule example.org/m\n\ngo 1.26\n")); err != nil || m != "example.org/m" {
+		t.Errorf("module %q, error %v", m, err)
+	}
+	if _, err := modulePath([]byte("go 1.26\n")); err == nil {
+		t.Error("no error without a module line")
 	}
 }

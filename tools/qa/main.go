@@ -12,7 +12,7 @@
 //	qa ruleset -want FILE -got FILE [-history FILE]
 //	qa mergegate -expect FILE -head SHA -runs FILE -jobs FILE -checks FILE -controller-app ID
 //	qa bench -base bench-base.txt -head bench-head.txt -config .github/quality/bench.txt [-workload FILE]
-//	qa benchwork -base DIR -head DIR [-out FILE]
+//	qa benchwork -base REV [-repo DIR] [-out FILE]
 //	qa report check -dir DIR [-expect policy,mergegate,select,coverage,bench,mutation,mutdiff,ruleset]
 //
 // Each subcommand documents its flags with -h. A gate that fails exits with
