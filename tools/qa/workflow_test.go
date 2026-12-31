@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,8 +53,8 @@ func TestPolicyWorkflowInvariants(t *testing.T) {
 	if !strings.Contains(policy, "group: policy-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}") {
 		t.Error("policy.yml: the concurrency group is not the head commit")
 	}
-	if !strings.Contains(policy, "cancel-in-progress: false") || strings.Contains(policy, "cancel-in-progress: true") {
-		t.Error("policy.yml: cancel-in-progress is not false")
+	if err := cancelInProgressFalse(policy); err != "" {
+		t.Errorf("policy.yml: %s", err)
 	}
 	if strings.Contains(policy, "ref: ${{ github.event.pull_request.head") {
 		t.Error("policy.yml: a ref points to the pull request head")
@@ -112,6 +113,53 @@ func TestPolicyWorkflowInvariants(t *testing.T) {
 	}
 	if !strings.Contains(trigger, "permissions: {}") {
 		t.Error("policy-trigger.yml: \"permissions: {}\" is missing")
+	}
+}
+
+// cancelInProgressFalse returns a description of the problem unless the
+// text has at least one cancel-in-progress key outside comments and every
+// such key has exactly the value false.
+func cancelInProgressFalse(text string) string {
+	found := 0
+	for i, l := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(l)
+		key, value, ok := strings.Cut(trimmed, ":")
+		if !ok || strings.TrimPrefix(key, "- ") != "cancel-in-progress" {
+			continue
+		}
+		found++
+		if v, _, _ := strings.Cut(value, " #"); strings.TrimSpace(v) != "false" {
+			return fmt.Sprintf("cancel-in-progress at line %d is %q, want false", i+1, strings.TrimSpace(v))
+		}
+	}
+	if found == 0 {
+		return "no cancel-in-progress key"
+	}
+	return ""
+}
+
+func TestCancelInProgressFalse(t *testing.T) {
+	for name, text := range map[string]string{
+		"false":                  "concurrency:\n  group: x\n  cancel-in-progress: false\n",
+		"false with comment":     "  cancel-in-progress: false # see above\n",
+		"several keys all false": "  cancel-in-progress: false\n      cancel-in-progress: false\n",
+	} {
+		if err := cancelInProgressFalse(text); err != "" {
+			t.Errorf("%s: %s", name, err)
+		}
+	}
+	for name, text := range map[string]string{
+		"true":                  "  cancel-in-progress: true\n",
+		"expression":            "  cancel-in-progress: ${{ true }}\n",
+		"false only in comment": "# cancel-in-progress: false\n  cancel-in-progress: true\n",
+		"only a comment":        "concurrency:\n  # cancel-in-progress: false\n",
+		"one of two true":       "  cancel-in-progress: false\n  cancel-in-progress: true\n",
+		"no key":                "concurrency:\n  group: x\n",
+		"empty value":           "  cancel-in-progress:\n",
+	} {
+		if err := cancelInProgressFalse(text); err == "" {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }
 
@@ -316,6 +364,9 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 		if !strings.Contains(gate, want) {
 			t.Errorf("merge-gate.yml: %q is missing", want)
 		}
+	}
+	if err := cancelInProgressFalse(gate); err != "" {
+		t.Errorf("merge-gate.yml: %s", err)
 	}
 	// Only workflow_run and workflow_dispatch start the gate; the head
 	// commit is never fetched.
