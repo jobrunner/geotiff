@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,10 +46,15 @@ func TestPolicyWorkflowInvariants(t *testing.T) {
 			t.Errorf("policy.yml: %q is missing", want)
 		}
 	}
-	// Runs for the same head commit cancel each other, whichever event
-	// started them.
+	// Runs for the same head commit run one after another, whichever
+	// event started them. A running evaluation is not cancelled: a
+	// cancelled job would complete the check run as "evaluator cancelled"
+	// and turn the status of the pull request red.
 	if !strings.Contains(policy, "group: policy-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}") {
 		t.Error("policy.yml: the concurrency group is not the head commit")
+	}
+	if err := cancelInProgressFalse(policy); err != "" {
+		t.Errorf("policy.yml: %s", err)
 	}
 	if strings.Contains(policy, "ref: ${{ github.event.pull_request.head") {
 		t.Error("policy.yml: a ref points to the pull request head")
@@ -107,6 +113,53 @@ func TestPolicyWorkflowInvariants(t *testing.T) {
 	}
 	if !strings.Contains(trigger, "permissions: {}") {
 		t.Error("policy-trigger.yml: \"permissions: {}\" is missing")
+	}
+}
+
+// cancelInProgressFalse returns a description of the problem unless the
+// text has at least one cancel-in-progress key outside comments and every
+// such key has exactly the value false.
+func cancelInProgressFalse(text string) string {
+	found := 0
+	for i, l := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(l)
+		key, value, ok := strings.Cut(trimmed, ":")
+		if !ok || strings.TrimPrefix(key, "- ") != "cancel-in-progress" {
+			continue
+		}
+		found++
+		if v, _, _ := strings.Cut(value, " #"); strings.TrimSpace(v) != "false" {
+			return fmt.Sprintf("cancel-in-progress at line %d is %q, want false", i+1, strings.TrimSpace(v))
+		}
+	}
+	if found == 0 {
+		return "no cancel-in-progress key"
+	}
+	return ""
+}
+
+func TestCancelInProgressFalse(t *testing.T) {
+	for name, text := range map[string]string{
+		"false":                  "concurrency:\n  group: x\n  cancel-in-progress: false\n",
+		"false with comment":     "  cancel-in-progress: false # see above\n",
+		"several keys all false": "  cancel-in-progress: false\n      cancel-in-progress: false\n",
+	} {
+		if err := cancelInProgressFalse(text); err != "" {
+			t.Errorf("%s: %s", name, err)
+		}
+	}
+	for name, text := range map[string]string{
+		"true":                  "  cancel-in-progress: true\n",
+		"expression":            "  cancel-in-progress: ${{ true }}\n",
+		"false only in comment": "# cancel-in-progress: false\n  cancel-in-progress: true\n",
+		"only a comment":        "concurrency:\n  # cancel-in-progress: false\n",
+		"one of two true":       "  cancel-in-progress: false\n  cancel-in-progress: true\n",
+		"no key":                "concurrency:\n  group: x\n",
+		"empty value":           "  cancel-in-progress:\n",
+	} {
+		if err := cancelInProgressFalse(text); err == "" {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }
 
@@ -272,9 +325,30 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 		"INPUT_HEAD: ${{ inputs.head }}",
 		`[ "$head" = "$INPUT_HEAD" ]`,
 		// After a review, Policy runs with the head commit of main; every
-		// open pull request into main is evaluated then.
-		`if { [ "$RUN_NAME" = "Policy" ] && [ "$RUN_EVENT" = "workflow_run" ]; } || [ "$RUN_HEAD" = "$main" ]; then`,
+		// open pull request into main is evaluated then. Any other run at
+		// the head commit of main selects nothing.
+		`if [ "$RUN_NAME" = "Policy" ] && [ "$RUN_EVENT" = "workflow_run" ]; then`,
 		`"repos/${REPO}/pulls?state=open&base=main&per_page=100"`,
+		`elif [ "$RUN_HEAD" = "$main" ]; then`,
+		// The pre-check reads the pull_request runs of the head commit and
+		// the merge-gate check runs, the expectations and the jq program
+		// from the main checkout, and evaluates when it fails.
+		`"repos/${REPO}/actions/runs?head_sha=${1}&event=pull_request&per_page=100"`,
+		`"repos/${REPO}/commits/${1}/check-runs?check_name=merge-gate&app_id=${CONTROLLER_APP_ID}&filter=all&per_page=100"`,
+		`--rawfile expect "$GITHUB_WORKSPACE/.github/policy/required-checks.txt"`,
+		`-f "$GITHUB_WORKSPACE/tools/qa/mergegate-precheck.jq"`,
+		`if decision=$(precheck "$RUN_HEAD") && [[ "$decision" =~ $decision_re ]]; then`,
+		`echo "::warning::The pre-check failed or gave no valid decision; evaluating ${RUN_HEAD}."`,
+		// One merge-gate check run per head commit: the newest one is
+		// reopened and updated; a new one is created only if there is
+		// none or it cannot be reopened.
+		`gh api -X PATCH "repos/${REPO}/check-runs/${id}" --input "$RUNNER_TEMP/check-reopen.json"`,
+		`echo "prior=${id}" >> "$GITHUB_OUTPUT"`,
+		"CHECK_ID: ${{ steps.check.outputs.id || steps.check.outputs.prior }}",
+		"if: (failure() || cancelled()) && (steps.check.outputs.id != '' || steps.check.outputs.prior != '')",
+		// The reopened and the final state are checked in the response.
+		`if [ "$got" != "${id}"$'\t'"in_progress"$'\t'"none" ]; then`,
+		`if [ "$got" != "$want" ]; then`,
 		// Several open pull requests with the head commit fail the check.
 		`title: "ambiguous pull request"`,
 		"if: steps.pr.outputs.mode == 'evaluate' || steps.pr.outputs.mode == 'ambiguous'",
@@ -286,20 +360,31 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 		"-controller-app \"$CONTROLLER_APP_ID\"",
 		`-expect "$GITHUB_WORKSPACE/.github/policy/required-checks.txt"`,
 		"3) echo \"conclusion=pending\"",
-		"if: (failure() || cancelled()) && steps.check.outputs.id != ''",
 	} {
 		if !strings.Contains(gate, want) {
 			t.Errorf("merge-gate.yml: %q is missing", want)
 		}
 	}
+	if err := cancelInProgressFalse(gate); err != "" {
+		t.Errorf("merge-gate.yml: %s", err)
+	}
 	// Only workflow_run and workflow_dispatch start the gate; the head
 	// commit is never fetched.
-	for _, bad := range []string{"pull_request_target", "pull_request:", "push:", "github.head_ref", "git fetch", "FETCH_HEAD", "refs/pull/", `.event == "push"`, "cancel-in-progress: true"} {
+	for _, bad := range []string{
+		"pull_request_target", "pull_request:", "push:", "github.head_ref", "git fetch", "FETCH_HEAD", "refs/pull/", `.event == "push"`, "cancel-in-progress: true",
+		// A run at the head commit of main no longer selects every pull
+		// request.
+		`|| [ "$RUN_HEAD" = "$main" ]`,
+		// The check run is no longer taken over only while in progress.
+		`select(. != null and .status != "completed")`,
+	} {
 		if strings.Contains(gate, bad) {
 			t.Errorf("merge-gate.yml: contains %q", bad)
 		}
 	}
-	// The job select runs without the controller key.
+	// The job select runs without the controller key, with read
+	// permissions only, and checks out only the expectations and the
+	// pre-check of main.
 	selectJob := false
 	for i, l := range lines {
 		if l != "  select:" {
@@ -307,10 +392,25 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 		}
 		selectJob = true
 		body := strings.Join(block(lines, i, 2), "\n")
-		for _, bad := range []string{"secrets.", "environment:", "actions/checkout"} {
+		for _, bad := range []string{"secrets.", "environment:", ": write"} {
 			if strings.Contains(body, bad) {
 				t.Errorf("merge-gate.yml: job select contains %q", bad)
 			}
+		}
+		for _, want := range []string{
+			"actions: read", "checks: read", "contents: read", "pull-requests: read",
+			"sparse-checkout: |\n            .github/policy/required-checks.txt\n            tools/qa/mergegate-precheck.jq\n",
+			"sparse-checkout-cone-mode: false",
+			// A failed checkout leaves the files missing; the pre-check
+			// then fails and the head commit is evaluated.
+			"continue-on-error: true",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("merge-gate.yml: job select lacks %q", want)
+			}
+		}
+		if n := strings.Count(body, "actions/checkout"); n != 1 {
+			t.Errorf("merge-gate.yml: job select has %d checkouts, want 1", n)
 		}
 	}
 	if !selectJob {
@@ -342,6 +442,9 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 			if !hasMain {
 				t.Error("merge-gate.yml: the checkout is not ref: main")
 			}
+			if !slices.ContainsFunc(body, func(s string) bool { return strings.TrimSpace(s) == "persist-credentials: false" }) {
+				t.Error("merge-gate.yml: the checkout persists credentials")
+			}
 		}
 		if strings.HasPrefix(trimmed, "run:") || strings.HasPrefix(trimmed, "- run:") {
 			body := strings.Join(append([]string{l}, block(lines, i, indent(l))...), "\n")
@@ -353,8 +456,8 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 			}
 		}
 	}
-	if checkouts != 1 {
-		t.Errorf("merge-gate.yml: %d checkouts, want 1", checkouts)
+	if checkouts != 2 {
+		t.Errorf("merge-gate.yml: %d checkouts, want 2 (select and evaluate)", checkouts)
 	}
 }
 

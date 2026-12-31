@@ -34,11 +34,15 @@ on:
 
 permissions: {}
 
-# Grouped by head commit for both events, so that a review event cancels
-# an older run for the same commit and nothing else.
+# Grouped by head commit for both events. Runs for the same commit run one
+# after another: a running evaluation is not cancelled, and a newer waiting
+# run replaces an older waiting one. Every run reads the pull request and
+# its reviews when it starts, so the last run decides on the current state.
+# A cancelled evaluation would complete the check run as "evaluator
+# cancelled" and turn the status of the pull request red.
 concurrency:
   group: policy-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   evaluate:
