@@ -1,12 +1,10 @@
 package main
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -58,17 +56,10 @@ const (
 	fuzzLogNoTarget = "testing: warning: no fuzz tests to fuzz\nPASS\nok  \tgithub.com/jobrunner/geotiff/codec\t0.01s\n"
 )
 
-// fuzzRepro is the content of the reproducers that runFuzzCase writes,
-// and fuzzReproSHA its SHA-256.
-const (
-	fuzzRepro    = "go test fuzz v1\n[]byte(\"xxxx\")\n"
-	fuzzReproSHA = "sha256:b3dab02ddf6758a32b5466cddf9924d42bf52aacde9ed1bec5813c58f8637c53"
-)
-
 // runFuzzCase writes the log and the exit status file (each only when not
-// "-") and the reproducers at the given paths below the reproducer
-// directory, and runs qa fuzz for pkg and target with a report.
-func runFuzzCase(t *testing.T, pkg, target, log, exit string, repros ...string) (Report, error) {
+// "-") and, with bundle, an encrypted crash bundle, and runs qa fuzz for
+// pkg and target with a report.
+func runFuzzCase(t *testing.T, pkg, target, log, exit string, bundle bool) (Report, error) {
 	t.Helper()
 	dir := t.TempDir()
 	if log != "-" {
@@ -77,31 +68,19 @@ func runFuzzCase(t *testing.T, pkg, target, log, exit string, repros ...string) 
 	if exit != "-" {
 		writeFiles(t, dir, "fuzz.exit", exit)
 	}
-	for _, r := range repros {
-		p := filepath.Join(dir, "reproducers", filepath.FromSlash(r))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(fuzzRepro), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if bundle {
+		writeFiles(t, dir, "crash.cms", "\x30\x80")
 	}
 	rp := filepath.Join(dir, "report.json")
 	err := runFuzz([]string{"-package", pkg, "-target", target, "-fuzztime", "30s",
 		"-log", filepath.Join(dir, "fuzz.log"), "-exit", filepath.Join(dir, "fuzz.exit"),
-		"-reproducers", filepath.Join(dir, "reproducers"),
+		"-bundle", filepath.Join(dir, "crash.cms"),
 		"-report", rp, "-commit", testSHA})
 	return readGateReport(t, rp), err
 }
 
-func TestFuzzReproSHA(t *testing.T) {
-	if got := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(fuzzRepro))); got != fuzzReproSHA {
-		t.Fatalf("fuzzReproSHA is %s", got)
-	}
-}
-
 func TestFuzzPassed(t *testing.T) {
-	r, err := runFuzzCase(t, "codec", "FuzzLZW", fuzzLogPass, "0\n")
+	r, err := runFuzzCase(t, "codec", "FuzzLZW", fuzzLogPass, "0\n", false)
 	if err != nil {
 		t.Fatalf("error %v", err)
 	}
@@ -117,50 +96,53 @@ func TestFuzzPassed(t *testing.T) {
 }
 
 // TestFuzzFailed: a failure of the target fails the gate with the
-// category security. The item names the reproducer and its SHA-256, but
-// never the failure message or the stack trace of the log, which can
-// carry input bytes (G5).
+// category security. A minimised crashing input is a few bytes, so even
+// its hash, and the file name go test derives from it, could be reversed:
+// the item names a reproducer by an opaque identifier of the run
+// (crash-1, crash-2, in the order of the log, as in the manifest of the
+// encrypted bundle of scripts/fuzz-run.sh) and never quotes the failure
+// message, the file name or the corpus entry (G5).
 func TestFuzzFailed(t *testing.T) {
-	const lzw = "codec/testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6"
+	crash := func(pkg, actual string) Item {
+		return Item{Package: pkg, Name: "FuzzLZW", Reason: "crash", Expected: "no failure", Actual: actual}
+	}
+	corpus := Item{Package: "codec", Name: "FuzzLZW", Reason: "corpus_failure", Expected: "no failure",
+		Actual: "an entry of the seed corpus fails"}
+	lost := Item{Package: "codec", Name: "FuzzLZW", Reason: "bundle_failed", Expected: "the encrypted crash bundle",
+		Actual: "missing; the reproducer and the log are lost"}
+	twice := fuzzLogCrash + "    Failing input written to testdata/fuzz/FuzzLZW/0b0b0b0b0b0b0b0b\n"
 	for _, tt := range []struct {
 		name, pkg, log string
-		repros         []string
-		want           Item
+		bundle         bool
+		want           []Item
 	}{
-		{"crash", "codec", fuzzLogCrash, []string{lzw}, Item{Package: "codec", File: lzw,
-			Name: "FuzzLZW", Reason: "crash", Expected: "no failure", Actual: fuzzReproSHA}},
-		{"crash_without_reproducer_file", "codec", fuzzLogCrash, nil, Item{Package: "codec", File: lzw,
-			Name: "FuzzLZW", Reason: "crash", Expected: "no failure"}},
-		{"crash_root", ".", strings.ReplaceAll(fuzzLogCrash, "geotiff/codec", "geotiff"),
-			[]string{"testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6"}, Item{Package: ".",
-				File: "testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6", Name: "FuzzLZW", Reason: "crash", Expected: "no failure",
-				Actual: fuzzReproSHA}},
-		{"crash_nested", "internal/ccitt", fuzzLogCrash, []string{"internal/ccitt/testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6"},
-			Item{Package: "internal/ccitt", File: "internal/ccitt/testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6",
-				Name: "FuzzLZW", Reason: "crash", Expected: "no failure", Actual: fuzzReproSHA}},
-		{"hung", "codec", fuzzLogHung, []string{"codec/testdata/fuzz/FuzzLZW/77aa00ff"}, Item{Package: "codec",
-			File: "codec/testdata/fuzz/FuzzLZW/77aa00ff", Name: "FuzzLZW", Reason: "crash", Expected: "no failure",
-			Actual: fuzzReproSHA}},
-		{"corpus", "codec", fuzzLogCorpus, nil, Item{Package: "codec", File: lzw,
-			Name: "FuzzLZW", Reason: "corpus_failure", Expected: "no failure"}},
-		{"seed", "codec", fuzzLogSeed, nil, Item{Package: "codec", Name: "FuzzLZW", Reason: "corpus_failure",
-			Expected: "no failure"}},
+		{"crash", "codec", fuzzLogCrash, true, []Item{crash("codec", "crash-1")}},
+		{"crash_bundle_failed", "codec", fuzzLogCrash, false, []Item{crash("codec", "crash-1"), lost}},
+		{"crash_root", ".", strings.ReplaceAll(fuzzLogCrash, "geotiff/codec", "geotiff"), true, []Item{crash(".", "crash-1")}},
+		{"crash_nested", "internal/ccitt", fuzzLogCrash, true, []Item{crash("internal/ccitt", "crash-1")}},
+		{"two_inputs", "codec", twice, true, []Item{crash("codec", "crash-1, crash-2")}},
+		{"hung", "codec", fuzzLogHung, true, []Item{crash("codec", "crash-1")}},
+		{"crash_without_input", "codec", strings.ReplaceAll(fuzzLogCrash, "Failing input written", "Input"), true,
+			[]Item{crash("codec", "no reproducer file")}},
+		{"corpus", "codec", fuzzLogCorpus, true, []Item{corpus}},
+		{"seed", "codec", fuzzLogSeed, true, []Item{corpus}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := runFuzzCase(t, tt.pkg, "FuzzLZW", tt.log, "1\n", tt.repros...)
+			r, err := runFuzzCase(t, tt.pkg, "FuzzLZW", tt.log, "1\n", tt.bundle)
 			if !errors.Is(err, errGate) {
 				t.Fatalf("error %v, want the gate to fail", err)
 			}
 			if r.Status != statusFailed || r.Category != categorySecurity || !r.Complete {
 				t.Errorf("status %s category %s complete %v", r.Status, r.Category, r.Complete)
 			}
-			if len(r.Items) != 1 || r.Items[0] != tt.want {
+			if !reflect.DeepEqual(r.Items, tt.want) {
 				t.Errorf("items %+v, want %+v", r.Items, tt.want)
 			}
 			data, _ := json.Marshal(r)
-			for _, secret := range []string{"panic", "index out of range", "boom", "decoded 3 bytes", "hung", "goroutine", "xxxx"} {
+			for _, secret := range []string{"panic", "index out of range", "boom", "decoded 3 bytes", "hung", "goroutine",
+				"1a4feb8ad1fe53b6", "77aa00ff", "0b0b0b0b", "seed#0", "testdata/fuzz", "sha256"} {
 				if strings.Contains(string(data), secret) {
-					t.Errorf("the report carries %q from the log or the input: %s", secret, data)
+					t.Errorf("the report carries %q from the log: %s", secret, data)
 				}
 			}
 		})
@@ -183,7 +165,7 @@ func TestFuzzInfrastructure(t *testing.T) {
 		{"negative_exit_status", fuzzLogPass, "-1\n", "exit status"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := runFuzzCase(t, "codec", "FuzzLZW", tt.log, tt.exit)
+			r, err := runFuzzCase(t, "codec", "FuzzLZW", tt.log, tt.exit, false)
 			if err == nil || errors.Is(err, errGate) || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error %v, want an error containing %q", err, tt.want)
 			}
@@ -206,7 +188,7 @@ func TestFuzzFlags(t *testing.T) {
 		{"package_with_dot_slash", "./codec", "FuzzLZW"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r, err := runFuzzCase(t, tt.pkg, tt.target, fuzzLogPass, "0\n")
+			r, err := runFuzzCase(t, tt.pkg, tt.target, fuzzLogPass, "0\n", false)
 			if err == nil || errors.Is(err, errGate) {
 				t.Fatalf("error %v", err)
 			}

@@ -112,7 +112,7 @@ command of qa writes them yet.
 | `mutation` | `no_report`, `no_metadata`, `invalid_metadata`, `invalid_report`, `incomplete`, `wrong_sha` (the measurement of the current run does not count) and `unconfirmed` (fewer comparable measurements than required). The floors of the package stay unchanged; the status stays `passed`. |
 | `mutdiff` | `mutant_lived` and `mutant_not_covered` (violations: the gate fails), `mutant_timed_out`, `mutant_not_viable` and `mutant_skipped` (not blocking), `equivalent` (listed by an entry that the pull request adds or changes) and `stale_equivalent` (an entry of the equivalents file matches no mutant; not blocking). `name` is the mutator type, `actual` the status, column, ordinal and line text of the mutant; a violation that an unchanged entry matches carries the note "re-approve the entry". |
 | `listed` | `floors_missing` |
-| `fuzz` | `crash` (the fuzzer found a failing input; `file` is the reproducer it wrote, `actual` its SHA-256) and `corpus_failure` (an entry of the seed corpus fails: a committed reproducer, whose path is in `file`, or a value of `f.Add`) |
+| `fuzz` | `crash` (the fuzzer found a failing input; `actual` names the inputs by identifiers such as `crash-1`), `corpus_failure` (an entry of the seed corpus fails: a committed reproducer or a value of `f.Add`) and `bundle_failed` (next to a crash: the encrypted crash bundle is missing, so the reproducer and the log are lost; the category stays `security`) |
 | `policy` | the reason of each finding that needs an approval, as in the policy report: `control_surface_changed`, `floor_lowered`, `exception_added` and others |
 | `mergegate` | `check_failed`, `check_pending`, `job_missing` |
 | `ruleset` | `ruleset_drift` |
@@ -139,11 +139,14 @@ log (`-log`) and its exit status (`-exit`), a file that the CI step writes
 once `go test` returns. `-package` is the directory of the package
 relative to the module root and `-target` the name of the target. A
 failure of the target fails the gate with the category `security`; the
-item names the package, the target and the reproducer, and `actual` holds
-the SHA-256 of the reproducer (`sha256:<hex>`) when `-reproducers` names
-the directory that holds it. The log can carry input bytes in a panic
-message or a stack trace, so neither the report nor the output of qa
-quotes it. A run without an exit status file (timed out, cancelled or not
+item names the package and the target, and `actual` the new inputs by
+opaque identifiers of the run, `crash-1`, `crash-2` in the order of the
+log, which the encrypted crash bundle maps to their paths and SHA-256.
+The log can carry input bytes in a panic message or a stack trace, and
+even the hash of a minimised input of a few bytes could be reversed, so
+neither the report nor the output of qa quotes the log, a file name or a
+hash. With `-bundle FILE`, a failed run without that file, the encrypted
+bundle of `scripts/fuzz-run.sh`, adds the item `bundle_failed`. A run without an exit status file (timed out, cancelled or not
 started), a non-zero exit status without a failure of the target (a build
 or setup error, or the timeout of `go test`) and a run that matched no
 fuzz target are evaluation errors with the category `infrastructure`,
@@ -242,7 +245,7 @@ Besides the reports, CI keeps the raw data as artifacts:
 | `mutation-selection` | `selection.json` of the job `select`. |
 | `mutation-pr-<package>`, `mutation-<package>` | The gremlins reports and logs, and `mutation-<package>.meta.json` with `package`, `commit_sha`, `gremlins_version`, `config_sha256`, `complete` and `category` of the measurement. The reports of full runs are kept for 90 days, since the ratchet of later runs reads them. |
 | `policy-report` | The policy report with all findings. |
-| `fuzz-crash-<package>-<target>` | Only after a failed fuzz job: `crash.cms`, the new failing inputs, the output of `go test -fuzz` and a manifest, encrypted to `.github/quality/fuzz-recipient.pem` (`docs/ci-policy.md`, Fuzzing). Kept for 7 days. No fuzz job uploads its log or a reproducer in plain text. |
+| `fuzz-crash-<package>-<target>` | Only after a failed fuzz job: `crash.cms`, the new failing inputs, the output of `go test -fuzz` and a manifest that maps the identifiers of the gate report to paths and SHA-256, encrypted to `.github/quality/fuzz-recipient.pem` (`docs/ci-policy.md`, Fuzzing). Kept for 7 days. No fuzz job uploads its log or a reproducer in plain text. |
 
 ## Example
 

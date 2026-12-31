@@ -2,13 +2,11 @@ package main
 
 import (
 	"bufio"
-	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -29,9 +27,12 @@ var fuzzTargetRE = regexp.MustCompile(`^Fuzz[A-Za-z0-9_]*$`)
 //
 // The log can carry input bytes in a panic message or a stack trace, and
 // a crashing input can be security relevant, so neither the report nor
-// the output of qa fuzz quotes the log: an item names the reproducer and
-// its SHA-256 only. The log itself travels in the encrypted bundle of
-// scripts/fuzz-run.sh.
+// the output of qa fuzz quotes the log, and a reproducer is named only
+// by an opaque identifier of the run (crash-1), since even the hash of a
+// minimised input of a few bytes could be reversed. The log, the
+// reproducers, their file names and hashes travel only in the encrypted
+// bundle of scripts/fuzz-run.sh (-bundle); a failed run whose bundle is
+// missing adds the item bundle_failed, because the reproducer is lost.
 func runFuzz(args []string) (err error) {
 	flags := flag.NewFlagSet("fuzz", flag.ContinueOnError)
 	rep := newGateReport("fuzz", categorySecurity, "")
@@ -41,7 +42,7 @@ func runFuzz(args []string) (err error) {
 	fuzztime := flags.String("fuzztime", "", "the -fuzztime of the run, for the reproduce command")
 	logFile := flags.String("log", "", "output of go test -fuzz (required)")
 	exitFile := flags.String("exit", "", "file with the exit status of go test -fuzz, written once go test returned (required)")
-	reproducers := flags.String("reproducers", "", "directory with the new failing inputs at their paths relative to the repository root, for their SHA-256")
+	bundle := flags.String("bundle", "", "the encrypted crash bundle that a failed run must leave (crash.cms of scripts/fuzz-run.sh)")
 	if err := rep.parse(flags, args); err != nil {
 		return err
 	}
@@ -91,42 +92,36 @@ func runFuzz(args []string) (err error) {
 	if !ok {
 		return fmt.Errorf("fuzz: go test exited with status %d without a failure of %s; see %s (build, setup or timeout error)", status, *target, filepath.Base(*logFile))
 	}
-	if it.File != "" && *reproducers != "" {
-		data, rerr := os.ReadFile(filepath.Join(*reproducers, filepath.FromSlash(it.File)))
-		switch {
-		case rerr == nil:
-			it.Actual = fmt.Sprintf("sha256:%x", sha256.Sum256(data))
-		case !errors.Is(rerr, fs.ErrNotExist):
-			return fmt.Errorf("fuzz: %w", rerr)
+	fmt.Printf("FAIL %s %s: %s (%s)\n", *pkg, *target, it.Reason, it.Actual)
+	rep.add(it)
+	if *bundle != "" {
+		if _, serr := os.Stat(*bundle); serr != nil {
+			fmt.Printf("FAIL %s %s: bundle_failed (the encrypted crash bundle is missing)\n", *pkg, *target)
+			rep.add(Item{Package: *pkg, Name: *target, Reason: "bundle_failed", Expected: "the encrypted crash bundle",
+				Actual: "missing; the reproducer and the log are lost"})
 		}
 	}
-	where, sum := it.File, it.Actual
-	if where == "" {
-		where = "no reproducer file"
-	}
-	if sum == "" {
-		sum = "no hash"
-	}
-	fmt.Printf("FAIL %s %s: %s (%s, %s)\n", *pkg, *target, it.Reason, where, sum)
-	rep.add(it)
 	return errGate
 }
 
 // fuzzFailure finds the failure of target in the log of go test -fuzz. The
 // reason is crash for an input that the fuzzer found and wrote to
 // testdata/fuzz/<target>/ and corpus_failure for an entry of the seed
-// corpus, a committed reproducer or an f.Add value, that fails. The file
-// of the item is the reproducer relative to the repository root, when
-// there is one. The failure message is not taken over: it can carry input
-// bytes. ok is false when the log holds no failure of target.
+// corpus, a committed reproducer or an f.Add value, that fails. A crash
+// names its inputs crash-1, crash-2 in the order of the log, as the
+// manifest of scripts/fuzz-run.sh does; nothing of the log is taken over,
+// neither the failure message nor a file name, which go test derives from
+// the hash of the input. ok is false when the log holds no failure of
+// target.
 func fuzzFailure(log, pkg, target string) (it Item, ok bool) {
 	q := regexp.QuoteMeta(target)
 	failRE := regexp.MustCompile(`^--- FAIL: ` + q + ` \(`)
-	writtenRE := regexp.MustCompile(`^\s*Failing input written to (testdata/fuzz/` + q + `/[0-9A-Za-z]+)\s*$`)
-	corpusRE := regexp.MustCompile(`^failure while testing seed corpus entry: ` + q + `/(\S+)$`)
+	writtenRE := regexp.MustCompile(`^\s*Failing input written to testdata/fuzz/` + q + `/[0-9A-Za-z]+\s*$`)
+	corpusRE := regexp.MustCompile(`^failure while testing seed corpus entry: ` + q + `/\S+$`)
 
 	it = Item{Package: pkg, Name: target, Reason: "crash", Expected: "no failure"}
 	corpus := false
+	var ids []string
 	sc := bufio.NewScanner(strings.NewReader(log))
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
@@ -136,15 +131,17 @@ func fuzzFailure(log, pkg, target string) (it Item, ok bool) {
 			ok = true
 		case corpusRE.MatchString(line):
 			corpus = true
-			if name := corpusRE.FindStringSubmatch(line)[1]; regexp.MustCompile(`^[0-9A-Za-z]+$`).MatchString(name) {
-				it.File = path.Join(pkg, "testdata/fuzz", target, name)
-			}
 		case writtenRE.MatchString(line):
-			it.File = path.Join(pkg, writtenRE.FindStringSubmatch(line)[1])
+			ids = append(ids, fmt.Sprintf("crash-%d", len(ids)+1))
 		}
 	}
-	if corpus {
-		it.Reason = "corpus_failure"
+	switch {
+	case corpus:
+		it.Reason, it.Actual = "corpus_failure", "an entry of the seed corpus fails"
+	case len(ids) > 0:
+		it.Actual = strings.Join(ids, ", ")
+	default:
+		it.Actual = "no reproducer file"
 	}
 	return it, ok
 }
