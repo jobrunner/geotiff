@@ -655,6 +655,57 @@ without repository activity. The drift check then stops without a failing
 run. Enable the workflow again on the Actions tab, or start it manually with
 `workflow_dispatch`, after a period without commits.
 
+## Fuzzing
+
+Fuzz targets are discovered, not listed. `scripts/fuzz-targets.sh` asks
+`go test -list` for the fuzz targets of every package outside `tools/`,
+and `make fuzz` and the fuzz jobs of `ci.yml` and `fuzz.yml` run the
+targets it lists. A new target therefore runs without a change to the
+Makefile or a workflow. The workflow comments refer to this requirement as
+CI-006.
+
+| Run | Workflow | Time per target |
+|---|---|---|
+| Pull request and push | `ci.yml`: one job `fuzz (<package> <target>)` per target | 30 seconds |
+| Nightly, 03:30 UTC | `fuzz.yml` | 20 minutes |
+| Weekly, Saturday 04:00 UTC | `fuzz.yml` | 3 hours, job timeout 240 minutes |
+| Manual | `fuzz.yml` with the input `fuzztime` | at most 210 minutes |
+
+The budgets are start values and are adjusted after four weeks of
+measured run times and findings, in `scripts/fuzz-budget.sh` and the
+schedule of `fuzz.yml`. The required check `fuzz (smoke)` is the
+aggregate job of `ci.yml`: it passes only when the discovery found at
+least one target and every per-target job passed
+(`scripts/gate-result.sh`). `.github/policy/required-checks.txt` names
+this job, so the check name did not change with the matrix. Every fuzz
+job writes the gate report `fuzz` (`docs/qa-report-schema.md`): a crash
+has the category `security`, a run that timed out, was cancelled or did
+not build the category `infrastructure`.
+
+The inputs that the fuzzer generates live in `GOCACHE`. `fuzz.yml` keeps
+them per target in the Actions cache, which only speeds up later runs.
+The regression inputs are the files committed under
+`<package>/testdata/fuzz/<target>/`: `go test` runs them as seed corpus in
+every test run, also without `-fuzz`. They are of kind `fixtures`, so
+adding one needs no approval, while changing or deleting one yields
+`fixture_changed` and needs an approval (`TestFuzzCorpusIsFixture` in
+`tools/qa`). Losing the cache never loses a reproducer.
+
+When a target crashes:
+
+1. The job fails. A scheduled or manual run uploads each new failing
+   input as the artifact `fuzz-reproducer-<package>-<target>`, kept for 7
+   days, at the path `<package>/testdata/fuzz/<target>/<hash>`. The
+   workflow opens no issue and posts no comment, because a crashing input
+   can be security relevant. The triage follows privately as a draft
+   security advisory (CI-011); until then the failed run is the only
+   signal.
+2. To reproduce it, copy the file to that path in a checkout and run
+   `go test -run='^<target>$' ./<package>`.
+3. The pull request with the fix commits the reproducer at that path, so
+   that it stays a regression test. A fix without the reproducer is
+   incomplete.
+
 ## Recovery
 
 If the controller is unavailable, the required checks `policy` and
@@ -774,6 +825,10 @@ the check run is created.
 - Neutralising tests without an exception marker is not detected by the
   policy check. Examples are deleting a test, `//go:build ignore` and
   `testing.Short`. The coverage and mutation gates have to catch these.
+- The artifacts and logs of a workflow run in a public repository can be
+  read by any signed-in GitHub user. A reproducer of a scheduled fuzz run
+  and the stack trace in its log are therefore not confidential while the
+  artifact exists; the workflow only refrains from posting them.
 
 ## Setup
 
