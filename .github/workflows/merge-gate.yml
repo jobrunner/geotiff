@@ -46,23 +46,44 @@ jobs:
   # The head commits to evaluate, as a JSON array:
   #   - workflow_dispatch: the head commit given, if it is the current head
   #     of the pull request given and that pull request is open into main.
-  #   - workflow_run of Policy started by workflow_run (a review), or a run
-  #     at the head commit of main: the head commits of all open pull
-  #     requests into main. A Policy run after a review carries the head
-  #     commit of main, not of the reviewed pull request, and the approval
-  #     can change the result of every pull request.
+  #   - workflow_run of Policy started by workflow_run (a review): the head
+  #     commits of all open pull requests into main. A Policy run after a
+  #     review carries the head commit of main, not of the reviewed pull
+  #     request, and the approval can change the result of every pull
+  #     request.
+  #   - any other workflow_run at the head commit of main (push runs on
+  #     main): none. The required checks are strict, so a pull request that
+  #     is behind main cannot merge until it is updated, which gives it a
+  #     new head commit and new runs.
   #   - any other workflow_run: its head commit, if an open pull request
-  #     into main has it.
+  #     into main has it and the pre-check (tools/qa/mergegate-precheck.jq)
+  #     decides to evaluate it: every required workflow completed, one did
+  #     not succeed, or the current merge-gate check run is completed
+  #     without failure. If the pre-check fails, the head commit is
+  #     evaluated.
   select:
     name: select pull requests
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: read # read the head commit of main
+      actions: read # read the workflow runs of the head commit
+      checks: read # read the merge-gate check runs of the head commit
+      contents: read # read the head commit of main and check out main
       pull-requests: read # list the open pull requests
     outputs:
       heads: ${{ steps.select.outputs.heads }}
     steps:
+      # The expectations and the pre-check come from main, like the
+      # evaluator in the job evaluate.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: |
+            .github/policy/required-checks.txt
+            tools/qa/mergegate-precheck.jq
+          sparse-checkout-cone-mode: false
+
       - name: Select the head commits
         id: select
         env:
@@ -74,11 +95,34 @@ jobs:
           RUN_HEAD: ${{ github.event.workflow_run.head_sha }}
           RUN_NAME: ${{ github.event.workflow_run.name }}
           RUN_EVENT: ${{ github.event.workflow_run.event }}
+          # Integration id of ci-controller-mihi, which posts merge-gate.
+          CONTROLLER_APP_ID: "6026593"
         run: |
           set -euo pipefail
           shopt -s inherit_errexit
           hex='^([0-9a-f]{40}|[0-9a-f]{64})$'
           num='^[1-9][0-9]*$'
+          decision_re='^(evaluate: [a-z -]+|skip: waiting for [A-Za-z0-9._/-]+(, [A-Za-z0-9._/-]+)*)$'
+          if ! [[ "$CONTROLLER_APP_ID" =~ $num ]]; then
+            echo "::error::invalid app id"
+            exit 1
+          fi
+          # Prints the decision of the pre-check for head commit $1. Every
+          # command is checked explicitly: errexit does not apply inside a
+          # function called as a condition.
+          precheck() {
+            local dir="$RUNNER_TEMP/precheck"
+            mkdir -p "$dir" || return 1
+            gh api --paginate --slurp "repos/${REPO}/actions/runs?head_sha=${1}&event=pull_request&per_page=100" > "$dir/runs.json" || return 1
+            gh api --paginate --slurp "repos/${REPO}/commits/${1}/check-runs?check_name=merge-gate&app_id=${CONTROLLER_APP_ID}&filter=all&per_page=100" > "$dir/checks.json" || return 1
+            jq -n -r \
+              --arg head "$1" \
+              --argjson app "$CONTROLLER_APP_ID" \
+              --rawfile expect "$GITHUB_WORKSPACE/.github/policy/required-checks.txt" \
+              --slurpfile runs "$dir/runs.json" \
+              --slurpfile checks "$dir/checks.json" \
+              -f "$GITHUB_WORKSPACE/tools/qa/mergegate-precheck.jq" || return 1
+          }
           heads=""
           case "$EVENT" in
             workflow_dispatch)
@@ -106,16 +150,25 @@ jobs:
                 echo "::error::head commit of main is not a lowercase hex commit id"
                 exit 1
               fi
-              if { [ "$RUN_NAME" = "Policy" ] && [ "$RUN_EVENT" = "workflow_run" ]; } || [ "$RUN_HEAD" = "$main" ]; then
+              if [ "$RUN_NAME" = "Policy" ] && [ "$RUN_EVENT" = "workflow_run" ]; then
                 heads=$(gh api --paginate --slurp "repos/${REPO}/pulls?state=open&base=main&per_page=100" |
                   jq -r '[.[][] | select(.state == "open" and .base.ref == "main") | .head.sha] | unique | .[]')
+              elif [ "$RUN_HEAD" = "$main" ]; then
+                echo "The run is at the head commit of main and does not follow a review; nothing to evaluate."
               else
                 found=$(gh api --paginate --slurp "repos/${REPO}/commits/${RUN_HEAD}/pulls" |
                   jq -r --arg h "$RUN_HEAD" '[.[][] | select(.state == "open" and .head.sha == $h and .base.ref == "main")] | length')
-                if [ "$found" -gt 0 ]; then
-                  heads="$RUN_HEAD"
-                else
+                if [ "$found" -eq 0 ]; then
                   echo "No open pull request into main has the head commit ${RUN_HEAD}; nothing to evaluate."
+                elif decision=$(precheck "$RUN_HEAD") && [[ "$decision" =~ $decision_re ]]; then
+                  echo "Pre-check for ${RUN_HEAD}: ${decision}"
+                  case "$decision" in
+                    skip:*) ;;
+                    *) heads="$RUN_HEAD" ;;
+                  esac
+                else
+                  echo "::warning::The pre-check failed or gave no valid decision; evaluating ${RUN_HEAD}."
+                  heads="$RUN_HEAD"
                 fi
               fi
               ;;

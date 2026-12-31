@@ -272,9 +272,21 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 		"INPUT_HEAD: ${{ inputs.head }}",
 		`[ "$head" = "$INPUT_HEAD" ]`,
 		// After a review, Policy runs with the head commit of main; every
-		// open pull request into main is evaluated then.
-		`if { [ "$RUN_NAME" = "Policy" ] && [ "$RUN_EVENT" = "workflow_run" ]; } || [ "$RUN_HEAD" = "$main" ]; then`,
+		// open pull request into main is evaluated then. Any other run at
+		// the head commit of main selects nothing.
+		`if [ "$RUN_NAME" = "Policy" ] && [ "$RUN_EVENT" = "workflow_run" ]; then`,
 		`"repos/${REPO}/pulls?state=open&base=main&per_page=100"`,
+		`elif [ "$RUN_HEAD" = "$main" ]; then`,
+		// The pre-check reads the pull_request runs of the head commit and
+		// the merge-gate check runs, the expectations and the jq program
+		// from the main checkout, and evaluates when it fails.
+		`"repos/${REPO}/actions/runs?head_sha=${1}&event=pull_request&per_page=100"`,
+		`"repos/${REPO}/commits/${1}/check-runs?check_name=merge-gate&app_id=${CONTROLLER_APP_ID}&filter=all&per_page=100"`,
+		`--rawfile expect "$GITHUB_WORKSPACE/.github/policy/required-checks.txt"`,
+		`-f "$GITHUB_WORKSPACE/tools/qa/mergegate-precheck.jq"`,
+		`if decision=$(precheck "$RUN_HEAD") && [[ "$decision" =~ $decision_re ]]; then`,
+		`echo "::warning::The pre-check failed or gave no valid decision; evaluating ${RUN_HEAD}."`,
+		"if: (failure() || cancelled()) && steps.check.outputs.id != ''",
 		// Several open pull requests with the head commit fail the check.
 		`title: "ambiguous pull request"`,
 		"if: steps.pr.outputs.mode == 'evaluate' || steps.pr.outputs.mode == 'ambiguous'",
@@ -286,7 +298,6 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 		"-controller-app \"$CONTROLLER_APP_ID\"",
 		`-expect "$GITHUB_WORKSPACE/.github/policy/required-checks.txt"`,
 		"3) echo \"conclusion=pending\"",
-		"if: (failure() || cancelled()) && steps.check.outputs.id != ''",
 	} {
 		if !strings.Contains(gate, want) {
 			t.Errorf("merge-gate.yml: %q is missing", want)
@@ -294,12 +305,19 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 	}
 	// Only workflow_run and workflow_dispatch start the gate; the head
 	// commit is never fetched.
-	for _, bad := range []string{"pull_request_target", "pull_request:", "push:", "github.head_ref", "git fetch", "FETCH_HEAD", "refs/pull/", `.event == "push"`, "cancel-in-progress: true"} {
+	for _, bad := range []string{
+		"pull_request_target", "pull_request:", "push:", "github.head_ref", "git fetch", "FETCH_HEAD", "refs/pull/", `.event == "push"`, "cancel-in-progress: true",
+		// A run at the head commit of main no longer selects every pull
+		// request.
+		`|| [ "$RUN_HEAD" = "$main" ]`,
+	} {
 		if strings.Contains(gate, bad) {
 			t.Errorf("merge-gate.yml: contains %q", bad)
 		}
 	}
-	// The job select runs without the controller key.
+	// The job select runs without the controller key, with read
+	// permissions only, and checks out only the expectations and the
+	// pre-check of main.
 	selectJob := false
 	for i, l := range lines {
 		if l != "  select:" {
@@ -307,10 +325,22 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 		}
 		selectJob = true
 		body := strings.Join(block(lines, i, 2), "\n")
-		for _, bad := range []string{"secrets.", "environment:", "actions/checkout"} {
+		for _, bad := range []string{"secrets.", "environment:", ": write"} {
 			if strings.Contains(body, bad) {
 				t.Errorf("merge-gate.yml: job select contains %q", bad)
 			}
+		}
+		for _, want := range []string{
+			"actions: read", "checks: read", "contents: read", "pull-requests: read",
+			"sparse-checkout: |\n            .github/policy/required-checks.txt\n            tools/qa/mergegate-precheck.jq\n",
+			"sparse-checkout-cone-mode: false",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("merge-gate.yml: job select lacks %q", want)
+			}
+		}
+		if n := strings.Count(body, "actions/checkout"); n != 1 {
+			t.Errorf("merge-gate.yml: job select has %d checkouts, want 1", n)
 		}
 	}
 	if !selectJob {
@@ -342,6 +372,9 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 			if !hasMain {
 				t.Error("merge-gate.yml: the checkout is not ref: main")
 			}
+			if !slices.ContainsFunc(body, func(s string) bool { return strings.TrimSpace(s) == "persist-credentials: false" }) {
+				t.Error("merge-gate.yml: the checkout persists credentials")
+			}
 		}
 		if strings.HasPrefix(trimmed, "run:") || strings.HasPrefix(trimmed, "- run:") {
 			body := strings.Join(append([]string{l}, block(lines, i, indent(l))...), "\n")
@@ -353,8 +386,8 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 			}
 		}
 	}
-	if checkouts != 1 {
-		t.Errorf("merge-gate.yml: %d checkouts, want 1", checkouts)
+	if checkouts != 2 {
+		t.Errorf("merge-gate.yml: %d checkouts, want 2 (select and evaluate)", checkouts)
 	}
 }
 
