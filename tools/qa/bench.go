@@ -37,6 +37,11 @@ type BenchConfig struct {
 	TimeAlpha        float64
 	TimeMinEffectPct float64
 	TimeMinRounds    int
+	// WorkloadChanged names the benchmark functions whose body changed
+	// (qa benchwork); their benchmarks, including sub-benchmarks, are
+	// reported as workload_changed and never failed, and they are not part
+	// of the Holm family. It is not read from the configuration file.
+	WorkloadChanged []string
 }
 
 // Time methods of BenchConfig.
@@ -51,6 +56,7 @@ const (
 	verdictSmall         = "significant, below min effect"
 	verdictInsignificant = "above min effect, not significant"
 	verdictOK            = "ok"
+	verdictWorkload      = "workload_changed"
 )
 
 // TimeVerdict is the significance-test result of one benchmark: Ratio is
@@ -85,7 +91,7 @@ func TimeVerdicts(base, head map[string][]Sample, cfg BenchConfig) ([]TimeVerdic
 	var ps []float64
 	for _, n := range slices.Sorted(maps.Keys(base)) {
 		bs, hs := base[n], head[n]
-		if len(hs) == 0 || slices.Contains(cfg.Exclude, n) {
+		if len(hs) == 0 || slices.Contains(cfg.Exclude, n) || workloadChanged(n, cfg.WorkloadChanged) {
 			continue
 		}
 		if len(bs) < cfg.TimeMinRounds || len(hs) < cfg.TimeMinRounds {
@@ -198,8 +204,8 @@ func allocs(s Sample) float64  { return s.AllocsPerOp }
 // not rise by more than BytesTolerancePct (medians). ns/op is checked by
 // TimeMethod (see BenchConfig) and fails only with TimeBlocking; with
 // "tolerance", it fails when the median rises by more than
-// TimeTolerancePct. Excluded benchmarks and benchmarks present on one side
-// only are reported, never failed. The error reports too few rounds for
+// TimeTolerancePct. Excluded benchmarks, benchmarks whose workload changed
+// and benchmarks present on one side only are reported, never failed. The error reports too few rounds for
 // the significance test (only while TimeBlocking is set) and a base median
 // of ns/op that is not positive.
 func compareBench(base, head map[string][]Sample, cfg BenchConfig) (report string, failures []string, err error) {
@@ -252,6 +258,7 @@ func benchFailures(base, head map[string][]Sample, cfg BenchConfig) (report stri
 		ba, ha := maxOf(bs, allocs), maxOf(hs, allocs)
 		dt := 100 * (ht/bt - 1)
 		excluded := slices.Contains(cfg.Exclude, n)
+		changed := workloadChanged(n, cfg.WorkloadChanged)
 		// Compared like B/op, against the scaled base: dt carries rounding
 		// errors (a rise of exactly 12 % gives 12.000000000000014).
 		overTolerance := ht > bt*(1+cfg.TimeTolerancePct/100)
@@ -260,13 +267,15 @@ func benchFailures(base, head map[string][]Sample, cfg BenchConfig) (report stri
 		switch {
 		case excluded:
 			verdict = "excluded"
+		case changed:
+			verdict = verdictWorkload
 		case tested:
 			pCol, verdict = fmt.Sprintf("%.2g", v.PAdj), v.Reason
 		case overTolerance:
 			verdict = "above tolerance"
 		}
 		fmt.Fprintf(&b, "| %s | %.4g → %.4g (%+.1f %%) | %s | %s | %.0f → %.0f | %.0f → %.0f |\n", n, bt, ht, dt, pCol, verdict, bb, hb, ba, ha)
-		if excluded {
+		if excluded || changed {
 			continue
 		}
 		if ha > ba {
@@ -380,6 +389,7 @@ func runBench(args []string) (err error) {
 	basePath := fs.String("base", "bench-base.txt", "benchmark output of the base")
 	headPath := fs.String("head", "bench-head.txt", "benchmark output of the head")
 	config := fs.String("config", ".github/quality/bench.txt", "tolerances")
+	workload := fs.String("workload", "", "benchmarks whose workload changed, from qa benchwork")
 	if err := rep.parse(fs, args); err != nil {
 		return err
 	}
@@ -387,6 +397,11 @@ func runBench(args []string) (err error) {
 	cfg, err := readBenchConfig(*config)
 	if err != nil {
 		return err
+	}
+	if *workload != "" {
+		if cfg.WorkloadChanged, err = readWorkload(*workload); err != nil {
+			return err
+		}
 	}
 	var sides [2]map[string][]Sample
 	for i, p := range []string{*basePath, *headPath} {
