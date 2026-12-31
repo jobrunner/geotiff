@@ -344,19 +344,23 @@ func globPrefix(p string) string {
 // runSelect writes the mutation packages to test for a set of changed
 // paths: one package per line on stdout, the selection as JSON to -out
 // and a decision table in Markdown to stderr.
-func runSelect(args []string) error {
+func runSelect(args []string) (err error) {
 	fs := flag.NewFlagSet("select", flag.ContinueOnError)
+	rep := newGateReport("select", categoryQualityRegression, "make mutation-changed")
+	rep.register(fs)
 	changes := fs.String("changes", "", "git diff --name-status -z output (required)")
 	rules := fs.String("rules", ".github/quality/mutation-select.txt", "selection rules file")
 	baseline := fs.String("baseline", ".github/quality/mutation.txt", "baseline file; its packages are mutation tested")
 	module := fs.String("module", ".", "module directory")
 	out := fs.String("out", "", "file for the selection as JSON (required)")
-	if err := fs.Parse(args); err != nil {
+	if err := rep.parse(fs, args); err != nil {
 		return err
 	}
+	defer func() { err = rep.finish(err) }()
 	if *changes == "" || *out == "" {
 		return errors.New("select: -changes and -out are required")
 	}
+	rep.artifact(filepath.Base(*out))
 	cf, err := os.Open(*changes) //nolint:gosec // G304: reading the changes file named on the command line is the purpose
 	if err != nil {
 		return err

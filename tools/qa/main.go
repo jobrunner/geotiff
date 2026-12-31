@@ -11,11 +11,17 @@
 //	qa ruleset -want FILE -got FILE [-history FILE]
 //	qa mergegate -expect FILE -head SHA -runs FILE -jobs FILE -checks FILE -controller-app ID
 //	qa bench -base bench-base.txt -head bench-head.txt -config .github/quality/bench.txt
+//	qa report check -dir DIR [-expect policy,mergegate,select,coverage,bench,mutation,ruleset]
 //
 // Each subcommand documents its flags with -h. A gate that fails exits with
 // status 1; a usage or input error exits with status 2. qa mergegate exits
 // with status 3 when it cannot decide yet because a required check is
 // still pending.
+//
+// Every command except qa report also takes -report FILE -commit SHA and
+// then writes a machine-readable report of its result to FILE, as described
+// in docs/qa-report-schema.md. qa report check finds missing and invalid
+// reports.
 package main
 
 import (
@@ -36,13 +42,14 @@ var commands = map[string]func(args []string) error{
 	"mergegate": func(args []string) error { return runMergeGate(args, os.Stdout) },
 	"mutation":  runMutation,
 	"policy":    func(args []string) error { return runPolicy(args, os.Stdout) },
+	"report":    runReport,
 	"ruleset":   func(args []string) error { return runRuleset(args, os.Stdout) },
 	"select":    runSelect,
 }
 
 func main() {
 	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: qa bench|breaking|coverage|listed|mergegate|mutation|policy|ruleset|select [flags]")
+		fmt.Fprintln(os.Stderr, "usage: qa bench|breaking|coverage|listed|mergegate|mutation|policy|report|ruleset|select [flags]")
 		os.Exit(2)
 	}
 	err := commands[os.Args[1]](os.Args[2:])

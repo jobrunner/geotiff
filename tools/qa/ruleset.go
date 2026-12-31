@@ -400,14 +400,17 @@ func checkDrift(want, got map[string]any) ([]string, error) {
 
 // runRuleset writes the result to stdout: notes first, then either
 // "ruleset matches" or the differences.
-func runRuleset(args []string, stdout io.Writer) error {
+func runRuleset(args []string, stdout io.Writer) (err error) {
 	fs := flag.NewFlagSet("ruleset", flag.ContinueOnError)
+	rep := newGateReport("ruleset", categoryPolicy, "")
+	rep.register(fs)
 	want := fs.String("want", "", "desired ruleset as JSON (required)")
 	got := fs.String("got", "", "live ruleset as JSON from gh api repos/OWNER/REPO/rulesets/ID (required)")
 	history := fs.String("history", "", "version history as a JSON array from gh api repos/OWNER/REPO/rulesets/ID/history (required when want records version_id but no updated_at)")
-	if err := fs.Parse(args); err != nil {
+	if err := rep.parse(fs, args); err != nil {
 		return err
 	}
+	defer func() { err = rep.finish(err) }()
 	if fs.NArg() > 0 {
 		return fmt.Errorf("ruleset: unexpected arguments %q", fs.Args())
 	}
@@ -448,6 +451,7 @@ func runRuleset(args []string, stdout io.Writer) error {
 		if _, err := fmt.Fprintln(stdout, d); err != nil {
 			return err
 		}
+		rep.add(Item{Reason: "ruleset_drift", Actual: d})
 	}
 	return errGate
 }

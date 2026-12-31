@@ -26,11 +26,14 @@ func hasBreakingMarker(msg string) bool {
 // runBreaking reads NUL-separated commit messages (git log -z --format=%B)
 // from standard input and succeeds when at least one carries a breaking
 // change marker.
-func runBreaking(args []string) error {
+func runBreaking(args []string) (err error) {
 	fs := flag.NewFlagSet("breaking", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
+	rep := newGateReport("breaking", categoryPolicy, "make apicheck")
+	rep.register(fs)
+	if err := rep.parse(fs, args); err != nil {
 		return err
 	}
+	defer func() { err = rep.finish(err) }()
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		return err
@@ -42,6 +45,7 @@ func runBreaking(args []string) error {
 		}
 	}
 	fmt.Println("no commit carries a breaking change marker (type!: or BREAKING CHANGE:)")
+	rep.add(Item{Reason: "breaking_marker_missing", Expected: "a commit with type!: or BREAKING CHANGE:", Actual: "no marker"})
 	return errGate
 }
 

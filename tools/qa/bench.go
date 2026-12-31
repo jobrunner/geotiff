@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -202,6 +203,15 @@ func allocs(s Sample) float64  { return s.AllocsPerOp }
 // the significance test (only while TimeBlocking is set) and a base median
 // of ns/op that is not positive.
 func compareBench(base, head map[string][]Sample, cfg BenchConfig) (report string, failures []string, err error) {
+	report, fails, err := benchFailures(base, head, cfg)
+	for _, f := range fails {
+		failures = append(failures, f.msg)
+	}
+	return report, failures, err
+}
+
+// benchFailures is compareBench with the report item of each failure.
+func benchFailures(base, head map[string][]Sample, cfg BenchConfig) (report string, failures []failure, err error) {
 	mw := cfg.TimeMethod == timeMannWhitney
 	verdicts := map[string]TimeVerdict{}
 	if mw {
@@ -260,17 +270,22 @@ func compareBench(base, head map[string][]Sample, cfg BenchConfig) (report strin
 			continue
 		}
 		if ha > ba {
-			failures = append(failures, fmt.Sprintf("%s: allocs/op %.0f → %.0f", n, ba, ha))
+			failures = append(failures, failure{fmt.Sprintf("%s: allocs/op %.0f → %.0f", n, ba, ha),
+				Item{Reason: "allocs_increased", Expected: fmt.Sprintf("%s allocs/op <= %.0f", n, ba), Actual: fmt.Sprintf("%s allocs/op %.0f", n, ha)}})
 		}
 		if hb > bb*(1+cfg.BytesTolerancePct/100) {
-			failures = append(failures, fmt.Sprintf("%s: B/op %.0f → %.0f (more than %.1f %%)", n, bb, hb, cfg.BytesTolerancePct))
+			failures = append(failures, failure{fmt.Sprintf("%s: B/op %.0f → %.0f (more than %.1f %%)", n, bb, hb, cfg.BytesTolerancePct),
+				Item{Reason: "bytes_increased", Expected: fmt.Sprintf("%s B/op <= %.0f + %.1f %%", n, bb, cfg.BytesTolerancePct), Actual: fmt.Sprintf("%s B/op %.0f", n, hb)}})
 		}
 		switch {
 		case !cfg.TimeBlocking:
 		case mw && v.Fail:
-			failures = append(failures, fmt.Sprintf("%s: ns/op %+.1f %% (p (Holm) %.2g below %g, more than %.1f %%)", n, dt, v.PAdj, cfg.TimeAlpha, cfg.TimeMinEffectPct))
+			failures = append(failures, failure{fmt.Sprintf("%s: ns/op %+.1f %% (p (Holm) %.2g below %g, more than %.1f %%)", n, dt, v.PAdj, cfg.TimeAlpha, cfg.TimeMinEffectPct),
+				Item{Reason: "time_increased", Expected: fmt.Sprintf("%s ns/op not significantly slower (alpha %g, minimum effect %.1f %%)", n, cfg.TimeAlpha, cfg.TimeMinEffectPct),
+					Actual: fmt.Sprintf("%s ns/op %+.1f %%, p (Holm) %.2g", n, dt, v.PAdj)}})
 		case !mw && overTolerance:
-			failures = append(failures, fmt.Sprintf("%s: ns/op %+.1f %% (more than %.1f %%)", n, dt, cfg.TimeTolerancePct))
+			failures = append(failures, failure{fmt.Sprintf("%s: ns/op %+.1f %% (more than %.1f %%)", n, dt, cfg.TimeTolerancePct),
+				Item{Reason: "time_increased", Expected: fmt.Sprintf("%s ns/op <= +%.1f %%", n, cfg.TimeTolerancePct), Actual: fmt.Sprintf("%s ns/op %+.1f %%", n, dt)}})
 		}
 	}
 	return b.String(), failures, nil
@@ -358,14 +373,18 @@ func parseTolerance(v string) (float64, error) {
 }
 
 // runBench compares two files of benchmark output.
-func runBench(args []string) error {
+func runBench(args []string) (err error) {
 	fs := flag.NewFlagSet("bench", flag.ContinueOnError)
+	rep := newGateReport("bench", categoryQualityRegression, "make bench-compare")
+	rep.register(fs)
 	basePath := fs.String("base", "bench-base.txt", "benchmark output of the base")
 	headPath := fs.String("head", "bench-head.txt", "benchmark output of the head")
 	config := fs.String("config", ".github/quality/bench.txt", "tolerances")
-	if err := fs.Parse(args); err != nil {
+	if err := rep.parse(fs, args); err != nil {
 		return err
 	}
+	defer func() { err = rep.finish(err) }()
+	rep.artifact(filepath.Base(*basePath), filepath.Base(*headPath))
 	cfg, err := readBenchConfig(*config)
 	if err != nil {
 		return err
@@ -387,13 +406,14 @@ func runBench(args []string) error {
 			return fmt.Errorf("%s holds no benchmark results", p)
 		}
 	}
-	report, fails, err := compareBench(sides[0], sides[1], cfg)
+	report, fails, err := benchFailures(sides[0], sides[1], cfg)
 	if err != nil {
 		return err
 	}
 	fmt.Print(report)
-	for _, msg := range fails {
-		fmt.Println("FAIL", msg)
+	for _, f := range fails {
+		fmt.Println("FAIL", f.msg)
+		rep.add(f.item)
 	}
 	if len(fails) > 0 {
 		return errGate
