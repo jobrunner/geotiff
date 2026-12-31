@@ -389,3 +389,27 @@ func TestReportCheckOwnReport(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+// TestReportSchemaDoc checks that the example in docs/qa-report-schema.md
+// is the coverage example of testdata/report and that the document names
+// every gate, status and category.
+func TestReportSchemaDoc(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/qa-report-schema.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	example, err := os.ReadFile("testdata/report/report-coverage.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(doc), "```json\n"+string(example)+"```\n") {
+		t.Error("the example in docs/qa-report-schema.md differs from testdata/report/report-coverage.json")
+	}
+	for _, names := range [][]string{reportGates, reportStatuses, reportCategories} {
+		for _, n := range names {
+			if !strings.Contains(string(doc), "`"+n+"`") {
+				t.Errorf("docs/qa-report-schema.md does not name %q", n)
+			}
+		}
+	}
+}
