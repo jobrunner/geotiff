@@ -278,14 +278,6 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Upload the gate report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: qa-report-mutation
-          path: report-mutation.json
-          if-no-files-found: error
-
       # The app token, not GITHUB_TOKEN: a pull request opened with
       # GITHUB_TOKEN receives no checks.
       - name: Create GitHub App token
@@ -328,3 +320,13 @@ jobs:
             gh pr create --repo "$REPO" --base main --head "$PR_BRANCH" \
               --title "$title" --body-file "$RUNNER_TEMP/pr-body.md"
           fi
+
+      # The gate report (docs/qa-report-schema.md), uploaded last, also when
+      # an earlier step failed.
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-mutation
+          path: report-mutation.json
+          if-no-files-found: error

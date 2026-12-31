@@ -553,15 +553,19 @@ func TestReportUploads(t *testing.T) {
 		// go through make.
 		call []string
 		cond string
+		// path is the exact path line of the upload.
+		path string
+		// last: the upload is the last step; otherwise the gate file
+		// tripwire is.
 		last bool
 	}{
-		{"ci.yml", "coverage", "coverage", []string{`make coverage QA_REPORT="$PWD/report-coverage.json"`}, "if: always()", false},
-		{"bench.yml", "bench", "bench", []string{`QA_REPORT="$PWD/report-bench.json"`}, "if: always()", false},
-		{"mutation.yml", "select", "select", []string{`-report "$PWD/report-select.json"`, `-commit "$commit"`}, "if: always()", false},
-		{"mutation.yml", "ratchet", "mutation", []string{`QA_REPORT="$PWD/report-mutation.json"`}, "if: always()", false},
-		{"policy.yml", "evaluate", "policy", []string{`-report "$dir/report-policy.json"`, `-commit "$HEAD_SHA"`}, "if: always() && steps.pr.outputs.mode == 'evaluate'", true},
-		{"merge-gate.yml", "evaluate", "mergegate", []string{`-report "$dir/report-mergegate.json"`, `-commit "$HEAD_SHA"`}, "if: always() && steps.pr.outputs.mode == 'evaluate'", true},
-		{"policy-drift.yml", "drift", "ruleset", []string{`-report "$RUNNER_TEMP/report-ruleset.json"`, `-commit "$commit"`}, "if: always()", true},
+		{"ci.yml", "coverage", "coverage", []string{`make coverage QA_REPORT="$PWD/report-coverage.json"`}, "if: always()", "path: report-coverage.json", false},
+		{"bench.yml", "bench", "bench", []string{`QA_REPORT="$PWD/report-bench.json"`}, "if: always()", "path: report-bench.json", false},
+		{"mutation.yml", "select", "select", []string{`-report "$PWD/report-select.json"`, `-commit "$commit"`}, "if: always()", "path: report-select.json", true},
+		{"mutation.yml", "ratchet", "mutation", []string{`QA_REPORT="$PWD/report-mutation.json"`}, "if: always()", "path: report-mutation.json", true},
+		{"policy.yml", "evaluate", "policy", []string{`-report "$dir/report-policy.json"`, `-commit "$HEAD_SHA"`}, "if: always() && steps.pr.outputs.mode == 'evaluate'", "path: ${{ runner.temp }}/policy/report-policy.json", true},
+		{"merge-gate.yml", "evaluate", "mergegate", []string{`-report "$dir/report-mergegate.json"`, `-commit "$HEAD_SHA"`}, "if: always() && steps.pr.outputs.mode == 'evaluate'", "path: ${{ runner.temp }}/merge-gate/report-mergegate.json", true},
+		{"policy-drift.yml", "drift", "ruleset", []string{`-report "$RUNNER_TEMP/report-ruleset.json"`, `-commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/report-ruleset.json", true},
 	} {
 		steps := jobSteps(t, c.file, c.job)
 		var all []string
@@ -584,15 +588,21 @@ func TestReportUploads(t *testing.T) {
 			continue
 		}
 		step := all[upload]
-		for _, want := range []string{"        " + c.cond + "\n", "if-no-files-found: error", "name: qa-report-" + c.gate} {
-			if !strings.Contains(step, want) {
+		for _, want := range []string{"        " + c.cond + "\n", "          " + c.path + "\n", "if-no-files-found: error", "name: qa-report-" + c.gate} {
+			if !strings.Contains(step+"\n", want) {
 				t.Errorf("%s: the upload of %s lacks %q:\n%s", c.file, c.gate, strings.TrimSpace(want), step)
 			}
 		}
 		if c.last && upload != len(steps)-1 {
 			t.Errorf("%s: the upload of %s is not the last step of job %s", c.file, c.gate, c.job)
 		}
-		if c.last && !strings.Contains(joined, "Complete the check run after an error") && c.file != "policy-drift.yml" {
+		if !c.last {
+			tripwire := all[len(all)-1]
+			if upload == len(steps)-1 || !strings.Contains(tripwire, "git diff --exit-code -- .github/quality tools/qa scripts Makefile") {
+				t.Errorf("%s: the gate file tripwire is not the last step of job %s", c.file, c.job)
+			}
+		}
+		if (c.file == "policy.yml" || c.file == "merge-gate.yml") && !strings.Contains(joined, "Complete the check run after an error") {
 			t.Errorf("%s: job %s has no error completion step", c.file, c.job)
 		}
 	}
