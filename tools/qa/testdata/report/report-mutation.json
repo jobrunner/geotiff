@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "gate": "mutation",
+  "status": "passed",
+  "category": "quality_regression",
+  "commit_sha": "3f786850e387550fdab836ed7e6dc881de23001b",
+  "tool_version": "devel go1.26.0",
+  "items": [
+    {
+      "package": "crs",
+      "reason": "no_report",
+      "expected": "mutation-crs.json",
+      "actual": "floors unchanged"
+    }
+  ],
+  "reproduce": "make ratchet MUTATION_REPORTS=DIR MUTATION_MARGIN=0",
+  "artifacts": [],
+  "complete": true
+}

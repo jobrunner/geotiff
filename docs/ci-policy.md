@@ -214,7 +214,8 @@ title `ambiguous pull request`; all but one of them must be closed. If the
 evaluator fails or is cancelled after the check run was created, the check
 run is completed with the conclusion `failure` and the title
 `evaluator error` or `evaluator cancelled`. The workflow uploads the report
-as the artifact `policy-report`.
+as the artifact `policy-report` and the gate report as the artifact
+`qa-report-policy` ([qa-report-schema.md](qa-report-schema.md)).
 
 Runs of `policy.yml` for the same head commit run one after another
 (`cancel-in-progress: false`): a running evaluation is not cancelled, and

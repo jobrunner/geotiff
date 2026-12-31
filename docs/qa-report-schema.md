@@ -1,0 +1,237 @@
+# Gate report schema
+
+Every command of `tools/qa` that evaluates a quality gate can write a
+machine-readable report of its result. The report states which gate ran,
+on which revision, with which tool, whether it passed and, if not, why and
+in which category the failure falls. The human-readable output of the
+commands is unchanged. The workflow comments refer to this requirement as
+CI-005.
+
+## Writing a report
+
+The commands `bench`, `breaking`, `coverage`, `listed`, `mergegate`,
+`mutation`, `policy`, `ruleset` and `select` accept two flags:
+
+| Flag | Meaning |
+|---|---|
+| `-report FILE` | Write the report to FILE. Optional; without it, nothing is written. |
+| `-commit SHA` | The revision the gate evaluated, as a full lowercase hex commit id. Required with `-report`. For `policy` and `mergegate` it must equal `-head`; for the other commands it is the checked-out commit. |
+
+`go -C tools/qa run .` changes the working directory to `tools/qa`, so a
+relative FILE is resolved there. Pass an absolute path.
+
+The targets `make coverage`, `make ratchet` and `make bench-compare` pass
+`QA_REPORT=FILE` through to qa together with the commit of the working
+tree:
+
+```sh
+make coverage QA_REPORT="$PWD/report-coverage.json"
+```
+
+A report is written for every outcome once the flags are parsed: a passed
+or failed gate, a pending merge gate and an evaluation error. A usage error
+in the flags themselves, or a failure before qa runs, leaves no report; the
+upload in CI then fails, see [Missing reports](#missing-reports).
+
+## Fields
+
+Schema version 1 has the following fields. All of them are always present.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | Always `1`. A consumer rejects other values. |
+| `gate` | string | The command that wrote the report: `bench`, `breaking`, `coverage`, `listed`, `mergegate`, `mutation`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`. |
+| `status` | string | `passed`, `failed`, `error` or `pending` (only for `mergegate`), see [Status](#status). |
+| `category` | string | `code`, `quality_regression`, `infrastructure`, `flaky`, `policy` or `security`, see [Category](#category). |
+| `commit_sha` | string | The revision the gate evaluated (`-commit`). |
+| `tool_version` | string | The module version of `tools/qa` and the Go version it was built with, for example `devel go1.26.0`; `devel` without build information. Never empty. |
+| `items` | array | The findings, see [Items](#items). Empty when there is nothing to report. |
+| `reproduce` | string | A command that repeats the gate in a local checkout, or empty when the gate needs data that only the CI run has, such as API responses. |
+| `artifacts` | array of strings | File names of raw data the gate read or wrote, uploaded next to the report where CI keeps them. |
+| `complete` | boolean | `false` when the report is shortened (see [Limits](#limits)) or the gate stopped with an error. |
+
+### Items
+
+Each item describes one finding. Only `reason` is always present; the other
+fields are omitted when they do not apply.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `package` | string | Package relative to the module root, `.` for the root package. |
+| `file` | string | Path relative to the repository root, for example a workflow file or a changed file. |
+| `line` | integer | Line in `file`, 1-based. |
+| `name` | string | The identifier of a check (`mergegate`), a benchmark (`bench`) or a mutant. |
+| `reason` | string | A lower-case code such as `below_baseline`, made of letters, digits and underscores. |
+| `expected` | string | What the gate required. |
+| `actual` | string | What it found. |
+
+`name`, `expected` and `actual` can quote paths and content of a pull request, log
+lines and API responses. A consumer treats them as untrusted data: it does
+not execute them, does not interpret them as workflow commands and escapes
+them before rendering.
+
+### Status
+
+| Status | Exit status | Meaning |
+|---|---|---|
+| `passed` | 0 | The gate passed. |
+| `failed` | 1 | The gate was violated. |
+| `error` | 2 | The gate could not be evaluated, for example because an input file is missing or malformed, or its report was rejected. The items hold one entry with the reason `evaluation_error` or `report_rejected` and the message. |
+| `pending` | 3 | Only `mergegate`: a required check has not completed yet. |
+
+If the report cannot be written, for example because its directory does
+not exist, qa exits with status 2 whatever the result of the gate; the
+error message names that result.
+
+### Category
+
+The category says where the cause of a failure lies. A passed report
+carries the category that a failure of the same gate would have.
+
+| Gate | Category |
+|---|---|
+| `coverage`, `bench`, `mutation`, `listed`, `select` | `quality_regression` |
+| `policy`, `ruleset`, `breaking` | `policy` |
+| `mergegate` | `policy`; `infrastructure` when the gate fails only because completed runs lack an expected job |
+| `report` | `infrastructure` |
+| any gate with status `error` | `infrastructure` |
+| any gate whose report was rejected for a secret | `security` |
+
+`code` and `flaky` are reserved for gates that evaluate test results; no
+command of qa writes them yet.
+
+## Reasons by gate
+
+| Gate | Reasons |
+|---|---|
+| `coverage` | `below_baseline`, `not_measured`, `missing_from_baseline`, `no_tests` |
+| `bench` | `allocs_increased`, `bytes_increased`, `time_increased` |
+| `mutation` | `no_report`, `invalid_report` (the floors of the package stay unchanged; the status stays `passed`) |
+| `listed` | `floors_missing` |
+| `policy` | the reason of each finding that needs an approval, as in the policy report: `control_surface_changed`, `floor_lowered`, `exception_added` and others |
+| `mergegate` | `check_failed`, `check_pending`, `job_missing` |
+| `ruleset` | `ruleset_drift` |
+| `breaking` | `breaking_marker_missing` |
+| `report` | `report_missing`, `report_invalid` |
+| any | `evaluation_error`, `report_rejected` |
+
+`mutation` is the ratchet of the mutation floors after a full run. The
+mutation gate of a pull request runs gremlins through
+`scripts/mutation.sh` and writes no report.
+
+## Secrets
+
+qa validates every report before it writes it. A report whose serialised
+form contains text that looks like a GitHub token (`ghp_`, `gho_`, `ghs_`,
+`ghu_`, `ghr_` followed by at least 20 characters), a fine-grained personal
+access token (`github_pat_`), the start of a PEM block (`-----BEGIN`) or a
+JSON Web Token (`eyJ<header>.eyJ<payload>.`) is not written. qa writes
+an error report of the category `security` with the reason
+`report_rejected` in its place, which does not repeat the text, and exits
+with status 2; the error message names the result of the gate.
+`qa report check` also scans the decoded text, so a secret behind JSON
+escapes such as `\u0067hp_` is rejected as well.
+
+## Limits
+
+A report holds at most 200 items, and each text field at most 2048 bytes.
+Longer fields are cut at a character boundary and further items are
+dropped; `complete` is then `false`. The complete data stays in the
+artifacts and in the log of the run.
+
+## Missing reports
+
+The CI jobs in the table below upload their report as the artifact
+`qa-report-<gate>` with `if: always()` and `if-no-files-found: error`, so a
+job that ends without a report fails. The merge gate runs once per head
+commit and names its artifact `qa-report-mergegate-<head>`. `listed` and
+`breaking` can write reports, but CI does not upload them: `listed` runs
+before `select` in the same job, and `breaking` runs inside
+`scripts/apicheck.sh`.
+
+| Gate | Workflow | Job |
+|---|---|---|
+| `coverage` | `ci.yml` | `coverage` |
+| `bench` | `bench.yml` | `bench` |
+| `select` | `mutation.yml` | `select` |
+| `mutation` | `mutation.yml` | `ratchet` |
+| `policy` | `policy.yml` | `evaluate` |
+| `mergegate` | `merge-gate.yml` | `evaluate` |
+| `ruleset` | `policy-drift.yml` | `drift` |
+
+In `policy.yml` and `merge-gate.yml` the upload is the last step of the
+job and runs only when the job evaluated a head commit, so that a failed
+upload cannot change the check run. In the jobs `select`, `ratchet` and
+`drift` it is the last step as well; in `coverage` and `bench` it comes
+just before the gate file tripwire, which stays last.
+
+`qa report check` searches a directory tree for files named
+`report-<gate>.json`, validates each one and fails with status 1 when an
+expected report is missing or a report is invalid. Without `-expect` it
+expects the seven gates of the table. Which reports exist depends on the
+context, so a caller passes the gates of the runs it checks: the runs of a
+pull request produce `coverage`, `bench`, `select`, `policy` and
+`mergegate`; `mutation` comes only from the ratchet job after a full
+mutation run on `main`, and `ruleset` only from the scheduled or manual
+drift check. After downloading the artifacts of
+the runs of a pull request:
+
+```sh
+gh run download RUN_ID --dir reports
+go -C tools/qa run . report check -dir "$PWD/reports" -expect coverage,bench,select
+```
+
+With `-report FILE -commit SHA`, the check writes a report of its own with
+the gate `report`.
+
+## Raw data
+
+Besides the reports, CI keeps the raw data as artifacts:
+
+| Artifact | Content |
+|---|---|
+| `test-<go>` | The events of `go test -race -json` of the job `test` for each Go release. The log of the job shows the output of the failed tests and packages. |
+| `coverage-profile` | `coverage.out` of the job `coverage`. |
+| `bench-results` | `bench-base.txt` and `bench-head.txt` of the job `bench`. |
+| `mutation-selection` | `selection.json` of the job `select`. |
+| `mutation-pr-<package>`, `mutation-<package>` | The gremlins reports and logs. |
+| `policy-report` | The policy report with all findings. |
+
+## Example
+
+A failed coverage gate (`tools/qa/testdata/report/report-coverage.json`):
+
+```json
+{
+  "schema_version": 1,
+  "gate": "coverage",
+  "status": "failed",
+  "category": "quality_regression",
+  "commit_sha": "3f786850e387550fdab836ed7e6dc881de23001b",
+  "tool_version": "devel go1.26.0",
+  "items": [
+    {
+      "package": "codec",
+      "reason": "below_baseline",
+      "expected": ">= 80.0 %",
+      "actual": "79.4 %"
+    }
+  ],
+  "reproduce": "make coverage",
+  "artifacts": [
+    "coverage.out"
+  ],
+  "complete": true
+}
+```
+
+`tools/qa/testdata/report` holds one example for each gate that CI
+uploads. The tests decode each example strictly, validate it and check that
+encoding it again yields the same bytes, so the examples follow the schema.
+
+## Changing the schema
+
+A change that removes or renames a field, changes the meaning of a value
+or adds a required field raises `schema_version`. Adding a reason or an
+optional item field does not. The examples and this document change in the
+same commit as the code.

@@ -508,3 +508,132 @@ func TestRequiredWorkflowsOnlyForMain(t *testing.T) {
 		t.Error("no workflow in required-checks.txt; the test no longer checks anything")
 	}
 }
+
+// jobSteps returns the steps of job in a workflow file, each as its lines.
+func jobSteps(t *testing.T, file, job string) [][]string {
+	t.Helper()
+	data, err := os.ReadFile("../../.github/workflows/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(data), "\n")
+	var steps [][]string
+	for i, l := range lines {
+		if l != "  "+job+":" {
+			continue
+		}
+		for _, b := range block(lines, i, 2) {
+			if strings.HasPrefix(b, "      - ") {
+				steps = append(steps, nil)
+			}
+			if len(steps) > 0 {
+				steps[len(steps)-1] = append(steps[len(steps)-1], b)
+			}
+		}
+	}
+	if len(steps) == 0 {
+		t.Fatalf("%s: job %s has no steps", file, job)
+	}
+	return steps
+}
+
+const uploadArtifact = "uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2"
+
+// TestReportUploads is a tripwire: every job that runs a gate of qa writes
+// its gate report and uploads it even when the job fails, and a missing
+// report fails the upload. In the privileged jobs the upload is the last
+// step, after the step that completes the check run after an error, so
+// that a failed upload cannot change the check run. In the jobs with a
+// gate file tripwire, the tripwire stays last. It reads the workflow files
+// as plain text.
+func TestReportUploads(t *testing.T) {
+	for _, c := range []struct {
+		file, job, gate string
+		// call is the text that passes -report and -commit to qa; it may
+		// go through make.
+		call []string
+		cond string
+		// path is the exact path line of the upload.
+		path string
+		// last: the upload is the last step; otherwise the gate file
+		// tripwire is.
+		last bool
+	}{
+		{"ci.yml", "coverage", "coverage", []string{`make coverage QA_REPORT="$PWD/report-coverage.json"`}, "if: always()", "path: report-coverage.json", false},
+		{"bench.yml", "bench", "bench", []string{`QA_REPORT="$PWD/report-bench.json"`}, "if: always()", "path: report-bench.json", false},
+		{"mutation.yml", "select", "select", []string{`-report "$PWD/report-select.json"`, `-commit "$commit"`}, "if: always()", "path: report-select.json", true},
+		{"mutation.yml", "ratchet", "mutation", []string{`QA_REPORT="$PWD/report-mutation.json"`}, "if: always()", "path: report-mutation.json", true},
+		{"policy.yml", "evaluate", "policy", []string{`-report "$dir/report-policy.json"`, `-commit "$HEAD_SHA"`}, "if: always() && steps.pr.outputs.mode == 'evaluate'", "path: ${{ runner.temp }}/policy/report-policy.json", true},
+		{"merge-gate.yml", "evaluate", "mergegate", []string{`-report "$dir/report-mergegate.json"`, `-commit "$HEAD_SHA"`}, "if: always() && steps.pr.outputs.mode == 'evaluate'", "path: ${{ runner.temp }}/merge-gate/report-mergegate.json", true},
+		{"policy-drift.yml", "drift", "ruleset", []string{`-report "$RUNNER_TEMP/report-ruleset.json"`, `-commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/report-ruleset.json", true},
+	} {
+		steps := jobSteps(t, c.file, c.job)
+		var all []string
+		upload := -1
+		for i, s := range steps {
+			text := strings.Join(s, "\n")
+			all = append(all, text)
+			if strings.Contains(text, uploadArtifact) && strings.Contains(text, reportFileName(c.gate)) {
+				upload = i
+			}
+		}
+		joined := strings.Join(all, "\n")
+		for _, want := range c.call {
+			if !strings.Contains(joined, want) {
+				t.Errorf("%s: job %s does not pass %q", c.file, c.job, want)
+			}
+		}
+		if upload < 0 {
+			t.Errorf("%s: job %s does not upload %s with %s", c.file, c.job, reportFileName(c.gate), uploadArtifact)
+			continue
+		}
+		step := all[upload]
+		for _, want := range []string{"        " + c.cond + "\n", "          " + c.path + "\n", "if-no-files-found: error", "name: qa-report-" + c.gate} {
+			if !strings.Contains(step+"\n", want) {
+				t.Errorf("%s: the upload of %s lacks %q:\n%s", c.file, c.gate, strings.TrimSpace(want), step)
+			}
+		}
+		if c.last && upload != len(steps)-1 {
+			t.Errorf("%s: the upload of %s is not the last step of job %s", c.file, c.gate, c.job)
+		}
+		if !c.last {
+			tripwire := all[len(all)-1]
+			if upload == len(steps)-1 || !strings.Contains(tripwire, "git diff --exit-code -- .github/quality tools/qa scripts Makefile") {
+				t.Errorf("%s: the gate file tripwire is not the last step of job %s", c.file, c.job)
+			}
+		}
+		if (c.file == "policy.yml" || c.file == "merge-gate.yml") && !strings.Contains(joined, "Complete the check run after an error") {
+			t.Errorf("%s: job %s has no error completion step", c.file, c.job)
+		}
+	}
+}
+
+// TestTestEvents checks that the job test writes the test events of go
+// test -json to an artifact per Go release, runs the tests once and shows
+// the output of failed tests in the log.
+func TestTestEvents(t *testing.T) {
+	steps := jobSteps(t, "ci.yml", "test")
+	var run, upload string
+	for _, s := range steps {
+		text := strings.Join(s, "\n")
+		if strings.Contains(text, "go test -race") {
+			if run != "" {
+				t.Error("ci.yml: the race tests run twice")
+			}
+			run = text
+		}
+		if strings.Contains(text, uploadArtifact) && strings.Contains(text, "test-${{ matrix.go }}.json") {
+			upload = text
+		}
+	}
+	for _, want := range []string{"set -euo pipefail", `go test -race -count=1 -json ./... > "test-${GO_VERSION}.json"`, "jq ", `exit "$status"`} {
+		if !strings.Contains(run, want) {
+			t.Errorf("ci.yml: the race test step lacks %q:\n%s", want, run)
+		}
+	}
+	for _, want := range []string{"if: always()", "name: test-${{ matrix.go }}", "if-no-files-found: error"} {
+		if !strings.Contains(upload, want) {
+			t.Errorf("ci.yml: the upload of the test events lacks %q:\n%s", want, upload)
+		}
+	}
+}

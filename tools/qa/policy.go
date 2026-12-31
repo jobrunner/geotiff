@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -332,8 +333,10 @@ func policyMarkdown(r PolicyReport) string {
 }
 
 // runPolicy writes the summary as Markdown to stdout.
-func runPolicy(args []string, stdout io.Writer) error {
+func runPolicy(args []string, stdout io.Writer) (err error) {
 	fs := flag.NewFlagSet("policy", flag.ContinueOnError)
+	gate := newGateReport("policy", categoryPolicy, "")
+	gate.register(fs)
 	base := fs.String("base", "", "base revision (required)")
 	head := fs.String("head", "", "head revision (required)")
 	changes := fs.String("changes", "", "git diff --name-status -M -z output (required)")
@@ -342,9 +345,13 @@ func runPolicy(args []string, stdout io.Writer) error {
 	reviews := fs.String("reviews", "", "pull request reviews as JSON from gh api --paginate --slurp (required)")
 	out := fs.String("out", "", "file for the report as JSON (required)")
 	repo := fs.String("repo", ".", "git working directory")
-	if err := fs.Parse(args); err != nil {
+	if err := gate.parse(fs, args); err != nil {
 		return err
 	}
+	if gate.enabled() && gate.commit != *head {
+		return errors.New("policy: -commit must be the -head commit")
+	}
+	defer func() { err = gate.finish(err) }()
 	if fs.NArg() > 0 {
 		return fmt.Errorf("policy: unexpected arguments %q", fs.Args())
 	}
@@ -408,10 +415,16 @@ func runPolicy(args []string, stdout io.Writer) error {
 	if err := os.WriteFile(*out, append(data, '\n'), 0o600); err != nil {
 		return err
 	}
+	gate.artifact(filepath.Base(*out))
 	if _, err := io.WriteString(stdout, policyMarkdown(rep)); err != nil {
 		return err
 	}
 	if rep.Conclusion == "failure" {
+		for _, f := range findings {
+			if f.NeedsAuth {
+				gate.add(Item{File: f.Path, Reason: f.Reason, Expected: "an approving review by an authorizer", Actual: f.Kind + ": " + f.Detail})
+			}
+		}
 		return errGate
 	}
 	return nil

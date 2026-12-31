@@ -54,6 +54,16 @@ func ratchetMutation(e Entry, r MutationReport, margin float64) Entry {
 // without a report keeps its floors and yields a warning; a report without
 // a baseline entry is an error.
 func ratchetAll(base []Entry, dir string, margin float64) ([]Entry, []string, error) {
+	out, warnings, err := ratchetFailures(base, dir, margin)
+	var msgs []string
+	for _, w := range warnings {
+		msgs = append(msgs, w.msg)
+	}
+	return out, msgs, err
+}
+
+// ratchetFailures is ratchetAll with the report item of each warning.
+func ratchetFailures(base []Entry, dir string, margin float64) ([]Entry, []failure, error) {
 	known := map[string]bool{}
 	for _, e := range base {
 		known[reportName(e.Pkg)] = true
@@ -67,7 +77,7 @@ func ratchetAll(base []Entry, dir string, margin float64) ([]Entry, []string, er
 			return nil, nil, fmt.Errorf("%s has no entry in the baseline", f)
 		}
 	}
-	var warnings []string
+	var warnings []failure
 	out := make([]Entry, len(base))
 	for i, e := range base {
 		if len(e.Values) != 2 {
@@ -76,12 +86,14 @@ func ratchetAll(base []Entry, dir string, margin float64) ([]Entry, []string, er
 		r, err := readMutationReport(filepath.Join(dir, reportName(e.Pkg)))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			warnings = append(warnings, fmt.Sprintf("%s: no report, floors unchanged", e.Pkg))
+			warnings = append(warnings, failure{fmt.Sprintf("%s: no report, floors unchanged", e.Pkg),
+				Item{Package: e.Pkg, Reason: "no_report", Expected: reportName(e.Pkg), Actual: "floors unchanged"}})
 			out[i] = e
 		case err != nil:
 			return nil, nil, err
 		case !validPercent(r.TestEfficacy) || !validPercent(r.MutationsCoverage):
-			warnings = append(warnings, fmt.Sprintf("%s: report values %v and %v are not percentages, floors unchanged", e.Pkg, r.TestEfficacy, r.MutationsCoverage))
+			warnings = append(warnings, failure{fmt.Sprintf("%s: report values %v and %v are not percentages, floors unchanged", e.Pkg, r.TestEfficacy, r.MutationsCoverage),
+				Item{Package: e.Pkg, Reason: "invalid_report", Expected: "percentages", Actual: fmt.Sprintf("%v and %v, floors unchanged", r.TestEfficacy, r.MutationsCoverage)}})
 			out[i] = e
 		default:
 			out[i] = ratchetMutation(e, r, margin)
@@ -92,14 +104,17 @@ func ratchetAll(base []Entry, dir string, margin float64) ([]Entry, []string, er
 
 // runMutation raises the mutation floors in the baseline file from the
 // gremlins reports of a full run.
-func runMutation(args []string) error {
+func runMutation(args []string) (err error) {
 	fs := flag.NewFlagSet("mutation", flag.ContinueOnError)
+	rep := newGateReport("mutation", categoryQualityRegression, "make ratchet MUTATION_REPORTS=DIR MUTATION_MARGIN=N")
+	rep.register(fs)
 	baseline := fs.String("baseline", ".github/quality/mutation.txt", "baseline file")
 	reports := fs.String("reports", ".", "directory with the mutation-<package>.json reports")
 	margin := fs.Float64("margin", -1, "points below the measurement (required)")
-	if err := fs.Parse(args); err != nil {
+	if err := rep.parse(fs, args); err != nil {
 		return err
 	}
+	defer func() { err = rep.finish(err) }()
 	// The default -1 marks a missing flag; NaN and infinite margins would
 	// write invalid floors.
 	if !(*margin >= 0 && *margin <= 100) {
@@ -109,12 +124,13 @@ func runMutation(args []string) error {
 	if err != nil {
 		return err
 	}
-	out, warnings, err := ratchetAll(base, *reports, *margin)
+	out, warnings, err := ratchetFailures(base, *reports, *margin)
 	if err != nil {
 		return err
 	}
 	for _, w := range warnings {
-		fmt.Println("warning:", w)
+		fmt.Println("warning:", w.msg)
+		rep.add(w.item)
 	}
 	fmt.Println("| package | efficacy floor | mutator coverage floor |")
 	fmt.Println("|---|---:|---:|")
@@ -142,14 +158,17 @@ func missingPackages(all []string, base []Entry) []string {
 
 // runListed fails when a library package of the module has no entry in the
 // baseline file, so that every new package is mutation tested.
-func runListed(args []string) error {
+func runListed(args []string) (err error) {
 	fs := flag.NewFlagSet("listed", flag.ContinueOnError)
+	rep := newGateReport("listed", categoryQualityRegression, `go -C tools/qa run . listed -baseline "$PWD/.github/quality/mutation.txt" -packages "$(go list ./...)"`)
+	rep.register(fs)
 	baseline := fs.String("baseline", ".github/quality/mutation.txt", "baseline file")
 	packages := fs.String("packages", "", "every package of the module (go list ./...)")
 	module := fs.String("module", "github.com/jobrunner/geotiff", "module path")
-	if err := fs.Parse(args); err != nil {
+	if err := rep.parse(fs, args); err != nil {
 		return err
 	}
+	defer func() { err = rep.finish(err) }()
 	all, err := relativePackages(*packages, *module)
 	if err != nil {
 		return err
@@ -164,6 +183,7 @@ func runListed(args []string) error {
 	missing := missingPackages(all, base)
 	for _, pkg := range missing {
 		fmt.Printf("FAIL %s: library package missing from %s\n", pkg, *baseline)
+		rep.add(Item{Package: pkg, Reason: "floors_missing", Expected: "an entry in " + filepath.Base(*baseline)})
 	}
 	if len(missing) > 0 {
 		return errGate

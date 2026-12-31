@@ -62,10 +62,13 @@ jobs:
         run: |
           set -euo pipefail
           go -C tools/qa build -o "$RUNNER_TEMP/qa" .
+          commit=$(git rev-parse HEAD)
           status=0
           "$RUNNER_TEMP/qa" ruleset \
             -want .github/policy/ruleset.json \
             -got "$RUNNER_TEMP/got.json" \
+            -report "$RUNNER_TEMP/report-ruleset.json" \
+            -commit "$commit" \
             > "$RUNNER_TEMP/drift.txt" || status=$?
           {
             echo "### Ruleset drift"
@@ -83,3 +86,12 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$RUNNER_TEMP/drift.txt"
           exit "$status"
+
+      # The gate report (docs/qa-report-schema.md).
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-ruleset
+          path: ${{ runner.temp }}/report-ruleset.json
+          if-no-files-found: error

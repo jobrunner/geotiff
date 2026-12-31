@@ -69,7 +69,7 @@ jobs:
           else
             base=$(git rev-parse HEAD^1)
           fi
-          make bench-compare BASE="$base" | tee bench-report.txt
+          make bench-compare BASE="$base" QA_REPORT="$PWD/report-bench.json" | tee bench-report.txt
 
       - name: Summary
         if: always()
@@ -82,6 +82,14 @@ jobs:
           name: bench-results
           path: bench-*.txt
           if-no-files-found: ignore
+
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-bench
+          path: report-bench.json
+          if-no-files-found: error
 
       # Tripwire: the benchmarks of the pull request run in this job before
       # the evaluation. A run that changed the tolerances, the evaluator or

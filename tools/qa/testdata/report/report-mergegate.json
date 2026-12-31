@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "gate": "mergegate",
+  "status": "failed",
+  "category": "infrastructure",
+  "commit_sha": "3f786850e387550fdab836ed7e6dc881de23001b",
+  "tool_version": "devel go1.26.0",
+  "items": [
+    {
+      "file": ".github/workflows/bench.yml",
+      "name": "benchmarks",
+      "reason": "job_missing",
+      "expected": "success",
+      "actual": "failure (run 101 attempt 1 of .github/workflows/bench.yml completed without job benchmarks)"
+    }
+  ],
+  "reproduce": "",
+  "artifacts": [],
+  "complete": true
+}

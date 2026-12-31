@@ -439,6 +439,8 @@ jobs:
             -jobs "$dir/jobs.json" \
             -checks "$dir/checks.json" \
             -controller-app "$CONTROLLER_APP_ID" \
+            -report "$dir/report-mergegate.json" \
+            -commit "$HEAD_SHA" \
             > "$dir/summary.md" 2> "$dir/stderr.txt" || status=$?
           case "$status" in
             0) echo "conclusion=success" >> "$GITHUB_OUTPUT" ;;
@@ -534,3 +536,13 @@ jobs:
             '{status: "completed", conclusion: "failure", output: {title: $title, summary: $summary}}' \
             > "$RUNNER_TEMP/check-error.json"
           gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$RUNNER_TEMP/check-error.json" --silent
+
+      # The gate report (docs/qa-report-schema.md). The upload is the last
+      # step: a failed upload must not change the check run.
+      - name: Upload the gate report
+        if: always() && steps.pr.outputs.mode == 'evaluate'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-mergegate-${{ matrix.head }}
+          path: ${{ runner.temp }}/merge-gate/report-mergegate.json
+          if-no-files-found: error

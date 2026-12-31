@@ -116,6 +116,17 @@ type CheckRun struct {
 type GateResult struct {
 	Conclusion string
 	Lines      []string
+	// States holds the state of each expectation, in the order of the
+	// expectations.
+	States []ExpectationState
+}
+
+// ExpectationState is the evaluated state of one expectation. Missing
+// marks a completed run without the expected job.
+type ExpectationState struct {
+	Expectation
+	State, Reason string
+	Missing       bool
 }
 
 // decodePages decodes the output of gh api --paginate --slurp: a JSON array
@@ -255,21 +266,24 @@ var stateNames = [...]string{"success", "pending", "failure"}
 func EvaluateMergeGate(exp []Expectation, head string, runs []Run, jobs []Job, checks []CheckRun, controllerAppID int64) GateResult {
 	overall := stateSuccess
 	var lines []string
+	var states []ExpectationState
 	for _, e := range exp {
 		var st int
 		var reason string
+		missing := false
 		if e.Workflow == "-" {
 			st, reason = appCheckState(e, head, checks, controllerAppID)
 		} else {
-			st, reason = jobState(e, head, runs, jobs)
+			st, reason, missing = jobState(e, head, runs, jobs)
 		}
 		overall = max(overall, st)
 		lines = append(lines, fmt.Sprintf("%s: %s (%s)", e.Check, stateNames[st], reason))
+		states = append(states, ExpectationState{Expectation: e, State: stateNames[st], Reason: reason, Missing: missing})
 	}
-	return GateResult{Conclusion: stateNames[overall], Lines: lines}
+	return GateResult{Conclusion: stateNames[overall], Lines: lines, States: states}
 }
 
-func jobState(e Expectation, head string, runs []Run, jobs []Job) (int, string) {
+func jobState(e Expectation, head string, runs []Run, jobs []Job) (state int, reason string, missing bool) {
 	var run *Run
 	for i := range runs {
 		r := &runs[i]
@@ -281,7 +295,7 @@ func jobState(e Expectation, head string, runs []Run, jobs []Job) (int, string) 
 		}
 	}
 	if run == nil {
-		return statePending, fmt.Sprintf("no pull_request run of %s at the head", e.Workflow)
+		return statePending, fmt.Sprintf("no pull_request run of %s at the head", e.Workflow), false
 	}
 	var best *Job
 	for i := range jobs {
@@ -300,18 +314,18 @@ func jobState(e Expectation, head string, runs []Run, jobs []Job) (int, string) 
 	running := run.Status != "completed"
 	if best == nil || running && best.Attempt < run.Attempt {
 		if running {
-			return statePending, fmt.Sprintf("run %d attempt %d of %s lists no job %s yet", run.ID, run.Attempt, e.Workflow, e.Job)
+			return statePending, fmt.Sprintf("run %d attempt %d of %s lists no job %s yet", run.ID, run.Attempt, e.Workflow, e.Job), false
 		}
-		return stateFailure, fmt.Sprintf("run %d attempt %d of %s completed without job %s", run.ID, run.Attempt, e.Workflow, e.Job)
+		return stateFailure, fmt.Sprintf("run %d attempt %d of %s completed without job %s", run.ID, run.Attempt, e.Workflow, e.Job), true
 	}
 	where := fmt.Sprintf("job %s, run %d attempt %d", best.Name, best.RunID, best.Attempt)
 	switch st := jobRank(*best, e); {
 	case best.Status != "completed":
-		return st, where + ": " + best.Status
+		return st, where + ": " + best.Status, false
 	case best.Conclusion == "success":
-		return st, where
+		return st, where, false
 	default:
-		return st, where + ": " + best.Conclusion
+		return st, where + ": " + best.Conclusion, false
 	}
 }
 
@@ -377,17 +391,23 @@ func parseFile[T any](name string, parse func(io.Reader) (T, error)) (T, error) 
 
 // runMergeGate writes the summary as Markdown to stdout. It returns errGate
 // for the conclusion failure and errPending for pending.
-func runMergeGate(args []string, stdout io.Writer) error {
+func runMergeGate(args []string, stdout io.Writer) (err error) {
 	fs := flag.NewFlagSet("mergegate", flag.ContinueOnError)
+	rep := newGateReport("mergegate", categoryPolicy, "")
+	rep.register(fs)
 	expect := fs.String("expect", "", "expected origins of the required checks, taken from main (required)")
 	head := fs.String("head", "", "head commit of the pull request (required)")
 	runsFile := fs.String("runs", "", "workflow runs of the head commit from gh api --paginate --slurp (required)")
 	jobsFile := fs.String("jobs", "", "jobs of these runs with filter=all from gh api --paginate --slurp (required)")
 	checksFile := fs.String("checks", "", "check runs of the head commit from gh api --paginate --slurp (required)")
 	app := fs.String("controller-app", "", "app id of the controller app (required)")
-	if err := fs.Parse(args); err != nil {
+	if err := rep.parse(fs, args); err != nil {
 		return err
 	}
+	if rep.enabled() && rep.commit != *head {
+		return errors.New("mergegate: -commit must be the -head commit")
+	}
+	defer func() { err = rep.finish(err) }()
 	if fs.NArg() > 0 {
 		return fmt.Errorf("mergegate: unexpected arguments %q", fs.Args())
 	}
@@ -421,6 +441,7 @@ func runMergeGate(args []string, stdout io.Writer) error {
 	if _, err := io.WriteString(stdout, mergeGateMarkdown(*head, res)); err != nil {
 		return err
 	}
+	reportMergeGate(rep, res)
 	switch res.Conclusion {
 	case "failure":
 		return errGate
@@ -428,4 +449,35 @@ func runMergeGate(args []string, stdout io.Writer) error {
 		return errPending
 	}
 	return nil
+}
+
+// reportMergeGate adds an item for each expectation that did not pass. A
+// failure only because expected jobs are missing from completed runs is
+// an infrastructure failure; any other failure is a policy failure.
+func reportMergeGate(rep *gateReport, res GateResult) {
+	failed, missing := 0, 0
+	for _, s := range res.States {
+		reason := ""
+		switch {
+		case s.State == stateNames[stateSuccess]:
+			continue
+		case s.Missing:
+			reason, missing = "job_missing", missing+1
+		case s.State == stateNames[stateFailure]:
+			reason = "check_failed"
+		default:
+			reason = "check_pending"
+		}
+		if s.State == stateNames[stateFailure] {
+			failed++
+		}
+		it := Item{Name: s.Check, Reason: reason, Expected: "success", Actual: fmt.Sprintf("%s (%s)", s.State, s.Reason)}
+		if s.Workflow != "-" {
+			it.File = s.Workflow
+		}
+		rep.add(it)
+	}
+	if failed > 0 && failed == missing {
+		rep.setCategory(categoryInfrastructure)
+	}
 }

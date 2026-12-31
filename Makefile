@@ -28,6 +28,10 @@ QA = go -C tools/qa run .
 MEASURE_COVERAGE = go test -count=1 -skip '^TestExternalCorpus$$' -coverprofile=coverage.out $(TESTED_PACKAGES)
 COVERAGE_ARGS = -profile "$(CURDIR)/coverage.out" -baseline "$(CURDIR)/.github/quality/coverage.txt" \
 	-packages "$$(go list ./...)" -tested "$(TESTED_PACKAGES)"
+# With QA_REPORT=FILE, the gate of make coverage, make ratchet (the mutation
+# floors) and make bench-compare also writes its report for the checked-out
+# commit to FILE (docs/qa-report-schema.md).
+REPORT_ARGS = $(if $(QA_REPORT),-report "$(abspath $(QA_REPORT))" -commit "$$(git rev-parse HEAD)")
 
 .PHONY: all test race lint vuln licenses fuzz mutation sbom apicheck coverage ratchet bench-compare mutation-changed
 
@@ -71,14 +75,14 @@ apicheck: ## Fail on incompatible API changes since the last release without a b
 
 coverage: ## Check the statement coverage per package against .github/quality/coverage.txt
 	$(MEASURE_COVERAGE)
-	$(QA) coverage $(COVERAGE_ARGS)
+	$(QA) coverage $(COVERAGE_ARGS) $(REPORT_ARGS)
 
 ratchet: ## Raise the floors in .github/quality to the measurements (MUTATION_REPORTS, MUTATION_MARGIN)
 	$(if $(MUTATION_MARGIN),,$(error MUTATION_MARGIN is required))
 	@test -d "$(MUTATION_REPORTS)" || { echo "MUTATION_REPORTS: no such directory: $(MUTATION_REPORTS)"; exit 1; }
 	$(MEASURE_COVERAGE)
 	$(QA) coverage -update $(COVERAGE_ARGS)
-	$(QA) mutation -reports "$$(cd "$(MUTATION_REPORTS)" && pwd)" -margin $(MUTATION_MARGIN) -baseline "$(CURDIR)/.github/quality/mutation.txt"
+	$(QA) mutation -reports "$$(cd "$(MUTATION_REPORTS)" && pwd)" -margin $(MUTATION_MARGIN) -baseline "$(CURDIR)/.github/quality/mutation.txt" $(REPORT_ARGS)
 
 bench-compare: ## Compare the benchmarks with BASE (default main) against .github/quality/bench.txt
-	bash scripts/bench-compare.sh "$(BASE)"
+	QA_REPORT="$(if $(QA_REPORT),$(abspath $(QA_REPORT)))" bash scripts/bench-compare.sh "$(BASE)"

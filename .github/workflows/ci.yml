@@ -58,8 +58,30 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      # The test events of go test -json go to an artifact; the log shows
+      # the output of the failed tests and packages, so the tests run once.
       - name: Test with race detector
-        run: go test -race -count=1 ./...
+        env:
+          GO_VERSION: ${{ matrix.go }}
+        run: |
+          set -euo pipefail
+          status=0
+          go test -race -count=1 -json ./... > "test-${GO_VERSION}.json" || status=$?
+          jq -rRn '
+            [inputs | fromjson? | select(type == "object")]
+            | group_by([(.Package // .ImportPath // ""), (.Test // "")])
+            | map(select(any(.[]; .Action == "fail" or .Action == "build-fail")))
+            | .[] | map(select(.Action == "output" or .Action == "build-output") | .Output) | join("")
+          ' "test-${GO_VERSION}.json"
+          exit "$status"
+
+      - name: Upload the test events
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-${{ matrix.go }}
+          path: test-${{ matrix.go }}.json
+          if-no-files-found: error
 
       # The allocation budgets are excluded under -race (alloc_budget_test.go).
       - name: Test allocation budgets
@@ -117,15 +139,32 @@ jobs:
           check-latest: true
 
       # Statement coverage per package against the floors in
-      # .github/quality/coverage.txt; see make coverage.
+      # .github/quality/coverage.txt; see make coverage. qa coverage also
+      # writes the gate report (docs/qa-report-schema.md).
       - name: Check coverage
         run: |
           set -o pipefail
-          make coverage | tee coverage-report.txt
+          make coverage QA_REPORT="$PWD/report-coverage.json" | tee coverage-report.txt
 
       - name: Summary
         if: always()
         run: grep -E '^(\||FAIL)' coverage-report.txt >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-coverage
+          path: report-coverage.json
+          if-no-files-found: error
+
+      - name: Upload the coverage profile
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-profile
+          path: coverage.out
+          if-no-files-found: warn
 
       # Tripwire: the tests of the pull request run in this job before the
       # evaluation. A run that changed the floors, the evaluator or the

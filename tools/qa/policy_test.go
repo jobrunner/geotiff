@@ -352,9 +352,23 @@ func TestRunPolicyGit(t *testing.T) {
 			auth, reviews := authFiles(t, "JobRunner", tc.approve, head)
 
 			var summary bytes.Buffer
-			err := runPolicy([]string{"-repo", dir, "-base", base, "-head", head, "-changes", changes, "-surfaces", surf, "-out", out, "-authorizers", auth, "-reviews", reviews}, &summary)
+			rp := filepath.Join(t.TempDir(), "gate.json")
+			err := runPolicy([]string{"-repo", dir, "-base", base, "-head", head, "-changes", changes, "-surfaces", surf, "-out", out, "-authorizers", auth, "-reviews", reviews,
+				"-report", rp, "-commit", head}, &summary)
 			if tc.wantGate != errors.Is(err, errGate) || (!tc.wantGate && err != nil) {
 				t.Fatalf("err = %v", err)
+			}
+			gate := readGateReport(t, rp)
+			wantStatus, wantItems := statusPassed, 0
+			if tc.wantGate {
+				wantStatus, wantItems = statusFailed, 1
+			}
+			if gate.Gate != "policy" || gate.Status != wantStatus || gate.Category != categoryPolicy || gate.CommitSHA != head ||
+				len(gate.Items) != wantItems || !slices.Equal(gate.Artifacts, []string{"report.json"}) {
+				t.Errorf("gate report %+v", gate)
+			}
+			if wantItems == 1 && (gate.Items[0].Reason != tc.reason || gate.Items[0].File != ".github/quality/mutation.txt") {
+				t.Errorf("gate report items %+v", gate.Items)
 			}
 			data, rerr := os.ReadFile(out) //nolint:gosec // G304: path built by the test
 			if rerr != nil {

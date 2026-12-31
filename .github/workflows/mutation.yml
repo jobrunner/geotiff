@@ -68,12 +68,15 @@ jobs:
         run: |
           set -euo pipefail
           git diff --name-status -M -z "$BASE"...HEAD > changes.z
+          commit=$(git rev-parse HEAD)
           go -C tools/qa run . select \
             -changes "$PWD/changes.z" \
             -rules "$PWD/.github/quality/mutation-select.txt" \
             -baseline "$PWD/.github/quality/mutation.txt" \
             -module "$PWD" \
             -out "$PWD/selection.json" \
+            -report "$PWD/report-select.json" \
+            -commit "$commit" \
             > packages.txt 2> decisions.md || {
             cat decisions.md
             exit 1
@@ -94,6 +97,14 @@ jobs:
         with:
           name: mutation-selection
           path: selection.json
+          if-no-files-found: error
+
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-select
+          path: report-select.json
           if-no-files-found: error
 
   pr:
@@ -257,7 +268,7 @@ jobs:
         id: raise
         run: |
           set -o pipefail
-          make ratchet MUTATION_REPORTS=reports MUTATION_MARGIN="$MUTATION_MARGIN" | tee ratchet-report.txt
+          make ratchet MUTATION_REPORTS=reports MUTATION_MARGIN="$MUTATION_MARGIN" QA_REPORT="$PWD/report-mutation.json" | tee ratchet-report.txt
           grep -E '^\|' ratchet-report.txt >> "$GITHUB_STEP_SUMMARY" || true
           if git diff --quiet -- .github/quality; then
             echo "baselines unchanged"
@@ -309,3 +320,13 @@ jobs:
             gh pr create --repo "$REPO" --base main --head "$PR_BRANCH" \
               --title "$title" --body-file "$RUNNER_TEMP/pr-body.md"
           fi
+
+      # The gate report (docs/qa-report-schema.md), uploaded last, also when
+      # an earlier step failed.
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-mutation
+          path: report-mutation.json
+          if-no-files-found: error
