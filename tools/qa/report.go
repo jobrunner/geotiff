@@ -74,11 +74,11 @@ var (
 	reportStatuses   = []string{statusPassed, statusFailed, statusError, statusPending}
 	reportCategories = []string{categoryCode, categoryQualityRegression, categoryInfrastructure, categoryFlaky, categoryPolicy, categorySecurity}
 	// reportGates are the gates that write reports: the commands of qa,
-	// with "report" for qa report check.
-	reportGates = []string{"bench", "breaking", "coverage", "listed", "mergegate", "mutation", "policy", "report", "ruleset", "select"}
+	// with "report" for qa report check and "mutdiff" for qa mutation-diff.
+	reportGates = []string{"bench", "breaking", "coverage", "listed", "mergegate", "mutation", "mutdiff", "policy", "report", "ruleset", "select"}
 	// defaultExpectedGates are the reports that qa report check expects
 	// without -expect: the gates whose reports CI uploads.
-	defaultExpectedGates = []string{"policy", "mergegate", "select", "coverage", "bench", "mutation", "ruleset"}
+	defaultExpectedGates = []string{"policy", "mergegate", "select", "coverage", "bench", "mutation", "mutdiff", "ruleset"}
 )
 
 // Limits that keep a report small. A gate with more items, or a longer

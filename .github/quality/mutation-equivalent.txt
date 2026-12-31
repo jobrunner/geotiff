@@ -1,0 +1,19 @@
+# Equivalent mutants for qa mutation-diff (docs/ci-policy.md, Diff
+# mutation). A mutant listed here is not a violation when it survives on a
+# changed line of a pull request; the output lists it as equivalent.
+#
+# Format: one entry per line, five fields separated by tabs:
+#
+#   <file>  <mutator type>  <ordinal>  <line text>  <reason>
+#
+# file is relative to the module root, mutator type is the gremlins type
+# such as CONDITIONALS_BOUNDARY, line text is the line of the mutant
+# without leading and trailing white space and with inner runs of white
+# space collapsed to one space, and ordinal counts, from 1, the mutants of
+# the file with the same type and line text in the order of line and
+# column. qa mutation-diff prints the entry for every violation. reason
+# says why no test can kill the mutant. An entry that matches no mutant is
+# reported as stale and should be removed.
+#
+# The file is a control surface of kind policy (.github/policy/surfaces.txt):
+# every change needs an approval. Lines that start with "#" are comments.

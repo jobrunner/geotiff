@@ -10,12 +10,13 @@ CI-005.
 ## Writing a report
 
 The commands `bench`, `breaking`, `coverage`, `listed`, `mergegate`,
-`mutation`, `policy`, `ruleset` and `select` accept two flags:
+`mutation`, `mutation-diff`, `policy`, `ruleset` and `select` accept two
+flags:
 
 | Flag | Meaning |
 |---|---|
 | `-report FILE` | Write the report to FILE. Optional; without it, nothing is written. |
-| `-commit SHA` | The revision the gate evaluated, as a full lowercase hex commit id. Required with `-report`. For `policy` and `mergegate` it must equal `-head`; for the other commands it is the checked-out commit. |
+| `-commit SHA` | The revision the gate evaluated, as a full lowercase hex commit id. Required with `-report`. For `policy`, `mergegate` and `mutation-diff` it must equal `-head`; for the other commands it is the checked-out commit. |
 
 `go -C tools/qa run .` changes the working directory to `tools/qa`, so a
 relative FILE is resolved there. Pass an absolute path.
@@ -40,7 +41,7 @@ Schema version 1 has the following fields. All of them are always present.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema_version` | integer | Always `1`. A consumer rejects other values. |
-| `gate` | string | The command that wrote the report: `bench`, `breaking`, `coverage`, `listed`, `mergegate`, `mutation`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`. |
+| `gate` | string | The command that wrote the report: `bench`, `breaking`, `coverage`, `listed`, `mergegate`, `mutation`, `mutdiff`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`, `mutdiff` is `qa mutation-diff`. |
 | `status` | string | `passed`, `failed`, `error` or `pending` (only for `mergegate`), see [Status](#status). |
 | `category` | string | `code`, `quality_regression`, `infrastructure`, `flaky`, `policy` or `security`, see [Category](#category). |
 | `commit_sha` | string | The revision the gate evaluated (`-commit`). |
@@ -90,7 +91,7 @@ carries the category that a failure of the same gate would have.
 
 | Gate | Category |
 |---|---|
-| `coverage`, `bench`, `mutation`, `listed`, `select` | `quality_regression` |
+| `coverage`, `bench`, `mutation`, `mutdiff`, `listed`, `select` | `quality_regression` |
 | `mutation` with a missing or unusable measurement of the current run | `infrastructure` |
 | `policy`, `ruleset`, `breaking` | `policy` |
 | `mergegate` | `policy`; `infrastructure` when the gate fails only because completed runs lack an expected job |
@@ -108,6 +109,7 @@ command of qa writes them yet.
 | `coverage` | `below_baseline`, `not_measured`, `missing_from_baseline`, `no_tests` |
 | `bench` | `allocs_increased`, `bytes_increased`, `time_increased` |
 | `mutation` | `no_report`, `no_metadata`, `invalid_metadata`, `invalid_report`, `incomplete`, `wrong_sha` (the measurement of the current run does not count) and `unconfirmed` (fewer comparable measurements than required). The floors of the package stay unchanged; the status stays `passed`. |
+| `mutdiff` | `mutant_lived` and `mutant_not_covered` (violations: the gate fails), `mutant_timed_out`, `mutant_not_viable` and `mutant_skipped` (not blocking), `equivalent` (listed in the equivalents file) and `stale_equivalent` (an entry of the equivalents file matches no mutant; not blocking). `name` is the mutator type, `actual` the status, column, ordinal and line text of the mutant. |
 | `listed` | `floors_missing` |
 | `policy` | the reason of each finding that needs an approval, as in the policy report: `control_surface_changed`, `floor_lowered`, `exception_added` and others |
 | `mergegate` | `check_failed`, `check_pending`, `job_missing` |
@@ -127,8 +129,17 @@ the current measurement, so only measurements with the same method count;
 infrastructure failure: the report has the category `infrastructure` and
 `complete` is `false`. Earlier runs that do not count, for example
 because their reports predate the metadata, only lead to `unconfirmed`.
-The mutation gate of a pull request runs gremlins through
+The floor check of a pull request runs gremlins through
 `scripts/mutation.sh` and writes no report.
+
+`mutdiff` is the diff mutation gate of a pull request, one report per
+selected package. `qa mutation-diff` reads the gremlins report of the
+package and the base and head revisions with git and reports every mutant
+on a line that the pull request adds or changes; `docs/ci-policy.md`
+describes the rule. A missing or invalid gremlins report, an unknown
+mutant status or a report that does not fit the head revision is an
+evaluation error with the category `infrastructure`; such a mutant never
+counts as killed.
 
 ## Secrets
 
@@ -155,7 +166,10 @@ artifacts and in the log of the run.
 The CI jobs in the table below upload their report as the artifact
 `qa-report-<gate>` with `if: always()` and `if-no-files-found: error`, so a
 job that ends without a report fails. The merge gate runs once per head
-commit and names its artifact `qa-report-mergegate-<head>`. `listed` and
+commit and names its artifact `qa-report-mergegate-<head>`; the job `pr`
+runs once per selected package and names its artifact
+`qa-report-mutdiff-<package>`, with `/` in the package replaced by `-` and
+`root` for the root package. `listed` and
 `breaking` can write reports, but CI does not upload them: `listed` runs
 before `select` in the same job, and `breaking` runs inside
 `scripts/apicheck.sh`.
@@ -166,25 +180,26 @@ before `select` in the same job, and `breaking` runs inside
 | `bench` | `bench.yml` | `bench` |
 | `select` | `mutation.yml` | `select` |
 | `mutation` | `mutation.yml` | `ratchet` |
+| `mutdiff` | `mutation.yml` | `pr` |
 | `policy` | `policy.yml` | `evaluate` |
 | `mergegate` | `merge-gate.yml` | `evaluate` |
 | `ruleset` | `policy-drift.yml` | `drift` |
 
 In `policy.yml` and `merge-gate.yml` the upload is the last step of the
 job and runs only when the job evaluated a head commit, so that a failed
-upload cannot change the check run. In the jobs `select`, `ratchet` and
+upload cannot change the check run. In the jobs `select`, `pr`, `ratchet` and
 `drift` it is the last step as well; in `coverage` and `bench` it comes
 just before the gate file tripwire, which stays last.
 
 `qa report check` searches a directory tree for files named
 `report-<gate>.json`, validates each one and fails with status 1 when an
 expected report is missing or a report is invalid. Without `-expect` it
-expects the seven gates of the table. Which reports exist depends on the
+expects the eight gates of the table. Which reports exist depends on the
 context, so a caller passes the gates of the runs it checks: the runs of a
 pull request produce `coverage`, `bench`, `select`, `policy` and
-`mergegate`; `mutation` comes only from the ratchet job after a full
-mutation run on `main`, and `ruleset` only from the scheduled or manual
-drift check. After downloading the artifacts of
+`mergegate`, and `mutdiff` when the selection names a package;
+`mutation` comes only from the ratchet job after a full mutation run on
+`main`, and `ruleset` only from the scheduled or manual drift check. After downloading the artifacts of
 the runs of a pull request:
 
 ```sh
