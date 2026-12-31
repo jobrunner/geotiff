@@ -41,7 +41,7 @@ Schema version 1 has the following fields. All of them are always present.
 |---|---|---|
 | `schema_version` | integer | Always `1`. A consumer rejects other values. |
 | `gate` | string | The command that wrote the report: `bench`, `breaking`, `coverage`, `listed`, `mergegate`, `mutation`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`. |
-| `status` | string | `passed`, `failed`, `error` or `pending`, see [Status](#status). |
+| `status` | string | `passed`, `failed`, `error` or `pending` (only for `mergegate`), see [Status](#status). |
 | `category` | string | `code`, `quality_regression`, `infrastructure`, `flaky`, `policy` or `security`, see [Category](#category). |
 | `commit_sha` | string | The revision the gate evaluated (`-commit`). |
 | `tool_version` | string | The module version of `tools/qa` and the Go version it was built with, for example `devel go1.26.0`; `devel` without build information. Never empty. |
@@ -60,11 +60,12 @@ fields are omitted when they do not apply.
 | `package` | string | Package relative to the module root, `.` for the root package. |
 | `file` | string | Path relative to the repository root, for example a workflow file or a changed file. |
 | `line` | integer | Line in `file`, 1-based. |
+| `name` | string | The identifier of a check (`mergegate`), a benchmark (`bench`) or a mutant. |
 | `reason` | string | A lower-case code such as `below_baseline`, made of letters, digits and underscores. |
 | `expected` | string | What the gate required. |
 | `actual` | string | What it found. |
 
-`expected` and `actual` can quote paths and content of a pull request, log
+`name`, `expected` and `actual` can quote paths and content of a pull request, log
 lines and API responses. A consumer treats them as untrusted data: it does
 not execute them, does not interpret them as workflow commands and escapes
 them before rendering.
@@ -156,7 +157,12 @@ upload cannot change the check run.
 `qa report check` searches a directory tree for files named
 `report-<gate>.json`, validates each one and fails with status 1 when an
 expected report is missing or a report is invalid. Without `-expect` it
-expects the seven gates of the table. After downloading the artifacts of
+expects the seven gates of the table. Which reports exist depends on the
+context, so a caller passes the gates of the runs it checks: the runs of a
+pull request produce `coverage`, `bench`, `select`, `policy` and
+`mergegate`; `mutation` comes only from the ratchet job after a full
+mutation run on `main`, and `ruleset` only from the scheduled or manual
+drift check. After downloading the artifacts of
 the runs of a pull request:
 
 ```sh

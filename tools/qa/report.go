@@ -35,13 +35,14 @@ type Report struct {
 }
 
 // Item is one finding of a gate: a violation, a pending check or an
-// evaluation error. Reason is a lower-case code; the other fields are
-// optional. Text in Expected and Actual can quote logs and API responses
+// evaluation error. Name identifies a check, benchmark or mutant. Reason
+// is a lower-case code; the other fields are optional. Text in Expected and Actual can quote logs and API responses
 // and is untrusted data.
 type Item struct {
 	Package  string `json:"package,omitempty"`
 	File     string `json:"file,omitempty"`
 	Line     int    `json:"line,omitempty"`
+	Name     string `json:"name,omitempty"`
 	Reason   string `json:"reason"`
 	Expected string `json:"expected,omitempty"`
 	Actual   string `json:"actual,omitempty"`
@@ -137,7 +138,7 @@ func validateReport(r Report) error {
 		if it.Line < 0 {
 			return fmt.Errorf("item %d: negative line", i)
 		}
-		fields = append(fields, it.Package, it.File, it.Expected, it.Actual)
+		fields = append(fields, it.Package, it.File, it.Name, it.Expected, it.Actual)
 	}
 	for _, a := range r.Artifacts {
 		if a == "" {
@@ -307,7 +308,7 @@ func (g *gateReport) finish(err error) error {
 	r.Reproduce = cut(r.Reproduce, &truncated)
 	for i := range r.Items {
 		it := &r.Items[i]
-		it.Package, it.File = cut(it.Package, &truncated), cut(it.File, &truncated)
+		it.Package, it.File, it.Name = cut(it.Package, &truncated), cut(it.File, &truncated), cut(it.Name, &truncated)
 		it.Expected, it.Actual = cut(it.Expected, &truncated), cut(it.Actual, &truncated)
 	}
 	for i := range r.Artifacts {

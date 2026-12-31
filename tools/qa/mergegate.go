@@ -471,7 +471,7 @@ func reportMergeGate(rep *gateReport, res GateResult) {
 		if s.State == stateNames[stateFailure] {
 			failed++
 		}
-		it := Item{Reason: reason, Expected: s.Check + ": success", Actual: fmt.Sprintf("%s: %s (%s)", s.Check, s.State, s.Reason)}
+		it := Item{Name: s.Check, Reason: reason, Expected: "success", Actual: fmt.Sprintf("%s (%s)", s.State, s.Reason)}
 		if s.Workflow != "-" {
 			it.File = s.Workflow
 		}

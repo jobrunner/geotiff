@@ -89,6 +89,7 @@ func TestValidateReport(t *testing.T) {
 		"empty artifact":       func(r *Report) { r.Artifacts = []string{""} },
 		"too many items":       func(r *Report) { r.Items = make([]Item, maxReportItems+1) },
 		"field too long":       func(r *Report) { r.Items[0].Actual = strings.Repeat("x", maxReportField+1) },
+		"name too long":        func(r *Report) { r.Items[0].Name = strings.Repeat("x", maxReportField+1) },
 		"error but complete":   func(r *Report) { r.Status = statusError; r.Category = categoryInfrastructure },
 		"pending not mergegate": func(r *Report) {
 			r.Status = statusPending
@@ -137,6 +138,7 @@ func TestReportSecrets(t *testing.T) {
 		for field, set := range map[string]func(r *Report, s string){
 			"actual":    func(r *Report, s string) { r.Items[0].Actual = "token " + s + " leaked" },
 			"file":      func(r *Report, s string) { r.Items[0].File = s },
+			"name":      func(r *Report, s string) { r.Items[0].Name = s },
 			"reproduce": func(r *Report, s string) { r.Reproduce = "run " + s },
 			"artifact":  func(r *Report, s string) { r.Artifacts = []string{s} },
 		} {

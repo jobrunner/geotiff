@@ -105,7 +105,7 @@ func TestBenchReport(t *testing.T) {
 		t.Fatalf("error %v", err)
 	}
 	r := wantReport(t, rp, "bench", statusFailed, categoryQualityRegression)
-	if len(r.Items) != 1 || r.Items[0] != (Item{Reason: "allocs_increased", Expected: "example.org/p/BenchmarkX allocs/op <= 0", Actual: "example.org/p/BenchmarkX allocs/op 2"}) {
+	if len(r.Items) != 1 || r.Items[0] != (Item{Name: "example.org/p/BenchmarkX", Reason: "allocs_increased", Expected: "allocs/op <= 0", Actual: "allocs/op 2"}) {
 		t.Errorf("items %+v", r.Items)
 	}
 	if !slices.Equal(r.Artifacts, []string{"base.txt", "head.txt"}) {
@@ -271,7 +271,7 @@ func TestMergeGateReport(t *testing.T) {
 				t.Errorf("items %+v", r.Items)
 			}
 			for _, it := range r.Items {
-				if !strings.HasSuffix(it.Expected, ": success") {
+				if it.Name == "" || it.Expected != "success" || strings.HasPrefix(it.Actual, it.Name) {
 					t.Errorf("item %+v", it)
 				}
 			}

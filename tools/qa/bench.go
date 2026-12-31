@@ -271,21 +271,21 @@ func benchFailures(base, head map[string][]Sample, cfg BenchConfig) (report stri
 		}
 		if ha > ba {
 			failures = append(failures, failure{fmt.Sprintf("%s: allocs/op %.0f → %.0f", n, ba, ha),
-				Item{Reason: "allocs_increased", Expected: fmt.Sprintf("%s allocs/op <= %.0f", n, ba), Actual: fmt.Sprintf("%s allocs/op %.0f", n, ha)}})
+				Item{Name: n, Reason: "allocs_increased", Expected: fmt.Sprintf("allocs/op <= %.0f", ba), Actual: fmt.Sprintf("allocs/op %.0f", ha)}})
 		}
 		if hb > bb*(1+cfg.BytesTolerancePct/100) {
 			failures = append(failures, failure{fmt.Sprintf("%s: B/op %.0f → %.0f (more than %.1f %%)", n, bb, hb, cfg.BytesTolerancePct),
-				Item{Reason: "bytes_increased", Expected: fmt.Sprintf("%s B/op <= %.0f + %.1f %%", n, bb, cfg.BytesTolerancePct), Actual: fmt.Sprintf("%s B/op %.0f", n, hb)}})
+				Item{Name: n, Reason: "bytes_increased", Expected: fmt.Sprintf("B/op <= %.0f + %.1f %%", bb, cfg.BytesTolerancePct), Actual: fmt.Sprintf("B/op %.0f", hb)}})
 		}
 		switch {
 		case !cfg.TimeBlocking:
 		case mw && v.Fail:
 			failures = append(failures, failure{fmt.Sprintf("%s: ns/op %+.1f %% (p (Holm) %.2g below %g, more than %.1f %%)", n, dt, v.PAdj, cfg.TimeAlpha, cfg.TimeMinEffectPct),
-				Item{Reason: "time_increased", Expected: fmt.Sprintf("%s ns/op not significantly slower (alpha %g, minimum effect %.1f %%)", n, cfg.TimeAlpha, cfg.TimeMinEffectPct),
-					Actual: fmt.Sprintf("%s ns/op %+.1f %%, p (Holm) %.2g", n, dt, v.PAdj)}})
+				Item{Name: n, Reason: "time_increased", Expected: fmt.Sprintf("ns/op not significantly slower (alpha %g, minimum effect %.1f %%)", cfg.TimeAlpha, cfg.TimeMinEffectPct),
+					Actual: fmt.Sprintf("ns/op %+.1f %%, p (Holm) %.2g", dt, v.PAdj)}})
 		case !mw && overTolerance:
 			failures = append(failures, failure{fmt.Sprintf("%s: ns/op %+.1f %% (more than %.1f %%)", n, dt, cfg.TimeTolerancePct),
-				Item{Reason: "time_increased", Expected: fmt.Sprintf("%s ns/op <= +%.1f %%", n, cfg.TimeTolerancePct), Actual: fmt.Sprintf("%s ns/op %+.1f %%", n, dt)}})
+				Item{Name: n, Reason: "time_increased", Expected: fmt.Sprintf("ns/op <= +%.1f %%", cfg.TimeTolerancePct), Actual: fmt.Sprintf("ns/op %+.1f %%", dt)}})
 		}
 	}
 	return b.String(), failures, nil

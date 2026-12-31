@@ -8,9 +8,10 @@
   "items": [
     {
       "file": ".github/workflows/bench.yml",
+      "name": "benchmarks",
       "reason": "job_missing",
-      "expected": "benchmarks: success",
-      "actual": "benchmarks: failure (run 101 attempt 1 of .github/workflows/bench.yml completed without job benchmarks)"
+      "expected": "success",
+      "actual": "failure (run 101 attempt 1 of .github/workflows/bench.yml completed without job benchmarks)"
     }
   ],
   "reproduce": "",
