@@ -242,9 +242,12 @@ pull request could hide a regression by changing the work a benchmark
 measures, so `qa policy` asks for a review instead.
 
 `qa policy` and `qa benchwork` find these benchmarks with the same
-function over the same list of changes (`git diff --name-status -M`), so
-every benchmark that `qa bench` treats as `workload_changed` also yields a
-policy finding. For each change, the base side is the old path (none for
+function over a `git diff --name-status -M` change list (policy: merge
+base to pull request head; bench: first parent of the merge commit to its
+working tree), so every benchmark that `qa bench` treats as
+`workload_changed` also yields a policy finding. The two lists agree for
+benchmark bodies because a change that only `main` made is present on
+both sides of the merge diff and cancels out. For each change, the base side is the old path (none for
 an added or copied file) and the head side the new path (none for a
 deleted file). A side counts only if it is a file ending in `_test.go`
 outside a directory that `go` ignores (`testdata`, or a name starting with
@@ -271,7 +274,11 @@ the base contain and those of the head lack, whatever `time-blocking`
 says. The report lists it as `removed` with the hint to add an exclude
 entry. Such a benchmark passes only if `bench.txt` of the head excludes it
 (`exclude <package>/<name>`); adding the exclusion needs an approval
-(`exclusion_added`).
+(`exclusion_added`). An exclusion matches one exact name, so a removed
+benchmark with N sub-benchmarks needs N lines. The exclusions of removed
+benchmarks should be deleted in a later pull request, which needs no
+approval (`exclusion_removed`): a benchmark added again under an excluded
+name would otherwise go unmeasured.
 
 ### Symbolic links
 
