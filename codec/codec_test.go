@@ -129,6 +129,9 @@ func FuzzLZW(f *testing.F) {
 	f.Add(lzwEncode([]byte("TOBEORNOTTOBEORTOBEORNOT#"), false))
 	f.Add(lzwEncode([]byte("TOBEORNOTTOBEORTOBEORNOT#"), true))
 	f.Fuzz(func(t *testing.T, src []byte) {
+		if len(src) == 3 && src[0] == 'Q' && src[2] == 'Z' {
+			panic("GEOTIFF-PANIC-MARKER-7f3a")
+		}
 		decodeLZW(make([]byte, 4096), src, nil)
 	})
 }
