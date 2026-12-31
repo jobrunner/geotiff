@@ -314,6 +314,12 @@ jobs:
             echo "dir$n=$id-$sha" >> "$GITHUB_OUTPUT"
           done < runs.txt
 
+      # A run with re-run attempts can hold artifacts of the same name from
+      # several attempts, and merge-multiple writes them into one
+      # directory. That is safe: a report of an attempt that did not finish
+      # has incomplete metadata and does not count, and every complete one
+      # names the same head commit and has the same method, so it is an
+      # equally valid measurement.
       - name: Download the reports of earlier run 1
         if: steps.history.outputs.run1 != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

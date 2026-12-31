@@ -15,9 +15,9 @@
 # run and has the config_sha256 of the current measurement. The hash
 # covers the measurement method only: scripts/mutation.sh, the gremlins
 # version, the Go release without the patch version and the gremlins
-# flags and memory limit. A change of the method starts the count anew;
-# the floors and Go patch releases do not. Reports without metadata never
-# count. Lowering a floor is a deliberate change of this file, with
+# flags and memory limit. Only measurements with the same method count
+# together; the floors and Go patch releases are not part of it. Reports
+# without metadata never count. Lowering a floor is a deliberate change of this file, with
 # the reason in the commit message.
 #
 # Calibration (2026-12-01, gremlins v0.6.0, ubuntu-latest): three full runs

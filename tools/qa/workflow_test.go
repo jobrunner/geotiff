@@ -672,7 +672,7 @@ func TestRatchetWorkflow(t *testing.T) {
 			t.Errorf("mutation.yml: the condition of the ratchet job contains %q", bad)
 		}
 	}
-	downloads := 0
+	downloads, history := 0, 0
 	for _, s := range jobSteps(t, "mutation.yml", "ratchet") {
 		text := strings.Join(s, "\n")
 		if strings.Contains(text, "run: |") && !strings.Contains(text, "set -euo pipefail") {
@@ -686,9 +686,27 @@ func TestRatchetWorkflow(t *testing.T) {
 				}
 			}
 		}
-		if strings.Contains(text, "id: history") && (!strings.Contains(text, "GH_TOKEN: ${{ github.token }}") || strings.Contains(text, "secrets.")) {
-			t.Errorf("mutation.yml: the history step does not read with GITHUB_TOKEN:\n%s", text)
+		if strings.Contains(text, "id: history") {
+			history++
+			if !strings.Contains(text, "GH_TOKEN: ${{ github.token }}") || strings.Contains(text, "secrets.") {
+				t.Errorf("mutation.yml: the history step does not read with GITHUB_TOKEN:\n%s", text)
+			}
+			// Only full runs on main count, and only those whose package
+			// jobs all passed.
+			for _, want := range []string{
+				"actions/workflows/mutation.yml/runs?branch=main&status=completed",
+				`select(.event == "schedule" or .event == "workflow_dispatch")`,
+				`select((.name | startswith("gremlins (")) and .name != "gremlins (changed packages)") | .conclusion`,
+				`if [ -z "$conclusions" ] || grep -qvx success <<< "$conclusions"; then`,
+			} {
+				if !strings.Contains(text, want) {
+					t.Errorf("mutation.yml: the history step lacks %q", want)
+				}
+			}
 		}
+	}
+	if history != 1 {
+		t.Errorf("mutation.yml: %d history steps, want 1", history)
 	}
 	if downloads != 3 {
 		t.Errorf("mutation.yml: %d history downloads, want 3", downloads)

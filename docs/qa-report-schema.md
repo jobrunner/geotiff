@@ -122,8 +122,8 @@ raises a floor only to the minimum of `-confirm` comparable measurements
 commit `-sha`, and the newest comparable ones of the earlier full runs in
 `-history`. A measurement is comparable when its metadata file marks it
 complete, names the head commit of its run and has the `config_sha256` of
-the current measurement; `.github/quality/mutation.txt` explains the
-hash. A missing or unusable measurement of the current run is an
+the current measurement, so only measurements with the same method count;
+`.github/quality/mutation.txt` explains the hash. A missing or unusable measurement of the current run is an
 infrastructure failure: the report has the category `infrastructure` and
 `complete` is `false`. Earlier runs that do not count, for example
 because their reports predate the metadata, only lead to `unconfirmed`.
