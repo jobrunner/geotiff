@@ -11,7 +11,9 @@
 # both sides alike. Each run uses a fixed benchmark time; with a fixed
 # iteration count, B/op would include set-up costs spread over few
 # iterations. The raw outputs are written to bench-base.txt and
-# bench-head.txt, and benchstat prints a readable comparison.
+# bench-head.txt, and benchstat prints a readable comparison. With
+# QA_REPORT set to a file, qa bench also writes its gate report for the
+# checked-out commit there (docs/qa-report-schema.md).
 set -euo pipefail
 
 BENCHSTAT_VERSION=${BENCHSTAT_VERSION:-v0.0.0-20261117185222-4febdb082b2c}
@@ -19,6 +21,14 @@ ROUNDS=${ROUNDS:-10}
 BENCHTIME=${BENCHTIME:-200ms}
 
 base_ref=${1:?usage: scripts/bench-compare.sh BASE_REF}
+report_args=()
+if [ -n "${QA_REPORT:-}" ]; then
+	case $QA_REPORT in
+	/*) ;;
+	*) QA_REPORT="$PWD/$QA_REPORT" ;;
+	esac
+	report_args=(-report "$QA_REPORT" -commit "$(git rev-parse HEAD)")
+fi
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
@@ -75,4 +85,4 @@ done
 go run "golang.org/x/perf/cmd/benchstat@${BENCHSTAT_VERSION}" bench-base.txt bench-head.txt || true
 echo
 go -C tools/qa run . bench -base "$root/bench-base.txt" -head "$root/bench-head.txt" \
-	-config "$root/.github/quality/bench.txt"
+	-config "$root/.github/quality/bench.txt" ${report_args[@]+"${report_args[@]}"}

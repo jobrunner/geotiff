@@ -308,6 +308,8 @@ jobs:
             -reviews "$dir/reviews.json" \
             -out "$dir/policy-report.json" \
             -repo "$GITHUB_WORKSPACE" \
+            -report "$dir/report-policy.json" \
+            -commit "$HEAD_SHA" \
             > "$dir/summary.md" 2> "$dir/stderr.txt" || status=$?
           case "$status" in
             0) echo "conclusion=success" >> "$GITHUB_OUTPUT" ;;
@@ -383,3 +385,13 @@ jobs:
           name: policy-report
           path: ${{ runner.temp }}/policy/policy-report.json
           if-no-files-found: ignore
+
+      # The gate report (docs/qa-report-schema.md). The upload is the last
+      # step: a failed upload must not change the check run.
+      - name: Upload the gate report
+        if: always() && steps.pr.outputs.mode == 'evaluate'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-policy
+          path: ${{ runner.temp }}/policy/report-policy.json
+          if-no-files-found: error
