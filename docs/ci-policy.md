@@ -121,6 +121,11 @@ significance test, a higher `time-min-effect-pct` and a lower `time-alpha`
 or `time-min-rounds` count as a widened tolerance, the opposite as a
 narrowed one. The ratchet pull
 requests of the weekly mutation run only raise floors and need no approval.
+The ratchet runs only after a full run in which every package job passed,
+and it raises a mutation floor only to the minimum of three comparable
+measurements (CI-009, `.github/quality/mutation.txt`). A change of the
+measurement method, such as `scripts/mutation.sh` or the gremlins version,
+is a change of a control surface and needs its own approval.
 
 The evaluator runs `qa` from `main` and rejects keys it does not know, so
 that a pull request cannot smuggle in a setting the evaluator ignores. A

@@ -9,10 +9,12 @@
 #   - Manual runs and the weekly schedule: every package, in parallel. The
 #     schedule is skipped while the repository is private, because a full run
 #     takes a few hours of runner time.
-#   - After a full run on main, the ratchet job raises the mutation floors
-#     and the coverage floors (.github/quality/coverage.txt) to the
-#     measurements and opens or refreshes a pull request with the change.
-#     Floors are never lowered.
+#   - After a full run on main in which every package job passed, the
+#     ratchet job raises the coverage floors (.github/quality/coverage.txt)
+#     to the measurement and each mutation floor to the minimum of three
+#     comparable measurements: this run and the newest earlier full runs on
+#     main (CI-009, see .github/quality/mutation.txt). It opens or refreshes
+#     a pull request with the change. Floors are never lowered.
 name: Mutation Testing
 
 on:
@@ -224,6 +226,8 @@ jobs:
           PKG: ${{ matrix.package }}
         run: echo "name=$(echo "$PKG" | tr './' 'r-')" >> "$GITHUB_OUTPUT"
 
+      # The ratchet of later runs reads these reports as history; 90 days
+      # cover the three weekly runs it needs.
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -231,20 +235,30 @@ jobs:
           name: mutation-${{ steps.name.outputs.name }}
           path: mutation-*
           if-no-files-found: ignore
+          retention-days: 90
 
   ratchet:
     name: ratchet
     needs: full
+    # Only after a complete full run: a failed or cancelled package job
+    # leaves no comparable measurement.
     if: >-
-      !cancelled() && needs.full.result != 'skipped' && github.ref == 'refs/heads/main' &&
+      needs.full.result == 'success' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
     runs-on: ubuntu-latest
     # Holds the app secrets, restricted to main.
     environment: release
+    permissions:
+      contents: read
+      actions: read # list earlier runs and download their reports
     env:
-      # Points below the measurement for the mutation floors: the largest
-      # run-to-run spread measured, see .github/quality/mutation.txt.
+      # Points below the minimum of the measurements for the mutation
+      # floors: the largest run-to-run spread measured, see
+      # .github/quality/mutation.txt.
       MUTATION_MARGIN: 0
+      # Comparable measurements a raise of a mutation floor needs, this
+      # run included.
+      MUTATION_CONFIRM: 3
       PR_BRANCH: bot/quality-ratchet
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -264,12 +278,80 @@ jobs:
           path: reports
           merge-multiple: true
 
+      # The history: the three newest earlier runs on main whose package
+      # jobs all passed, one directory <run id>-<head commit> each. A third
+      # run stands in when one of the two newer ones does not count. qa mutation
+      # counts a report only if it names that head commit, is complete and
+      # was measured with the configuration of this run. Reports from
+      # before scripts/mutation.sh wrote metadata never count.
+      - name: Find earlier full runs
+        id: history
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p history
+          gh api "repos/${REPO}/actions/workflows/mutation.yml/runs?branch=main&status=completed&per_page=50" \
+            --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | "\(.id) \(.head_sha)"' > runs.txt
+          n=0
+          while [ "$n" -lt 3 ] && read -r id sha; do
+            if ! [[ "$id" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "unexpected run: $id $sha"
+              exit 1
+            fi
+            [ "$id" = "$RUN_ID" ] && continue
+            conclusions=$(gh api --paginate "repos/${REPO}/actions/runs/${id}/jobs?per_page=100" \
+              --jq '.jobs[] | select((.name | startswith("gremlins (")) and .name != "gremlins (changed packages)") | .conclusion')
+            if [ -z "$conclusions" ] || grep -qvx success <<< "$conclusions"; then
+              echo "run $id: not every package job passed, skipped"
+              continue
+            fi
+            n=$((n + 1))
+            echo "run $id ($sha): history"
+            echo "run$n=$id" >> "$GITHUB_OUTPUT"
+            echo "dir$n=$id-$sha" >> "$GITHUB_OUTPUT"
+          done < runs.txt
+
+      - name: Download the reports of earlier run 1
+        if: steps.history.outputs.run1 != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ steps.history.outputs.run1 }}
+          github-token: ${{ github.token }}
+          pattern: mutation-*
+          path: history/${{ steps.history.outputs.dir1 }}
+          merge-multiple: true
+
+      - name: Download the reports of earlier run 2
+        if: steps.history.outputs.run2 != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ steps.history.outputs.run2 }}
+          github-token: ${{ github.token }}
+          pattern: mutation-*
+          path: history/${{ steps.history.outputs.dir2 }}
+          merge-multiple: true
+
+      - name: Download the reports of earlier run 3
+        if: steps.history.outputs.run3 != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ steps.history.outputs.run3 }}
+          github-token: ${{ github.token }}
+          pattern: mutation-*
+          path: history/${{ steps.history.outputs.dir3 }}
+          merge-multiple: true
+
       - name: Raise floors
         id: raise
         run: |
-          set -o pipefail
-          make ratchet MUTATION_REPORTS=reports MUTATION_MARGIN="$MUTATION_MARGIN" QA_REPORT="$PWD/report-mutation.json" | tee ratchet-report.txt
+          set -euo pipefail
+          make ratchet MUTATION_REPORTS=reports MUTATION_HISTORY=history MUTATION_CONFIRM="$MUTATION_CONFIRM" \
+            MUTATION_MARGIN="$MUTATION_MARGIN" QA_REPORT="$PWD/report-mutation.json" | tee ratchet-report.txt
           grep -E '^\|' ratchet-report.txt >> "$GITHUB_STEP_SUMMARY" || true
+          grep -E '^note:' ratchet-report.txt | sed 's/^note: /- /' >> "$GITHUB_STEP_SUMMARY" || true
           if git diff --quiet -- .github/quality; then
             echo "baselines unchanged"
             echo "changed=false" >> "$GITHUB_OUTPUT"

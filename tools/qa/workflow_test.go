@@ -637,3 +637,70 @@ func TestTestEvents(t *testing.T) {
 		}
 	}
 }
+
+const downloadArtifact = "uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2"
+
+// TestRatchetWorkflow is a tripwire for CI-009: the ratchet runs only
+// after a full run whose package jobs all passed, reads the reports of
+// earlier full runs with GITHUB_TOKEN and hands them to qa as history, and
+// the full runs keep their reports long enough. It reads the workflow file
+// as plain text.
+func TestRatchetWorkflow(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/mutation.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(data), "\n")
+	var job string
+	for i, l := range lines {
+		if l == "  ratchet:" {
+			job = strings.Join(block(lines, i, 2), "\n")
+		}
+	}
+	for _, want := range []string{
+		"needs.full.result == 'success' && github.ref == 'refs/heads/main'",
+		"    permissions:\n      contents: read\n      actions: read",
+		"MUTATION_CONFIRM: 3",
+		"MUTATION_HISTORY=history",
+	} {
+		if !strings.Contains(job, want) {
+			t.Errorf("mutation.yml: the ratchet job lacks %q", want)
+		}
+	}
+	for _, bad := range []string{"!cancelled()", "always() &&", "needs.full.result != "} {
+		if strings.Contains(strings.SplitN(job, "    steps:", 2)[0], bad) {
+			t.Errorf("mutation.yml: the condition of the ratchet job contains %q", bad)
+		}
+	}
+	downloads := 0
+	for _, s := range jobSteps(t, "mutation.yml", "ratchet") {
+		text := strings.Join(s, "\n")
+		if strings.Contains(text, "run: |") && !strings.Contains(text, "set -euo pipefail") {
+			t.Errorf("mutation.yml: a ratchet step does not set -euo pipefail:\n%s", text)
+		}
+		if strings.Contains(text, "run-id:") {
+			downloads++
+			for _, want := range []string{downloadArtifact, "github-token: ${{ github.token }}", "pattern: mutation-*", "path: history/${{ steps.history.outputs.dir"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("mutation.yml: a history download lacks %q:\n%s", want, text)
+				}
+			}
+		}
+		if strings.Contains(text, "id: history") && (!strings.Contains(text, "GH_TOKEN: ${{ github.token }}") || strings.Contains(text, "secrets.")) {
+			t.Errorf("mutation.yml: the history step does not read with GITHUB_TOKEN:\n%s", text)
+		}
+	}
+	if downloads != 3 {
+		t.Errorf("mutation.yml: %d history downloads, want 3", downloads)
+	}
+	uploaded := false
+	for _, s := range jobSteps(t, "mutation.yml", "full") {
+		text := strings.Join(s, "\n")
+		if strings.Contains(text, "name: mutation-${{ steps.name.outputs.name }}") {
+			uploaded = strings.Contains(text, "retention-days: 90")
+		}
+	}
+	if !uploaded {
+		t.Error("mutation.yml: the full job does not keep its reports for 90 days")
+	}
+}
