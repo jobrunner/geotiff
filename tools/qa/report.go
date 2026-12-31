@@ -36,8 +36,9 @@ type Report struct {
 
 // Item is one finding of a gate: a violation, a pending check or an
 // evaluation error. Name identifies a check, benchmark or mutant. Reason
-// is a lower-case code; the other fields are optional. Text in Expected and Actual can quote logs and API responses
-// and is untrusted data.
+// is a lower-case code; the other fields are optional. Name, File,
+// Expected and Actual can quote paths and content of a pull request, logs
+// and API responses and are untrusted data.
 type Item struct {
 	Package  string `json:"package,omitempty"`
 	File     string `json:"file,omitempty"`
@@ -188,7 +189,19 @@ func decodeReport(data []byte) (Report, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return r, errors.New("trailing data after the report")
 	}
-	return r, validateReport(r)
+	if err := validateReport(r); err != nil {
+		return r, err
+	}
+	// A secret can hide behind JSON escapes such as \u0067hp_; the decoded
+	// strings are scanned in their plain form.
+	plain, err := json.Marshal(r)
+	if err != nil {
+		return r, err
+	}
+	if secretRE.Match(plain) {
+		return r, errReportSecret
+	}
+	return r, nil
 }
 
 // toolVersion is the module version of qa and the Go version it was built
@@ -245,9 +258,11 @@ func (g *gateReport) enabled() bool { return g.path != "" }
 
 func (g *gateReport) setCategory(c string) { g.rep.Category = c }
 
+// artifact records the base names of files the gate read or wrote. Call it
+// only once a file was read or written; empty names and "." are skipped.
 func (g *gateReport) artifact(names ...string) {
 	for _, n := range names {
-		if n != "" {
+		if n != "" && n != "." && n != string(filepath.Separator) {
 			g.rep.Artifacts = append(g.rep.Artifacts, n)
 		}
 	}
@@ -326,18 +341,29 @@ func (g *gateReport) finish(err error) error {
 		r = Report{SchemaVersion: reportSchemaVersion, Gate: r.Gate, Status: statusError, Category: category,
 			CommitSHA: r.CommitSHA, ToolVersion: r.ToolVersion, Artifacts: []string{},
 			Items: []Item{{Reason: "report_rejected", Actual: verr.Error()}}}
-		if data, err = encodeReport(r); err != nil {
-			return fmt.Errorf("report: %w", err)
+		data, eerr := encodeReport(r)
+		if eerr != nil {
+			return reportError(eerr, err)
 		}
 		if werr := os.WriteFile(g.path, data, 0o600); werr != nil {
-			return fmt.Errorf("report: %w", werr)
+			return reportError(werr, err)
 		}
-		return fmt.Errorf("report: %w", verr)
+		return reportError(verr, err)
 	}
 	if werr := os.WriteFile(g.path, data, 0o600); werr != nil {
-		return fmt.Errorf("report: %w", werr)
+		return reportError(werr, err)
 	}
 	return err
+}
+
+// reportError is the error of a report that was rejected or could not be
+// written, with the result of the gate in the message. It does not wrap
+// the gate result, so the command exits with status 2.
+func reportError(rerr, gate error) error {
+	if gate == nil {
+		return fmt.Errorf("report: %w", rerr)
+	}
+	return fmt.Errorf("report: %w (gate result: %v)", rerr, gate)
 }
 
 // runReportCheck looks for the report of every expected gate in a

@@ -352,7 +352,6 @@ func runPolicy(args []string, stdout io.Writer) (err error) {
 		return errors.New("policy: -commit must be the -head commit")
 	}
 	defer func() { err = gate.finish(err) }()
-	gate.artifact(filepath.Base(*out))
 	if fs.NArg() > 0 {
 		return fmt.Errorf("policy: unexpected arguments %q", fs.Args())
 	}
@@ -416,6 +415,7 @@ func runPolicy(args []string, stdout io.Writer) (err error) {
 	if err := os.WriteFile(*out, append(data, '\n'), 0o600); err != nil {
 		return err
 	}
+	gate.artifact(filepath.Base(*out))
 	if _, err := io.WriteString(stdout, policyMarkdown(rep)); err != nil {
 		return err
 	}

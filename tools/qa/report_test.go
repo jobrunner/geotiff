@@ -415,3 +415,48 @@ func TestReportSchemaDoc(t *testing.T) {
 		}
 	}
 }
+
+// TestGateReportKeepsGateResult checks that a rejected or unwritable
+// report keeps the result of the gate in the message and exits with
+// status 2, not 1.
+func TestGateReportKeepsGateResult(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "r.json")
+	g := newGateReport("ruleset", categoryPolicy, "")
+	g.add(Item{Reason: "ruleset_drift", Actual: "ghp_" + strings.Repeat("Q7", 18)})
+	_, err := finishGate(t, g, []string{"-report", path, "-commit", testSHA}, errGate)
+	if errors.Is(err, errGate) || !errors.Is(err, errReportSecret) || !strings.Contains(err.Error(), errGate.Error()) {
+		t.Errorf("rejected report: error %v", err)
+	}
+
+	original := errors.New("cannot parse the " + "input")
+	g = newGateReport("coverage", categoryQualityRegression, "")
+	fs := flag.NewFlagSet("x", flag.ContinueOnError)
+	g.register(fs)
+	if err := g.parse(fs, []string{"-report", filepath.Join(t.TempDir(), "none", "r.json"), "-commit", testSHA}); err != nil {
+		t.Fatal(err)
+	}
+	err = g.finish(original)
+	if err == nil || errors.Is(err, original) || !strings.Contains(err.Error(), original.Error()) {
+		t.Errorf("unwritable report: error %v", err)
+	}
+	if err := g.finish(errGate); err == nil || errors.Is(err, errGate) || !strings.Contains(err.Error(), errGate.Error()) {
+		t.Errorf("unwritable report of a failed gate: error %v", err)
+	}
+}
+
+// TestDecodeReportEscapedSecret checks that qa report check sees a secret
+// hidden behind JSON escapes.
+func TestDecodeReportEscapedSecret(t *testing.T) {
+	data, err := encodeReport(validReport())
+	if err != nil {
+		t.Fatal(err)
+	}
+	escaped := `\u0067hp_` + strings.Repeat("Q7", 18)
+	bad := strings.Replace(string(data), `"79.9 %"`, `"`+escaped+`"`, 1)
+	if bad == string(data) || strings.Contains(bad, "ghp_") || !strings.Contains(bad, `\u0067hp_`) {
+		t.Fatal("the report does not carry the token as a JSON escape")
+	}
+	if _, err := decodeReport([]byte(bad)); !errors.Is(err, errReportSecret) {
+		t.Errorf("escaped token: error %v, want errReportSecret", err)
+	}
+}

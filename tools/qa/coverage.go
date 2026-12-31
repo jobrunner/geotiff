@@ -196,7 +196,6 @@ func runCoverage(args []string) (err error) {
 		return err
 	}
 	defer func() { err = rep.finish(err) }()
-	rep.artifact(filepath.Base(*profile))
 	f, err := os.Open(*profile)
 	if err != nil {
 		return err
@@ -206,6 +205,7 @@ func runCoverage(args []string) (err error) {
 	if err != nil {
 		return err
 	}
+	rep.artifact(filepath.Base(*profile))
 	all, err := relativePackages(*packages, *module)
 	if err != nil {
 		return err

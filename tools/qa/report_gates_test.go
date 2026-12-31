@@ -78,7 +78,9 @@ func TestCoverageReport(t *testing.T) {
 	if err := runCoverage([]string{"-profile", filepath.Join(dir, "none"), "-baseline", f[1], "-report", rp, "-commit", testSHA}); err == nil || errors.Is(err, errGate) {
 		t.Fatalf("missing profile: error %v", err)
 	}
-	wantReport(t, rp, "coverage", statusError, categoryInfrastructure)
+	if r := wantReport(t, rp, "coverage", statusError, categoryInfrastructure); len(r.Artifacts) != 0 {
+		t.Errorf("unread profile recorded: %q", r.Artifacts)
+	}
 
 	// The reasons of the other coverage failures.
 	writeFiles(t, dir, "coverage.txt", "codec 40\ncrs 50\n")
@@ -118,7 +120,9 @@ func TestBenchReport(t *testing.T) {
 	if err := runBench([]string{"-config", f[0], "-base", f[3], "-head", f[1], "-report", rp, "-commit", testSHA}); err == nil || errors.Is(err, errGate) {
 		t.Fatalf("empty base: error %v", err)
 	}
-	wantReport(t, rp, "bench", statusError, categoryInfrastructure)
+	if r := wantReport(t, rp, "bench", statusError, categoryInfrastructure); len(r.Artifacts) != 0 {
+		t.Errorf("unread inputs recorded: %q", r.Artifacts)
+	}
 }
 
 func TestMutationReport(t *testing.T) {
@@ -168,7 +172,24 @@ func TestSelectReport(t *testing.T) {
 	if err := runSelect(args); err == nil {
 		t.Fatal("missing changes accepted")
 	}
-	wantReport(t, rp, "select", statusError, categoryInfrastructure)
+	if r := wantReport(t, rp, "select", statusError, categoryInfrastructure); len(r.Artifacts) != 0 {
+		t.Errorf("unwritten selection recorded: %q", r.Artifacts)
+	}
+	args[1], args[9] = f[0], ""
+	if err := runSelect(args); err == nil {
+		t.Fatal("empty -out accepted")
+	}
+	if r := wantReport(t, rp, "select", statusError, categoryInfrastructure); len(r.Artifacts) != 0 {
+		t.Errorf("empty name recorded: %q", r.Artifacts)
+	}
+}
+
+func TestReportArtifactNames(t *testing.T) {
+	g := newGateReport("select", categoryQualityRegression, "")
+	g.artifact("", ".", string(filepath.Separator), filepath.Base(""), "selection.json")
+	if !slices.Equal(g.rep.Artifacts, []string{"selection.json"}) {
+		t.Errorf("artifacts %q", g.rep.Artifacts)
+	}
 }
 
 func TestRulesetReport(t *testing.T) {

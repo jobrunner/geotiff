@@ -384,7 +384,6 @@ func runBench(args []string) (err error) {
 		return err
 	}
 	defer func() { err = rep.finish(err) }()
-	rep.artifact(filepath.Base(*basePath), filepath.Base(*headPath))
 	cfg, err := readBenchConfig(*config)
 	if err != nil {
 		return err
@@ -406,6 +405,7 @@ func runBench(args []string) (err error) {
 			return fmt.Errorf("%s holds no benchmark results", p)
 		}
 	}
+	rep.artifact(filepath.Base(*basePath), filepath.Base(*headPath))
 	report, fails, err := benchFailures(sides[0], sides[1], cfg)
 	if err != nil {
 		return err

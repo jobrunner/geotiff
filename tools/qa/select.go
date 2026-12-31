@@ -360,7 +360,6 @@ func runSelect(args []string) (err error) {
 	if *changes == "" || *out == "" {
 		return errors.New("select: -changes and -out are required")
 	}
-	rep.artifact(filepath.Base(*out))
 	cf, err := os.Open(*changes) //nolint:gosec // G304: reading the changes file named on the command line is the purpose
 	if err != nil {
 		return err
@@ -399,6 +398,7 @@ func runSelect(args []string) (err error) {
 	if err := os.WriteFile(*out, append(data, '\n'), 0o600); err != nil {
 		return err
 	}
+	rep.artifact(filepath.Base(*out))
 	for _, p := range sel.Packages {
 		fmt.Println(p)
 	}

@@ -18,3 +18,6 @@
 /node_modules/
 /selection.json
 /changes.z
+
+# Built by go -C tools/qa build
+/tools/qa/qa
