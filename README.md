@@ -380,11 +380,13 @@ repeated measurements on the CI runner:
   test, adjusted by Holm over the benchmarks that are not excluded, finds a
   significant rise larger than the minimum effect in `bench.txt`.
 
-After the weekly full mutation run, the coverage and mutation floors are
-raised to the new measurements in a pull request; they are never lowered
-automatically. release-please versions the module, keeps
-[CHANGELOG.md](CHANGELOG.md) and publishes the releases; the SBOM is attached
-to every release.
+After a weekly full mutation run in which every package passed, a pull
+request raises the coverage floors to the new measurement and the mutation
+floors to the minimum of three comparable measurements: that of the run and
+the newest comparable ones of the three preceding full runs on `main` whose
+package jobs all passed. Floors are never lowered automatically.
+release-please versions the module, keeps [CHANGELOG.md](CHANGELOG.md) and
+publishes the releases; the SBOM is attached to every release.
 
 - `testdata/gdal` holds 288 files written by GDAL 3.13 that cover every
   combination of compression, data type, predictor, layout, byte order and

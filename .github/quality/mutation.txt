@@ -5,11 +5,20 @@
 # (killed + lived) / all mutants. A package below a floor fails its
 # gremlins job; every library package needs a line here.
 #
-# The floors only rise: after each full run on main, the ratchet job sets
-# them to the measured value rounded down to a whole percent, minus
-# MUTATION_MARGIN (mutation.yml), and opens a pull request. Lowering a
-# floor is a deliberate change of this file, with the reason in the commit
-# message.
+# The floors only rise: after a full run on main in which every package
+# job passed, the ratchet job sets them to the minimum of three comparable
+# measurements, rounded down to a whole percent, minus MUTATION_MARGIN
+# (mutation.yml), and opens a pull request. The three are the measurement
+# of that run and the newest comparable ones of the three earlier full
+# runs. A measurement is comparable when its mutation-<package>.meta.json
+# (scripts/mutation.sh) marks it complete, names the head commit of its
+# run and has the config_sha256 of the current measurement. The hash
+# covers the measurement method only: scripts/mutation.sh, the gremlins
+# version, the Go release without the patch version and the gremlins
+# flags and memory limit. Only measurements with the same method count
+# together; the floors and Go patch releases are not part of it. Reports
+# without metadata never count. Lowering a floor is a deliberate change of this file, with
+# the reason in the commit message.
 #
 # Calibration (2026-12-01, gremlins v0.6.0, ubuntu-latest): three full runs
 # on main (46540371535, 46544639281, 46548173360) gave identical values for

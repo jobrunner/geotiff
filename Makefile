@@ -14,10 +14,14 @@ FUZZTIME              ?= 1m
 # Packages with test files; go test -cover needs the covdata tool for the
 # others, which a toolchain downloaded through GOTOOLCHAIN may lack.
 TESTED_PACKAGES = $$(go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./...)
-# Directory with the mutation-<package>.json reports of a full run, and the
-# points below the measurement the mutation floors are set to; see
-# .github/quality/mutation.txt.
+# Directory with the mutation-<package>.json reports and metadata of a full
+# run, the directory with the reports of earlier full runs (one subdirectory
+# <run id>-<head commit> each), the number of comparable measurements a raise
+# needs and the points below their minimum the mutation floors are set to;
+# see .github/quality/mutation.txt.
 MUTATION_REPORTS      ?= .
+MUTATION_HISTORY      ?=
+MUTATION_CONFIRM      ?= 3
 MUTATION_MARGIN       ?=
 # Base of make bench-compare.
 BASE                  ?= main
@@ -77,12 +81,14 @@ coverage: ## Check the statement coverage per package against .github/quality/co
 	$(MEASURE_COVERAGE)
 	$(QA) coverage $(COVERAGE_ARGS) $(REPORT_ARGS)
 
-ratchet: ## Raise the floors in .github/quality to the measurements (MUTATION_REPORTS, MUTATION_MARGIN)
+ratchet: ## Raise the floors in .github/quality to the measurements (MUTATION_REPORTS, MUTATION_HISTORY, MUTATION_CONFIRM, MUTATION_MARGIN)
 	$(if $(MUTATION_MARGIN),,$(error MUTATION_MARGIN is required))
 	@test -d "$(MUTATION_REPORTS)" || { echo "MUTATION_REPORTS: no such directory: $(MUTATION_REPORTS)"; exit 1; }
 	$(MEASURE_COVERAGE)
 	$(QA) coverage -update $(COVERAGE_ARGS)
-	$(QA) mutation -reports "$$(cd "$(MUTATION_REPORTS)" && pwd)" -margin $(MUTATION_MARGIN) -baseline "$(CURDIR)/.github/quality/mutation.txt" $(REPORT_ARGS)
+	$(QA) mutation -reports "$$(cd "$(MUTATION_REPORTS)" && pwd)" -sha "$$(git rev-parse HEAD)" \
+		$(if $(MUTATION_HISTORY),-history "$(abspath $(MUTATION_HISTORY))") -confirm $(MUTATION_CONFIRM) \
+		-margin $(MUTATION_MARGIN) -baseline "$(CURDIR)/.github/quality/mutation.txt" $(REPORT_ARGS)
 
 bench-compare: ## Compare the benchmarks with BASE (default main) against .github/quality/bench.txt
 	QA_REPORT="$(if $(QA_REPORT),$(abspath $(QA_REPORT)))" bash scripts/bench-compare.sh "$(BASE)"

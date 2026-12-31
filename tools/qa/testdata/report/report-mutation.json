@@ -8,12 +8,12 @@
   "items": [
     {
       "package": "crs",
-      "reason": "no_report",
-      "expected": "mutation-crs.json",
-      "actual": "floors unchanged"
+      "reason": "unconfirmed",
+      "expected": "3 comparable measurements",
+      "actual": "1 of 3 comparable measurements (run 52278622460: no metadata; run 50775468850: no metadata; run 49359414819: no metadata), floors unchanged"
     }
   ],
-  "reproduce": "make ratchet MUTATION_REPORTS=DIR MUTATION_MARGIN=0",
+  "reproduce": "make ratchet MUTATION_REPORTS=DIR MUTATION_HISTORY=DIR MUTATION_MARGIN=N",
   "artifacts": [],
   "complete": true
 }
