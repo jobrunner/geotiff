@@ -20,9 +20,10 @@
 #     and are validated (digits, lowercase hex) before use.
 #
 # The job select lists the head commits to evaluate without secrets; the
-# job evaluate runs once per head commit. Every failure or cancellation
-# after the check run was created or taken over completes it with the
-# conclusion failure ("evaluator error", "evaluator cancelled").
+# job evaluate runs once per head commit and keeps one merge-gate check
+# run per head commit. Every failure or cancellation after the check run
+# was found or created completes it with the conclusion failure
+# ("evaluator error", "evaluator cancelled").
 name: Merge Gate
 
 on:
@@ -281,11 +282,15 @@ jobs:
             echo "head=${HEAD_SHA}"
           } >> "$GITHUB_OUTPUT"
 
-      # An earlier run may have left the check run in_progress because a
-      # required check was pending; it is taken over. Otherwise a new check
-      # run is created. Runs for the same head commit do not overlap, see
-      # concurrency.
-      - name: Create or take over the check run
+      # A head commit has one merge-gate check run. The newest check run of
+      # the controller app on the head commit is reopened (in_progress) and
+      # updated with the result below; the response must confirm the
+      # reopening. A new check run is created only if there is none or the
+      # existing one does not report in_progress after the update. If this
+      # step fails after an existing check run was found, the job completes
+      # that check run as an evaluator error (output prior). Runs for the
+      # same head commit do not overlap, see concurrency.
+      - name: Create or reopen the check run
         id: check
         if: steps.pr.outputs.mode == 'evaluate' || steps.pr.outputs.mode == 'ambiguous'
         env:
@@ -295,12 +300,31 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          shopt -s inherit_errexit
           if ! [[ "$HEAD_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || ! [[ "$CONTROLLER_APP_ID" =~ ^[1-9][0-9]*$ ]]; then
             echo "::error::invalid head commit or app id"
             exit 1
           fi
           id=$(gh api --paginate --slurp "repos/${REPO}/commits/${HEAD_SHA}/check-runs?check_name=merge-gate&app_id=${CONTROLLER_APP_ID}&filter=all&per_page=100" |
-            jq -r '[.[].check_runs[]] | sort_by(.started_at, .id) | last | select(. != null and .status != "completed") | .id')
+            jq -r --arg h "$HEAD_SHA" --argjson app "$CONTROLLER_APP_ID" \
+              '[.[].check_runs[] | select(.name == "merge-gate" and .head_sha == $h and .app.id == $app)] | sort_by(.started_at, .id) | last | select(. != null) | .id')
+          if [ -n "$id" ]; then
+            if ! [[ "$id" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::check run id is not a positive integer"
+              exit 1
+            fi
+            echo "prior=${id}" >> "$GITHUB_OUTPUT"
+            jq -n \
+              --arg url "$RUN_URL" \
+              '{status: "in_progress", details_url: $url, output: {title: "Evaluating the required checks", summary: "The merge gate is evaluating this head commit."}}' \
+              > "$RUNNER_TEMP/check-reopen.json"
+            got=$(gh api -X PATCH "repos/${REPO}/check-runs/${id}" --input "$RUNNER_TEMP/check-reopen.json" \
+              --jq '[.id, .status, (.conclusion // "none")] | @tsv') || got=""
+            if [ "$got" != "${id}"$'\t'"in_progress"$'\t'"none" ]; then
+              echo "::warning::Check run ${id} could not be reopened; a new check run is created."
+              id=""
+            fi
+          fi
           if [ -z "$id" ]; then
             id=$(gh api -X POST "repos/${REPO}/check-runs" \
               -f name=merge-gate \
@@ -425,7 +449,8 @@ jobs:
           cat "$dir/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       # pending leaves the check run in_progress with the current summary;
-      # the run after the next completed workflow decides again.
+      # the next evaluation decides again. The response must report the
+      # state that was set.
       - name: Update the check run
         if: steps.pr.outputs.mode == 'evaluate'
         env:
@@ -459,18 +484,34 @@ jobs:
              else {status: "completed", conclusion: $conclusion, output: {title: $title, summary: $summary}}
              end' \
             > "$dir/check.json"
-          gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$dir/check.json" --silent
+          if [ "$CONCLUSION" = "pending" ]; then
+            want="in_progress"$'\t'"none"
+          else
+            want="completed"$'\t'"${CONCLUSION}"
+          fi
+          got=$(gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$dir/check.json" \
+            --jq '[.status, (.conclusion // "none")] | @tsv')
+          if [ "$got" != "$want" ]; then
+            echo "::error::check run ${CHECK_ID} does not report the state that was set"
+            exit 1
+          fi
 
+      # id is the check run in use; prior is an existing check run found
+      # before the step that creates or reopens the check run failed.
       - name: Complete the check run after an error
-        if: (failure() || cancelled()) && steps.check.outputs.id != ''
+        if: (failure() || cancelled()) && (steps.check.outputs.id != '' || steps.check.outputs.prior != '')
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
-          CHECK_ID: ${{ steps.check.outputs.id }}
+          CHECK_ID: ${{ steps.check.outputs.id || steps.check.outputs.prior }}
           JOB_STATUS: ${{ job.status }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          if ! [[ "$CHECK_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::invalid check run id"
+            exit 1
+          fi
           if [ "$JOB_STATUS" = "cancelled" ]; then
             title="evaluator cancelled"
             summary="The merge gate evaluation was cancelled. The log is in ${RUN_URL}."
