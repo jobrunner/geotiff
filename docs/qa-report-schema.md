@@ -48,7 +48,7 @@ Schema version 1 has the following fields. All of them are always present.
 | `items` | array | The findings, see [Items](#items). Empty when there is nothing to report. |
 | `reproduce` | string | A command that repeats the gate in a local checkout, or empty when the gate needs data that only the CI run has, such as API responses. |
 | `artifacts` | array of strings | File names of raw data the gate read or wrote, uploaded next to the report where CI keeps them. |
-| `complete` | boolean | `false` when the report is shortened (see [Limits](#limits)) or the gate stopped with an error. |
+| `complete` | boolean | `false` when the report is shortened (see [Limits](#limits)), the gate stopped with an error or, for `mutation`, a measurement of the current run is missing or unusable. |
 
 ### Items
 
@@ -91,6 +91,7 @@ carries the category that a failure of the same gate would have.
 | Gate | Category |
 |---|---|
 | `coverage`, `bench`, `mutation`, `listed`, `select` | `quality_regression` |
+| `mutation` with a missing or unusable measurement of the current run | `infrastructure` |
 | `policy`, `ruleset`, `breaking` | `policy` |
 | `mergegate` | `policy`; `infrastructure` when the gate fails only because completed runs lack an expected job |
 | `report` | `infrastructure` |
@@ -106,7 +107,7 @@ command of qa writes them yet.
 |---|---|
 | `coverage` | `below_baseline`, `not_measured`, `missing_from_baseline`, `no_tests` |
 | `bench` | `allocs_increased`, `bytes_increased`, `time_increased` |
-| `mutation` | `no_report`, `invalid_report` (the floors of the package stay unchanged; the status stays `passed`) |
+| `mutation` | `no_report`, `no_metadata`, `invalid_metadata`, `invalid_report`, `incomplete`, `wrong_sha` (the measurement of the current run does not count) and `unconfirmed` (fewer comparable measurements than required). The floors of the package stay unchanged; the status stays `passed`. |
 | `listed` | `floors_missing` |
 | `policy` | the reason of each finding that needs an approval, as in the policy report: `control_surface_changed`, `floor_lowered`, `exception_added` and others |
 | `mergegate` | `check_failed`, `check_pending`, `job_missing` |
@@ -115,8 +116,18 @@ command of qa writes them yet.
 | `report` | `report_missing`, `report_invalid` |
 | any | `evaluation_error`, `report_rejected` |
 
-`mutation` is the ratchet of the mutation floors after a full run. The
-mutation gate of a pull request runs gremlins through
+`mutation` is the ratchet of the mutation floors after a full run. It
+raises a floor only to the minimum of `-confirm` comparable measurements
+(three in CI): the measurement of the current run, which must name the
+commit `-sha`, and the newest comparable ones of the earlier full runs in
+`-history`. A measurement is comparable when its metadata file marks it
+complete, names the head commit of its run and has the `config_sha256` of
+the current measurement; `.github/quality/mutation.txt` explains the
+hash. A missing or unusable measurement of the current run is an
+infrastructure failure: the report has the category `infrastructure` and
+`complete` is `false`. Earlier runs that do not count, for example
+because their reports predate the metadata, only lead to `unconfirmed`.
+The mutation gate of a pull request runs gremlins through
 `scripts/mutation.sh` and writes no report.
 
 ## Secrets
@@ -194,7 +205,7 @@ Besides the reports, CI keeps the raw data as artifacts:
 | `coverage-profile` | `coverage.out` of the job `coverage`. |
 | `bench-results` | `bench-base.txt` and `bench-head.txt` of the job `bench`. |
 | `mutation-selection` | `selection.json` of the job `select`. |
-| `mutation-pr-<package>`, `mutation-<package>` | The gremlins reports and logs. |
+| `mutation-pr-<package>`, `mutation-<package>` | The gremlins reports and logs, and `mutation-<package>.meta.json` with `package`, `commit_sha`, `gremlins_version`, `config_sha256`, `complete` and `category` of the measurement. The reports of full runs are kept for 90 days, since the ratchet of later runs reads them. |
 | `policy-report` | The policy report with all findings. |
 
 ## Example

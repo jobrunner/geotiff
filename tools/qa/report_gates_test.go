@@ -129,14 +129,17 @@ func TestMutationReport(t *testing.T) {
 	dir := t.TempDir()
 	f := writeFiles(t, dir, "mutation.txt", "codec 82 58\n")
 	rp := filepath.Join(dir, "report.json")
-	if err := runMutation([]string{"-baseline", f[0], "-reports", t.TempDir(), "-margin", "0", "-report", rp, "-commit", testSHA}); err != nil {
+	if err := runMutation([]string{"-baseline", f[0], "-reports", t.TempDir(), "-sha", testSHA, "-margin", "0", "-report", rp, "-commit", testSHA}); err != nil {
 		t.Fatal(err)
 	}
-	r := wantReport(t, rp, "mutation", statusPassed, categoryQualityRegression)
-	if len(r.Items) != 1 || r.Items[0] != (Item{Package: "codec", Reason: "no_report", Expected: "mutation-codec.json", Actual: "floors unchanged"}) {
-		t.Errorf("items %+v", r.Items)
+	// A missing measurement of the current run is an infrastructure
+	// failure: the gate passes, its report is incomplete.
+	r := wantReport(t, rp, "mutation", statusPassed, categoryInfrastructure)
+	want := Item{Package: "codec", Reason: "no_report", Expected: "a complete measurement of " + testSHA + " in mutation-codec.json", Actual: "no report, floors unchanged"}
+	if r.Complete || len(r.Items) != 1 || r.Items[0] != want {
+		t.Errorf("complete %v, items %+v", r.Complete, r.Items)
 	}
-	if err := runMutation([]string{"-baseline", f[0], "-reports", t.TempDir(), "-report", rp, "-commit", testSHA}); err == nil {
+	if err := runMutation([]string{"-baseline", f[0], "-reports", t.TempDir(), "-sha", testSHA, "-report", rp, "-commit", testSHA}); err == nil {
 		t.Fatal("missing margin accepted")
 	}
 	wantReport(t, rp, "mutation", statusError, categoryInfrastructure)

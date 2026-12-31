@@ -225,6 +225,8 @@ type gateReport struct {
 	path, commit string
 	rep          Report
 	truncated    bool
+	// partial marks a report whose gate read incomplete input.
+	partial bool
 }
 
 // newGateReport starts the report of gate. category is the category of a
@@ -257,6 +259,10 @@ func (g *gateReport) parse(fs *flag.FlagSet, args []string) error {
 func (g *gateReport) enabled() bool { return g.path != "" }
 
 func (g *gateReport) setCategory(c string) { g.rep.Category = c }
+
+// incomplete marks the report as not complete: the gate evaluated, but an
+// input it needed was missing or unusable.
+func (g *gateReport) incomplete() { g.partial = true }
 
 // artifact records the base names of files the gate read or wrote. Call it
 // only once a file was read or written; empty names and "." are skipped.
@@ -307,7 +313,7 @@ func (g *gateReport) finish(err error) error {
 	r.SchemaVersion = reportSchemaVersion
 	r.CommitSHA = g.commit
 	r.ToolVersion = toolVersion()
-	r.Complete = !g.truncated
+	r.Complete = !g.truncated && !g.partial
 	switch {
 	case err == nil:
 		r.Status = statusPassed

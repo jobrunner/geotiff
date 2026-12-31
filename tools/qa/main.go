@@ -4,7 +4,7 @@
 //
 //	qa breaking < messages
 //	qa coverage -profile coverage.out -baseline .github/quality/coverage.txt [-update]
-//	qa mutation -baseline .github/quality/mutation.txt -reports DIR -margin N
+//	qa mutation -baseline .github/quality/mutation.txt -reports DIR -sha SHA [-history DIR] [-confirm 3] -margin N
 //	qa listed -baseline .github/quality/mutation.txt -packages "$(go list ./...)"
 //	qa select -changes FILE [-rules .github/quality/mutation-select.txt] [-baseline .github/quality/mutation.txt] [-module DIR] -out FILE
 //	qa policy -base SHA -head SHA -changes FILE -surfaces FILE -authorizers FILE -reviews FILE -out FILE [-repo DIR]
