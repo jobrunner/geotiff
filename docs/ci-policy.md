@@ -335,8 +335,8 @@ commit is evaluated if:
   the gate pending; skipping would keep the earlier result.
 
 Otherwise the job logs the workflows it waits for and selects nothing. If
-the pre-check fails, for example on an API error, the head commit is
-evaluated. The pre-check only decides when to evaluate; `qa mergegate`
+the pre-check fails, for example on an API error or because the sparse
+checkout failed, the head commit is evaluated. The pre-check only decides when to evaluate; `qa mergegate`
 decides the result. `workflow_dispatch` and the `Policy` run after a
 review always evaluate.
 

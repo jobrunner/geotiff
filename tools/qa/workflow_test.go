@@ -401,6 +401,9 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 			"actions: read", "checks: read", "contents: read", "pull-requests: read",
 			"sparse-checkout: |\n            .github/policy/required-checks.txt\n            tools/qa/mergegate-precheck.jq\n",
 			"sparse-checkout-cone-mode: false",
+			// A failed checkout leaves the files missing; the pre-check
+			// then fails and the head commit is evaluated.
+			"continue-on-error: true",
 		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("merge-gate.yml: job select lacks %q", want)

@@ -75,8 +75,11 @@ jobs:
       heads: ${{ steps.select.outputs.heads }}
     steps:
       # The expectations and the pre-check come from main, like the
-      # evaluator in the job evaluate.
+      # evaluator in the job evaluate. A failed checkout does not fail the
+      # job: the files are then missing, the pre-check fails and the head
+      # commit is evaluated.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
         with:
           ref: main
           persist-credentials: false
@@ -154,6 +157,12 @@ jobs:
               if [ "$RUN_NAME" = "Policy" ] && [ "$RUN_EVENT" = "workflow_run" ]; then
                 heads=$(gh api --paginate --slurp "repos/${REPO}/pulls?state=open&base=main&per_page=100" |
                   jq -r '[.[][] | select(.state == "open" and .base.ref == "main") | .head.sha] | unique | .[]')
+              # A pull request whose head commit equals the head commit of
+              # main is not evaluated by such a run. The ruleset allows only
+              # merge commits, and the check rebased rejects merge commits
+              # in the branch, so main never moves to the head commit of an
+              # open pull request. If the case arose, the pull request would
+              # have no merge-gate check and could not merge (fail closed).
               elif [ "$RUN_HEAD" = "$main" ]; then
                 echo "The run is at the head commit of main and does not follow a review; nothing to evaluate."
               else
