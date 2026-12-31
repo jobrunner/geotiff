@@ -132,6 +132,55 @@ that a pull request cannot smuggle in a setting the evaluator ignores. A
 change of the format of a quality file therefore takes two pull requests:
 first the evaluator (`tools/qa`), then the file.
 
+### Diff mutation
+
+The floors in `mutation.txt` apply to whole packages, so a pull request can
+add untested code as long as the package stays above its floors. The
+diff mutation gate (CI-003) closes this gap. Each package job of
+`mutation.yml` in a pull request runs gremlins once through
+`scripts/mutation.sh`, which checks the floors, and then
+`qa mutation-diff`, which filters the same gremlins report against the
+diff between the base revision of the pull request and the checked-out
+head. There is no second run on the base: both checks read one
+measurement made with one method.
+
+A line of the head is changed when the line diff of `qa policy` (longest
+common subsequence) does not keep it, that is when the pull request adds
+or edits it. Every line of a new file is changed; a file that the pull
+request does not touch has no changed lines, and code that only shifts
+because lines above it were added or removed keeps its lines. On a changed
+line:
+
+| Mutant status | Result |
+|---|---|
+| `LIVED`, `NOT COVERED` | Violation; the job fails. |
+| `TIMED OUT`, `NOT VIABLE`, `SKIPPED` | Reported, not blocking. |
+| `KILLED` | Not reported. |
+| Listed in the equivalents file | Reported as `equivalent`, not blocking. |
+
+Mutants on unchanged lines are left to the floors. A missing or invalid
+gremlins report is an infrastructure error (exit status 2), never a kill.
+The job fails if either check fails, and the log shows both results. The
+gremlins option `--diff` is not used: it marks the mutants of a new,
+untested function as `SKIPPED`.
+
+A mutant is identified by its file relative to the module root, its
+mutator type, the text of its line (trimmed, inner white space collapsed)
+and its ordinal among the mutants of the file with the same type and text.
+The identity does not contain the line number, so an entry stays valid
+when code above it moves. A block that changes its order relative to
+other code, such as a function moved below another, counts as changed
+where the line diff does not keep it.
+
+`.github/quality/mutation-equivalent.txt` lists mutants that no test can
+kill, one tab-separated entry per line: file, mutator type, ordinal, line
+text and reason. `qa mutation-diff` prints the entry for each violation.
+An entry that matches no mutant of its package is reported as stale and
+does not block. The package job reads the file from the checkout of the
+pull request, so a pull request can add an entry; the file is a control
+surface of kind `policy`, and every change to it needs an approval
+(see [Approval path](#approval-path)).
+
 ### Fixtures
 
 A file of kind `fixtures` may be added. Changing or deleting one yields

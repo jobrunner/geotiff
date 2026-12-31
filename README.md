@@ -371,7 +371,9 @@ repeated measurements on the CI runner:
 - Coverage: the statement coverage of every package must not fall below its
   floor in `coverage.txt`.
 - Mutation testing: test efficacy and mutator coverage of every changed
-  package must not fall below the floors in `mutation.txt`.
+  package must not fall below the floors in `mutation.txt`, and no mutant
+  may survive or stay uncovered on a line the pull request adds or changes,
+  unless `mutation-equivalent.txt` lists it as equivalent.
 - API compatibility: an incompatible change of the exported API since the
   latest release requires a commit marked as a breaking change.
 - Benchmarks: the benchmarks of the pull request and of its base run in turns
