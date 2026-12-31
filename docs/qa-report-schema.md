@@ -76,8 +76,12 @@ them before rendering.
 |---|---|---|
 | `passed` | 0 | The gate passed. |
 | `failed` | 1 | The gate was violated. |
-| `error` | 2 | The gate could not be evaluated, for example because an input file is missing or malformed. The items hold one entry with the reason `evaluation_error` and the message. |
+| `error` | 2 | The gate could not be evaluated, for example because an input file is missing or malformed, or its report was rejected. The items hold one entry with the reason `evaluation_error` or `report_rejected` and the message. |
 | `pending` | 3 | Only `mergegate`: a required check has not completed yet. |
+
+If the report cannot be written, for example because its directory does
+not exist, qa exits with status 2 whatever the result of the gate; the
+error message names that result.
 
 ### Category
 
@@ -124,7 +128,9 @@ access token (`github_pat_`), the start of a PEM block (`-----BEGIN`) or a
 JSON Web Token (`eyJ<header>.eyJ<payload>.`) is not written. qa writes
 an error report of the category `security` with the reason
 `report_rejected` in its place, which does not repeat the text, and exits
-with status 2. `qa report check` rejects such files as well.
+with status 2; the error message names the result of the gate.
+`qa report check` also scans the decoded text, so a secret behind JSON
+escapes such as `\u0067hp_` is rejected as well.
 
 ## Limits
 
@@ -135,10 +141,13 @@ artifacts and in the log of the run.
 
 ## Missing reports
 
-Each CI job that runs a gate uploads its report as the artifact
+The CI jobs in the table below upload their report as the artifact
 `qa-report-<gate>` with `if: always()` and `if-no-files-found: error`, so a
 job that ends without a report fails. The merge gate runs once per head
-commit and names its artifact `qa-report-mergegate-<head>`.
+commit and names its artifact `qa-report-mergegate-<head>`. `listed` and
+`breaking` can write reports, but CI does not upload them: `listed` runs
+before `select` in the same job, and `breaking` runs inside
+`scripts/apicheck.sh`.
 
 | Gate | Workflow | Job |
 |---|---|---|
@@ -152,7 +161,9 @@ commit and names its artifact `qa-report-mergegate-<head>`.
 
 In `policy.yml` and `merge-gate.yml` the upload is the last step of the
 job and runs only when the job evaluated a head commit, so that a failed
-upload cannot change the check run.
+upload cannot change the check run. In the jobs `select`, `ratchet` and
+`drift` it is the last step as well; in `coverage` and `bench` it comes
+just before the gate file tripwire, which stays last.
 
 `qa report check` searches a directory tree for files named
 `report-<gate>.json`, validates each one and fails with status 1 when an
