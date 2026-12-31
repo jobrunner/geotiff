@@ -45,10 +45,15 @@ func TestPolicyWorkflowInvariants(t *testing.T) {
 			t.Errorf("policy.yml: %q is missing", want)
 		}
 	}
-	// Runs for the same head commit cancel each other, whichever event
-	// started them.
+	// Runs for the same head commit run one after another, whichever
+	// event started them. A running evaluation is not cancelled: a
+	// cancelled job would complete the check run as "evaluator cancelled"
+	// and turn the status of the pull request red.
 	if !strings.Contains(policy, "group: policy-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}") {
 		t.Error("policy.yml: the concurrency group is not the head commit")
+	}
+	if !strings.Contains(policy, "cancel-in-progress: false") || strings.Contains(policy, "cancel-in-progress: true") {
+		t.Error("policy.yml: cancel-in-progress is not false")
 	}
 	if strings.Contains(policy, "ref: ${{ github.event.pull_request.head") {
 		t.Error("policy.yml: a ref points to the pull request head")
