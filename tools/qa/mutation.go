@@ -61,8 +61,8 @@ type MutationMeta struct {
 	CommitSHA       string `json:"commit_sha"`
 	GremlinsVersion string `json:"gremlins_version"`
 	// ConfigSHA256 identifies the measurement method: scripts/mutation.sh,
-	// the generated gremlins configuration, go version and the gremlins
-	// version.
+	// the gremlins version, the Go release without the patch version and
+	// the gremlins flags and memory limit, not the floors.
 	ConfigSHA256 string `json:"config_sha256"`
 	// Complete is true when gremlins finished and wrote a valid report,
 	// whether the package passed its floors or not.

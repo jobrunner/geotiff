@@ -13,10 +13,11 @@
 # runs. A measurement is comparable when its mutation-<package>.meta.json
 # (scripts/mutation.sh) marks it complete, names the head commit of its
 # run and has the config_sha256 of the current measurement. The hash
-# covers scripts/mutation.sh, the generated configuration with the floors
-# of the package, go version and the gremlins version, so a raise or a
-# change of the method starts the count anew. Reports without metadata
-# never count. Lowering a floor is a deliberate change of this file, with
+# covers the measurement method only: scripts/mutation.sh, the gremlins
+# version, the Go release without the patch version and the gremlins
+# flags and memory limit. A change of the method starts the count anew;
+# the floors and Go patch releases do not. Reports without metadata never
+# count. Lowering a floor is a deliberate change of this file, with
 # the reason in the commit message.
 #
 # Calibration (2026-12-01, gremlins v0.6.0, ubuntu-latest): three full runs
