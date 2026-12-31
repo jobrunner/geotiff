@@ -47,6 +47,9 @@ check `policy` enforces it on the pull request. Failing here would make
 every legitimate change of a control surface fail locally. An error of
 `qa policy` itself fails `check-fast`.
 
+Measured run times of these targets and of the CI jobs are recorded in
+[docs/ci-timings.md](docs/ci-timings.md).
+
 ## Commit messages
 
 Commit messages follow [Conventional Commits](https://www.conventionalcommits.org):
