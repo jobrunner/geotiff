@@ -562,6 +562,7 @@ func TestReportUploads(t *testing.T) {
 		{"ci.yml", "coverage", "coverage", []string{`make coverage QA_REPORT="$PWD/report-coverage.json"`}, "if: always()", "path: report-coverage.json", false},
 		{"bench.yml", "bench", "bench", []string{`QA_REPORT="$PWD/report-bench.json"`}, "if: always()", "path: report-bench.json", false},
 		{"mutation.yml", "select", "select", []string{`-report "$PWD/report-select.json"`, `-commit "$commit"`}, "if: always()", "path: report-select.json", true},
+		{"mutation.yml", "pr", "mutdiff", []string{`-report "$PWD/report-mutdiff.json"`, `-commit "$head"`}, "if: always()", "path: report-mutdiff.json", true},
 		{"mutation.yml", "ratchet", "mutation", []string{`QA_REPORT="$PWD/report-mutation.json"`}, "if: always()", "path: report-mutation.json", true},
 		{"policy.yml", "evaluate", "policy", []string{`-report "$dir/report-policy.json"`, `-commit "$HEAD_SHA"`}, "if: always() && steps.pr.outputs.mode == 'evaluate'", "path: ${{ runner.temp }}/policy/report-policy.json", true},
 		{"merge-gate.yml", "evaluate", "mergegate", []string{`-report "$dir/report-mergegate.json"`, `-commit "$HEAD_SHA"`}, "if: always() && steps.pr.outputs.mode == 'evaluate'", "path: ${{ runner.temp }}/merge-gate/report-mergegate.json", true},

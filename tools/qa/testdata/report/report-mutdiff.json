@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "gate": "mutdiff",
+  "status": "failed",
+  "category": "quality_regression",
+  "commit_sha": "3f786850e387550fdab836ed7e6dc881de23001b",
+  "tool_version": "devel go1.26.0",
+  "items": [
+    {
+      "package": "internal/ccitt",
+      "file": "internal/ccitt/ccitt.go",
+      "line": 910,
+      "name": "CONDITIONALS_BOUNDARY",
+      "reason": "mutant_not_covered",
+      "expected": "KILLED",
+      "actual": "NOT COVERED at column 7, ordinal 1: if n > limit {"
+    }
+  ],
+  "reproduce": "scripts/mutation.sh internal/ccitt && go -C tools/qa run . mutation-diff -mutants \"$PWD/mutation-internal-ccitt.json\" -package internal/ccitt -base 9d07b9c0000000000000000000000000000000aa -head 3f786850e387550fdab836ed7e6dc881de23001b -repo \"$PWD\"",
+  "artifacts": [
+    "mutation-internal-ccitt.json"
+  ],
+  "complete": true
+}

@@ -6,6 +6,8 @@
 #   - Pull requests: the packages that the changed paths select (tests,
 #     fixtures and QA config included, see .github/quality/mutation-select.txt),
 #     one matrix job each; "gremlins (changed packages)" is the aggregate.
+#     Each job also fails when a mutant survives on a line the pull request
+#     adds or changes (qa mutation-diff, .github/quality/mutation-equivalent.txt).
 #   - Manual runs and the weekly schedule: every package, in parallel. The
 #     schedule is skipped while the repository is private, because a full run
 #     takes a few hours of runner time.
@@ -120,8 +122,11 @@ jobs:
       matrix:
         package: ${{ fromJSON(needs.select.outputs.list) }}
     steps:
+      # The merge commit and its first parent: qa mutation-diff reads the
+      # files of both.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Set up Go
@@ -145,6 +150,41 @@ jobs:
           [ "$PKG" = "." ] && name=root
           echo "name=$name" >> "$GITHUB_OUTPUT"
 
+      # Diff mutation (CI-003): a mutant that survives (LIVED) or that no
+      # test reaches (NOT COVERED) on a line the pull request adds or
+      # changes fails the job, whatever the floors say. It also runs when
+      # the floor check above failed, so the log shows both results; a
+      # missing report is an infrastructure error. qa reads the equivalents
+      # file with git at the head and at the base. The head copy belongs to
+      # the pull request, but the file is a control surface of kind policy,
+      # so every change to it needs an approval, and only an entry that the
+      # pull request adds or changes exempts a mutant on a changed line. The
+      # base is the first parent of the checked-out merge commit, the commit
+      # of main it was merged onto, as in bench.yml: later commits on main
+      # never appear as changed lines.
+      - name: Check the mutants on changed lines
+        if: ${{ !cancelled() }}
+        env:
+          PKG: ${{ matrix.package }}
+          NAME: ${{ steps.name.outputs.name }}
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD)
+          base=$(git rev-parse HEAD^1)
+          if ! [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the first parent of HEAD is not a commit id: $base"
+            exit 1
+          fi
+          go -C tools/qa run . mutation-diff \
+            -mutants "$PWD/mutation-${NAME}.json" \
+            -package "$PKG" \
+            -base "$base" \
+            -head "$head" \
+            -repo "$PWD" \
+            -equivalent .github/quality/mutation-equivalent.txt \
+            -report "$PWD/report-mutdiff.json" \
+            -commit "$head"
+
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -152,6 +192,16 @@ jobs:
           name: mutation-pr-${{ steps.name.outputs.name }}
           path: mutation-*
           if-no-files-found: ignore
+
+      # The gate report (docs/qa-report-schema.md), uploaded last, also when
+      # an earlier step failed.
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-mutdiff-${{ steps.name.outputs.name }}
+          path: report-mutdiff.json
+          if-no-files-found: error
 
   # The required status check. It passes when the selection succeeded and
   # either every matrix job passed or nothing was selected; a skipped,
