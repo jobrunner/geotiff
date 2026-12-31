@@ -204,8 +204,10 @@ func allocs(s Sample) float64  { return s.AllocsPerOp }
 // not rise by more than BytesTolerancePct (medians). ns/op is checked by
 // TimeMethod (see BenchConfig) and fails only with TimeBlocking; with
 // "tolerance", it fails when the median rises by more than
-// TimeTolerancePct. Excluded benchmarks, benchmarks whose workload changed
-// and benchmarks present on one side only are reported, never failed. The error reports too few rounds for
+// TimeTolerancePct. A benchmark of the base that is missing from the head
+// fails unless it is excluded, whatever TimeBlocking says. Excluded
+// benchmarks, benchmarks whose workload changed and new benchmarks are
+// reported, never failed. The error reports too few rounds for
 // the significance test (only while TimeBlocking is set) and a base median
 // of ns/op that is not positive.
 func compareBench(base, head map[string][]Sample, cfg BenchConfig) (report string, failures []string, err error) {
@@ -249,8 +251,16 @@ func benchFailures(base, head map[string][]Sample, cfg BenchConfig) (report stri
 		case len(bs) == 0:
 			fmt.Fprintf(&b, "| %s | new | | | | |\n", n)
 			continue
+		case len(hs) == 0 && slices.Contains(cfg.Exclude, n):
+			fmt.Fprintf(&b, "| %s | removed (excluded) | | | | |\n", n)
+			continue
 		case len(hs) == 0:
+			// A benchmark that the head no longer runs, whether deleted,
+			// renamed, moved or excluded by a build constraint, would
+			// otherwise leave the gate unnoticed.
 			fmt.Fprintf(&b, "| %s | removed | | | | |\n", n)
+			failures = append(failures, failure{fmt.Sprintf("%s: removed (add an approved exclude entry to .github/quality/bench.txt)", n),
+				Item{Name: n, Reason: "removed", Expected: "the benchmark in the head results; to drop it, add an approved exclude entry to .github/quality/bench.txt", Actual: "missing from the head results"}})
 			continue
 		}
 		bt, ht := median(bs, ns), median(hs, ns)

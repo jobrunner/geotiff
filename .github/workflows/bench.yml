@@ -1,7 +1,9 @@
 # Benchmark gate for pull requests: scripts/bench-compare.sh runs the
 # benchmarks of the base commit and of the pull request in turns on the same
 # runner and compares them against the tolerances in
-# .github/quality/bench.txt. A rise of allocs/op always fails; B/op fails
+# .github/quality/bench.txt. A benchmark of the base that the pull request
+# no longer runs fails unless bench.txt excludes it, an exclusion that needs
+# an approval. A rise of allocs/op always fails; B/op fails
 # above its tolerance; ns/op fails only when time-blocking is true there,
 # with time-method mann-whitney when the rise is significant after the Holm
 # adjustment and larger than the minimum effect. Absolute timings are never
