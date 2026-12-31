@@ -73,7 +73,7 @@ jobs:
 
       - name: Summary
         if: always()
-        run: grep -E '^(\||FAIL)' bench-report.txt >> "$GITHUB_STEP_SUMMARY" || true
+        run: grep -E '^(\||FAIL|WORKLOAD_CHANGED)' bench-report.txt >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Upload raw results
         if: always()

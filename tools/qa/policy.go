@@ -135,6 +135,11 @@ func EvaluatePolicy(changes []Change, read ReadFunc, mode ModeFunc, surfaces []S
 				out = append(out, Finding{Path: s.path, Kind: kind, Reason: "control_surface_changed", Detail: kind, NeedsAuth: true})
 			}
 		}
+		bf, err := benchWorkloadFindings(c, read, base, head)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, bf...)
 		if c.Status == 'D' {
 			continue
 		}

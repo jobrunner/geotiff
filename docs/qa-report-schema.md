@@ -107,7 +107,7 @@ command of qa writes them yet.
 | Gate | Reasons |
 |---|---|
 | `coverage` | `below_baseline`, `not_measured`, `missing_from_baseline`, `no_tests` |
-| `bench` | `allocs_increased`, `bytes_increased`, `time_increased` |
+| `bench` | `allocs_increased`, `bytes_increased`, `time_increased`; and `workload_changed` for a benchmark whose function body changed (`qa benchwork`), which is reported but not compared. A `workload_changed` item alone leaves the status `passed`. |
 | `mutation` | `no_report`, `no_metadata`, `invalid_metadata`, `invalid_report`, `incomplete`, `wrong_sha` (the measurement of the current run does not count) and `unconfirmed` (fewer comparable measurements than required). The floors of the package stay unchanged; the status stays `passed`. |
 | `mutdiff` | `mutant_lived` and `mutant_not_covered` (violations: the gate fails), `mutant_timed_out`, `mutant_not_viable` and `mutant_skipped` (not blocking), `equivalent` (listed by an entry that the pull request adds or changes) and `stale_equivalent` (an entry of the equivalents file matches no mutant; not blocking). `name` is the mutator type, `actual` the status, column, ordinal and line text of the mutant; a violation that an unchanged entry matches carries the note "re-approve the entry". |
 | `listed` | `floors_missing` |

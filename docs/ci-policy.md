@@ -231,6 +231,28 @@ before the line feed.
 Changes of `require` and `go` lines in `go.mod` need no approval unless they
 are directly next to a matching line.
 
+### Benchmark workloads
+
+The benchmark gate (`bench.yml`, `make bench-compare`) does not compare a
+benchmark whose function body differs between the base and the head:
+`qa benchwork` lists such benchmarks, and `qa bench -workload` reports
+them with the verdict `workload_changed` instead of failing them on time,
+B/op or allocs/op. They are also left out of the Holm family. Otherwise a
+pull request could hide a regression by changing the work a benchmark
+measures, so `qa policy` asks for a review instead.
+
+For every changed file ending in `_test.go`, `qa policy` compares the
+functions of the form `func BenchmarkXxx(b *testing.B)` in the base and
+the head. A benchmark whose body changed, or that was removed, yields
+`bench_workload_changed` (kind `benchmark`) and needs an approval. A
+renamed benchmark counts as removed and added. Comments, blank lines and
+indentation are ignored; `qa policy` and `qa benchwork` use the same
+comparison. A new benchmark needs no approval. A renamed or copied file
+is compared from its old path; files that `go` ignores (below `testdata`
+or a directory starting with `.` or `_`) and sources that do not parse
+are skipped, because they run no benchmark. A change of a helper function
+or of the data a benchmark reads is not detected.
+
 ### Symbolic links
 
 A file that is a symbolic link at the head yields `symlink_changed` and needs

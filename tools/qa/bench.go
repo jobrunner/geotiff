@@ -300,6 +300,18 @@ func benchFailures(base, head map[string][]Sample, cfg BenchConfig) (report stri
 	return b.String(), failures, nil
 }
 
+// workloadChangedBenchmarks returns the sorted benchmarks present on both
+// sides and not excluded whose verdict is workload_changed.
+func workloadChangedBenchmarks(base, head map[string][]Sample, cfg BenchConfig) []string {
+	var out []string
+	for _, n := range slices.Sorted(maps.Keys(base)) {
+		if len(head[n]) > 0 && !slices.Contains(cfg.Exclude, n) && workloadChanged(n, cfg.WorkloadChanged) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // readBenchConfig reads "key value" lines; "exclude" may repeat.
 func readBenchConfig(path string) (BenchConfig, error) {
 	f, err := os.Open(path) //nolint:gosec // G304: reading the configuration named on the command line is the purpose
@@ -426,6 +438,10 @@ func runBench(args []string) (err error) {
 		return err
 	}
 	fmt.Print(report)
+	for _, n := range workloadChangedBenchmarks(sides[0], sides[1], cfg) {
+		fmt.Println("WORKLOAD_CHANGED", n, "(reported, not compared)")
+		rep.add(Item{Name: n, Reason: verdictWorkload, Expected: "the same benchmark body on both sides", Actual: "the body of the benchmark function changed"})
+	}
 	for _, f := range fails {
 		fmt.Println("FAIL", f.msg)
 		rep.add(f.item)

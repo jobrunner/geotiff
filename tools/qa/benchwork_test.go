@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -209,10 +211,64 @@ func TestRunBenchWorkload(t *testing.T) {
 	}
 	work := dir + "/workload.txt"
 	os.WriteFile(work, []byte("example.org/p/BenchmarkX\n"), 0o644)
-	if err := runBench([]string{"-base", base, "-head", head, "-config", cfg, "-workload", work}); err != nil {
+	report := dir + "/report-bench.json"
+	if err := runBench([]string{"-base", base, "-head", head, "-config", cfg, "-workload", work, "-report", report, "-commit", strings.Repeat("a", 40)}); err != nil {
 		t.Errorf("error %v with the workload file", err)
+	}
+	data, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r Report
+	if err := json.Unmarshal(data, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Status != statusPassed || len(r.Items) != 1 || r.Items[0].Reason != "workload_changed" || r.Items[0].Name != "example.org/p/BenchmarkX" {
+		t.Errorf("report status %s, items %+v; want passed with one workload_changed item", r.Status, r.Items)
 	}
 	if err := runBench([]string{"-base", base, "-head", head, "-config", cfg, "-workload", dir + "/missing.txt"}); err == nil {
 		t.Error("no error for a missing workload file")
+	}
+}
+
+func TestBenchSourceBodiesTestingQualifier(t *testing.T) {
+	for _, tt := range []struct {
+		name, src string
+		want      []string
+	}{
+		{"plain", "package a\n\nimport \"testing\"\n\nfunc BenchmarkA(b *testing.B) {}\n", []string{"BenchmarkA"}},
+		{"alias", "package a\n\nimport tt \"testing\"\n\nfunc BenchmarkA(b *tt.B) {}\n", []string{"BenchmarkA"}},
+		{"dot", "package a\n\nimport . \"testing\"\n\nfunc BenchmarkA(b *B) {}\n", []string{"BenchmarkA"}},
+		// Another package's B, a lower-case suffix, a method and a missing
+		// import of testing are no benchmarks.
+		{"other", "package a\n\nimport (\n\t\"testing\"\n\tx \"example.org/x\"\n)\n\nvar _ testing.TB\n\nfunc BenchmarkA(b *x.B) {}\n", nil},
+		{"lower", "package a\n\nimport \"testing\"\n\nfunc Benchmarka(b *testing.B) {}\n", nil},
+		{"method", "package a\n\nimport \"testing\"\n\ntype T struct{}\n\nfunc (T) BenchmarkA(b *testing.B) {}\n", nil},
+		{"unimported", "package a\n\nfunc BenchmarkA(b *testing.B) {}\n", nil},
+	} {
+		got, err := benchSourceBodies(tt.name, []byte(tt.src))
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		if names := slices.Sorted(maps.Keys(got)); !slices.Equal(names, tt.want) {
+			t.Errorf("%s: benchmarks %q, want %q", tt.name, names, tt.want)
+		}
+	}
+}
+
+func TestDiffBenchSources(t *testing.T) {
+	changed, removed, err := diffBenchSources("a_test.go", []byte(benchBaseSrc), []byte(benchHeadSrc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(changed, []string{"BenchmarkChanged"}) || !slices.Equal(removed, []string{"BenchmarkOld"}) {
+		t.Errorf("changed %q, removed %q", changed, removed)
+	}
+	// A missing base has only new benchmarks; a missing head removes all.
+	if changed, removed, err := diffBenchSources("a_test.go", nil, []byte(benchHeadSrc)); err != nil || changed != nil || removed != nil {
+		t.Errorf("new file: changed %q, removed %q, error %v", changed, removed, err)
+	}
+	if _, removed, err := diffBenchSources("a_test.go", []byte(benchBaseSrc), nil); err != nil || len(removed) != 4 {
+		t.Errorf("deleted file: removed %q, error %v", removed, err)
 	}
 }

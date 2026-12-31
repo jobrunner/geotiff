@@ -28,10 +28,9 @@ import (
 // of the keys of parseBench without sub-benchmarks: import path, "/",
 // function name. Only functions present in both trees are compared: a
 // benchmark of one side only is new or removed, and a renamed benchmark is
-// both. The bodies are compared as printed by go/printer without comments
-// and blank lines, so that a change of comments or layout is no workload
-// change. A change outside the function body, for example of a helper or
-// of the test data it reads, is not detected.
+// both. The bodies are compared as normalised by benchSourceBodies. A
+// change outside the function body, for example of a helper or of the
+// test data it reads, is not detected.
 func changedWorkloads(base, head string) ([]string, error) {
 	b, err := benchBodies(base)
 	if err != nil {
@@ -41,13 +40,8 @@ func changedWorkloads(base, head string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []string
-	for _, n := range slices.Sorted(maps.Keys(h)) {
-		if old, ok := b[n]; ok && old != h[n] {
-			out = append(out, n)
-		}
-	}
-	return out, nil
+	changed, _ := diffBenchBodies(b, h)
+	return changed, nil
 }
 
 // benchBodies returns the normalised body of every benchmark function in
@@ -73,42 +67,104 @@ func benchBodies(dir string) (map[string]string, error) {
 			return nil, fmt.Errorf("go list in %s: %w", dir, err)
 		}
 		for _, name := range slices.Concat(lp.TestGoFiles, lp.XTestGoFiles) {
-			if err := addBenchBodies(out, lp.ImportPath, filepath.Join(lp.Dir, name)); err != nil {
+			path := filepath.Join(lp.Dir, name)
+			src, err := os.ReadFile(path) //nolint:gosec // G304: the test files of the module that go list names
+			if err != nil {
 				return nil, err
+			}
+			bodies, err := benchSourceBodies(path, src)
+			if err != nil {
+				return nil, err
+			}
+			for fn, body := range bodies {
+				out[lp.ImportPath+"/"+fn] = body
 			}
 		}
 	}
 	return out, nil
 }
 
-// addBenchBodies parses the test file path of the package pkg and adds the
-// bodies of its benchmark functions to bodies.
-func addBenchBodies(bodies map[string]string, pkg, path string) error {
+// benchSourceBodies parses the Go source src (name appears in error
+// messages) and returns the body of each of its benchmark functions, keyed
+// by function name. A body is printed by go/printer without comments and
+// normalised by normaliseBody, so that a change of comments or layout
+// leaves it unchanged. qa benchwork and qa policy share this comparison.
+func benchSourceBodies(name string, src []byte) (map[string]string, error) {
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+	f, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	testing := testingName(f)
+	out := map[string]string{}
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || !isBenchmark(fn) {
+		if !ok || !isBenchmark(fn, testing) {
 			continue
 		}
 		var b bytes.Buffer
 		if err := printer.Fprint(&b, fset, fn.Body); err != nil {
-			return fmt.Errorf("%s: %s: %w", path, fn.Name.Name, err)
+			return nil, fmt.Errorf("%s: %s: %w", name, fn.Name.Name, err)
 		}
-		bodies[pkg+"/"+fn.Name.Name] = normaliseBody(b.String())
+		out[fn.Name.Name] = normaliseBody(b.String())
 	}
-	return nil
+	return out, nil
+}
+
+// diffBenchBodies compares benchmark bodies keyed by name and returns the
+// sorted names present on both sides with different bodies and the sorted
+// names present in base only.
+func diffBenchBodies(base, head map[string]string) (changed, removed []string) {
+	for _, n := range slices.Sorted(maps.Keys(base)) {
+		h, ok := head[n]
+		switch {
+		case !ok:
+			removed = append(removed, n)
+		case h != base[n]:
+			changed = append(changed, n)
+		}
+	}
+	return changed, removed
+}
+
+// diffBenchSources is diffBenchBodies for two versions of one Go source
+// file; a nil source stands for a missing file without benchmarks.
+func diffBenchSources(name string, base, head []byte) (changed, removed []string, err error) {
+	var sides [2]map[string]string
+	for i, src := range [][]byte{base, head} {
+		if src == nil {
+			continue
+		}
+		if sides[i], err = benchSourceBodies(name, src); err != nil {
+			return nil, nil, err
+		}
+	}
+	changed, removed = diffBenchBodies(sides[0], sides[1])
+	return changed, removed, nil
+}
+
+// testingName returns the name under which the file f refers to the
+// package testing: "testing", its import alias, "." for a dot import, or
+// "" if f does not import it.
+func testingName(f *ast.File) string {
+	for _, imp := range f.Imports {
+		if imp.Path.Value != `"testing"` {
+			continue
+		}
+		if imp.Name != nil {
+			return imp.Name.Name
+		}
+		return "testing"
+	}
+	return ""
 }
 
 // isBenchmark reports whether fn has the form go test runs as a benchmark:
 // func BenchmarkXxx(b *testing.B), where Xxx does not start with a lower
-// case letter.
-func isBenchmark(fn *ast.FuncDecl) bool {
+// case letter and testing is the name testingName returns for the file.
+func isBenchmark(fn *ast.FuncDecl, testing string) bool {
 	rest, ok := strings.CutPrefix(fn.Name.Name, "Benchmark")
-	if !ok || fn.Recv != nil || fn.Body == nil {
+	if !ok || fn.Recv != nil || fn.Body == nil || testing == "" || testing == "_" {
 		return false
 	}
 	if r, _ := utf8.DecodeRuneInString(rest); rest != "" && unicode.IsLower(r) {
@@ -122,8 +178,16 @@ func isBenchmark(fn *ast.FuncDecl) bool {
 	if !ok {
 		return false
 	}
+	if testing == "." {
+		id, ok := star.X.(*ast.Ident)
+		return ok && id.Name == "B"
+	}
 	sel, ok := star.X.(*ast.SelectorExpr)
-	return ok && sel.Sel.Name == "B"
+	if !ok || sel.Sel.Name != "B" {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && pkg.Name == testing
 }
 
 // normaliseBody drops blank lines and the indentation of every line.
@@ -206,4 +270,64 @@ func runBenchWork(args []string) error {
 		return err
 	}
 	return os.WriteFile(*out, []byte(b.String()), 0o600)
+}
+
+// benchWorkloadFindings yields bench_workload_changed, which needs an
+// approval, for every benchmark function of a changed test file whose
+// body changed or that was removed, as compared by diffBenchSources. A
+// renamed benchmark counts as removed; a new benchmark needs no approval.
+// The benchmark gate does not compare a benchmark whose workload changed
+// (qa bench -workload), so the change is reviewed instead. A rename or
+// copy of the file compares the old path in the base with the new path in
+// the head. Files that go ignores (below testdata or a directory starting
+// with "." or "_") and sources that do not parse yield nothing: such code
+// runs no benchmark, and a test file that does not parse fails the build.
+func benchWorkloadFindings(c Change, read ReadFunc, base, head string) ([]Finding, error) {
+	if !strings.HasSuffix(c.Path, "_test.go") || goIgnored(c.Path) {
+		return nil, nil
+	}
+	basePath := c.Path
+	switch c.Status {
+	case 'A', 'C':
+		basePath = ""
+	case 'R':
+		basePath = c.OldPath
+		if !strings.HasSuffix(basePath, "_test.go") || goIgnored(basePath) {
+			basePath = ""
+		}
+	}
+	var b, h []byte
+	var err error
+	if basePath != "" {
+		if b, err = read(base, basePath); err != nil {
+			return nil, err
+		}
+	}
+	if c.Status != 'D' {
+		if h, err = read(head, c.Path); err != nil {
+			return nil, err
+		}
+	}
+	changed, removed, perr := diffBenchSources(c.Path, b, h)
+	if perr != nil {
+		// A source that does not parse runs no benchmark, see above.
+		changed, removed = nil, nil
+	}
+	var out []Finding
+	for _, n := range changed {
+		out = append(out, Finding{Path: c.Path, Kind: "benchmark", Reason: "bench_workload_changed", Detail: n + ": body changed", NeedsAuth: true})
+	}
+	for _, n := range removed {
+		out = append(out, Finding{Path: c.Path, Kind: "benchmark", Reason: "bench_workload_changed", Detail: n + ": removed", NeedsAuth: true})
+	}
+	return out, nil
+}
+
+// goIgnored reports whether go ignores the slash separated path p: a
+// directory on the way is named testdata or starts with "." or "_".
+func goIgnored(p string) bool {
+	segs := strings.Split(p, "/")
+	return slices.ContainsFunc(segs[:len(segs)-1], func(d string) bool {
+		return d == "testdata" || strings.HasPrefix(d, ".") || strings.HasPrefix(d, "_")
+	})
 }
