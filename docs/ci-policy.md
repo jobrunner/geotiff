@@ -422,16 +422,30 @@ runs of the head commit, the jobs of every run started by
 `qa mergegate` built from the `main` checkout. The head commit is not
 fetched.
 
-Each head commit has one check run `merge-gate`. An evaluation reopens
-the newest check run of `ci-controller-mihi` on the head commit
-(`in_progress`) and updates it with the result; it creates a new check
-run only if there is none or if the response does not confirm the
-reopening. The check run stays `in_progress` while the result is pending
-and is completed by a success or failure; the response must confirm the
-state set, otherwise the evaluation fails. If the evaluator fails or is
-cancelled after the check run was found or created, the check run is
-completed with the conclusion `failure` and the title `evaluator error`
-or `evaluator cancelled`. Evaluations of the same head commit run one
+An evaluation updates the newest check run `merge-gate` of
+`ci-controller-mihi` on the head commit. GitHub does not reopen a
+completed check run (on 2026-12-31 every evaluation reported that the
+check run could not be reopened), but it accepts a new conclusion and
+output for one. Therefore:
+
+- If there is no such check run, the evaluation creates one
+  (`in_progress`) before it evaluates.
+- If the newest check run is not completed, the evaluation keeps it
+  `in_progress` while the result is pending and completes it with a
+  success or failure.
+- If the newest check run is completed, a success or failure updates it
+  in place with the new conclusion and output. A pending result creates
+  a new check run `in_progress` next to it; GitHub and the pre-check use
+  the newest one.
+
+A head commit therefore usually has one check run `merge-gate`, and
+another one after each change from a completed result back to pending,
+for example after a re-run of a required workflow. The response must
+confirm the state set, otherwise the evaluation fails. If the evaluator
+fails or is cancelled after the check run was found or created, the
+check run in use, or else the newest one found, is completed with the
+conclusion `failure` and the title `evaluator error` or `evaluator
+cancelled`. Evaluations of the same head commit run one
 after another: a running evaluation is not cancelled, and a newer waiting
 run replaces an older waiting one.
 

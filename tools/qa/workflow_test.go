@@ -339,15 +339,22 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 		`-f "$GITHUB_WORKSPACE/tools/qa/mergegate-precheck.jq"`,
 		`if decision=$(precheck "$RUN_HEAD") && [[ "$decision" =~ $decision_re ]]; then`,
 		`echo "::warning::The pre-check failed or gave no valid decision; evaluating ${RUN_HEAD}."`,
-		// One merge-gate check run per head commit: the newest one is
-		// reopened and updated; a new one is created only if there is
-		// none or it cannot be reopened.
-		`gh api -X PATCH "repos/${REPO}/check-runs/${id}" --input "$RUNNER_TEMP/check-reopen.json"`,
-		`echo "prior=${id}" >> "$GITHUB_OUTPUT"`,
+		// The newest merge-gate check run of the head commit is updated.
+		// GitHub does not reopen a completed check run: a final result
+		// updates it in place, a pending result creates a new check run
+		// next to it. A new check run is also created when there is none.
+		"| sort_by(.started_at, .id) | last | select(. != null) | [.id, .status] | @tsv')",
+		`echo "prior=${prior}" >> "$GITHUB_OUTPUT"`,
+		`if [ "$status" = "completed" ]; then`,
+		`elif [ "$CONCLUSION" != "pending" ]; then` + "\n" + `            target="$PRIOR_ID"`,
+		`created=$(gh api -X POST "repos/${REPO}/check-runs" --input "$dir/check-new.json"`,
+		`got=$(gh api -X PATCH "repos/${REPO}/check-runs/${target}" --input "$dir/check.json"`,
+		// The ambiguous result and the error path complete the check run in
+		// use or, failing that, the newest one, even if it is completed.
 		"CHECK_ID: ${{ steps.check.outputs.id || steps.check.outputs.prior }}",
-		"if: (failure() || cancelled()) && (steps.check.outputs.id != '' || steps.check.outputs.prior != '')",
-		// The reopened and the final state are checked in the response.
-		`if [ "$got" != "${id}"$'\t'"in_progress"$'\t'"none" ]; then`,
+		"CHECK_ID: ${{ steps.update.outputs.id || steps.check.outputs.id || steps.check.outputs.prior }}",
+		"if: (failure() || cancelled()) && (steps.update.outputs.id != '' || steps.check.outputs.id != '' || steps.check.outputs.prior != '')",
+		// The state set is checked in the response.
 		`if [ "$got" != "$want" ]; then`,
 		// Several open pull requests with the head commit fail the check.
 		`title: "ambiguous pull request"`,
@@ -377,6 +384,8 @@ func TestMergeGateWorkflowInvariants(t *testing.T) {
 		`|| [ "$RUN_HEAD" = "$main" ]`,
 		// The check run is no longer taken over only while in progress.
 		`select(. != null and .status != "completed")`,
+		// A completed check run is never reopened.
+		"check-reopen.json", `status: "in_progress", details_url: $url, output: {title: "Evaluating`,
 	} {
 		if strings.Contains(gate, bad) {
 			t.Errorf("merge-gate.yml: contains %q", bad)
