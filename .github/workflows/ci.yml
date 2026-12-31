@@ -240,11 +240,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # No setup-go cache: GOCACHE/fuzz holds generated inputs, and the
+      # Actions cache of a public repository is readable by the workflows
+      # of fork pull requests.
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           check-latest: true
+          cache: false
 
       - name: List the fuzz targets
         id: list
@@ -269,11 +273,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # No setup-go cache: GOCACHE/fuzz holds generated inputs, and the
+      # Actions cache of a public repository is readable by the workflows
+      # of fork pull requests.
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           check-latest: true
+          cache: false
 
       - name: Fuzz
         env:
@@ -308,7 +316,7 @@ jobs:
           commit=$(git rev-parse HEAD)
           go -C tools/qa run . fuzz -package "$PKG" -target "$TARGET" -fuzztime 30s \
             -log "$RUNNER_TEMP/fuzz/fuzz.log" -exit "$RUNNER_TEMP/fuzz/fuzz.exit" \
-            -reproducers "$RUNNER_TEMP/fuzz/reproducers" \
+            -bundle "$RUNNER_TEMP/fuzz/crash.cms" \
             -report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"
 
       # Only after a failed run: the encrypted bundle of scripts/fuzz-run.sh

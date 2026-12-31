@@ -5,7 +5,9 @@
 #
 # It checks the targets of this module and of a copy of the module with an
 # added fuzz target, which the script finds without a change to the
-# Makefile or a workflow. Fuzz targets under tools/ are not listed. A test
+# Makefile or a workflow, as are targets whose names share a prefix and a
+# target of an external test package. Fuzz targets under tools/ are not
+# listed. A test
 # file that does not build and a module without fuzz targets fail the
 # discovery.
 set -uo pipefail
@@ -81,11 +83,32 @@ import "testing"
 func FuzzProbe(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {})
 }
+
+func FuzzX(f *testing.F) {
+	f.Fuzz(func(t *testing.T, data []byte) {})
+}
+
+func FuzzXY(f *testing.F) {
+	f.Fuzz(func(t *testing.T, data []byte) {})
+}
 EOF
 cp "$copy/probe/probe.go" "$copy/tools/probe/probe.go"
 cp "$copy/probe/probe_fuzz_test.go" "$copy/tools/probe/probe_fuzz_test.go"
+# A target of an external test package.
+cat >"$copy/probe/external_fuzz_test.go" <<'EOF'
+package probe_test
+
+import "testing"
+
+func FuzzExternal(f *testing.F) {
+	f.Fuzz(func(t *testing.T, data []byte) {})
+}
+EOF
 expect_targets "copy with FuzzProbe" "$copy" "$known
-{\"package\":\"probe\",\"target\":\"FuzzProbe\"}"
+{\"package\":\"probe\",\"target\":\"FuzzProbe\"}
+{\"package\":\"probe\",\"target\":\"FuzzX\"}
+{\"package\":\"probe\",\"target\":\"FuzzXY\"}
+{\"package\":\"probe\",\"target\":\"FuzzExternal\"}"
 
 # A test file that does not build: an error, not an empty or partial list.
 printf 'package probe\n\nfunc broken( {\n' >"$copy/probe/broken_test.go"

@@ -20,8 +20,9 @@
 # artifact fuzz-crash-<package>-<target>, kept for 7 days, and never posted
 # as an issue or a comment; the triage is private (docs/ci-policy.md,
 # Fuzzing). The gate report fuzz has the category security for a crash and
-# infrastructure for a run that timed out or did not build, and names the
-# SHA-256 of a reproducer, never its content or the failure message.
+# infrastructure for a run that timed out or did not build. It names a
+# reproducer only by an opaque identifier of the run (crash-1), never by
+# its file name, hash or content, and never quotes the failure message.
 name: Fuzzing
 
 on:
@@ -40,10 +41,12 @@ on:
 permissions:
   contents: read
 
-# Runs of the same branch wait for each other instead of fuzzing the same
-# targets twice; a running weekly run is not cancelled.
+# Scheduled runs of a branch wait for each other instead of fuzzing the
+# same targets twice, and a running weekly run is not cancelled. Manual
+# runs have a group of their own, so that a manual run never replaces a
+# pending scheduled one.
 concurrency:
-  group: fuzz-${{ github.ref }}
+  group: fuzz-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -65,6 +68,7 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+          cache: false
 
       - name: Choose the time budget
         id: budget
@@ -102,7 +106,7 @@ jobs:
           persist-credentials: false
 
       # No setup-go cache: GOCACHE holds the generated inputs, which the
-      # cache step below keeps per target.
+      # cache steps below keep per target, from passing runs only.
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -126,7 +130,9 @@ jobs:
           echo "cache=$(go env GOCACHE)/fuzz/$(go list "$arg")/${TARGET}" >> "$GITHUB_OUTPUT"
 
       # The generated inputs of earlier runs. Losing them costs only
-      # time; a missing cache is not an error.
+      # time; a missing cache is not an error. The Actions cache of a public
+      # repository is readable by the workflows of fork pull requests, so
+      # it holds the inputs of passing runs only (see the save step).
       - name: Restore the generated inputs
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -158,11 +164,13 @@ jobs:
           commit=$(git rev-parse HEAD)
           go -C tools/qa run . fuzz -package "$PKG" -target "$TARGET" -fuzztime "$FUZZTIME" \
             -log "$RUNNER_TEMP/fuzz/fuzz.log" -exit "$RUNNER_TEMP/fuzz/fuzz.exit" \
-            -reproducers "$RUNNER_TEMP/fuzz/reproducers" \
+            -bundle "$RUNNER_TEMP/fuzz/crash.cms" \
             -report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"
 
+      # Only after a passing run: every step so far succeeded, so the fuzz
+      # step found no crash and the corpus holds no crashing input.
       - name: Save the generated inputs
-        if: ${{ !cancelled() && steps.name.outputs.cache != '' }}
+        if: success()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.name.outputs.cache }}

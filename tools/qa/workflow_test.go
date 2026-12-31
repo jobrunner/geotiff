@@ -882,9 +882,69 @@ func TestFuzzWorkflows(t *testing.T) {
 		if !crash {
 			t.Errorf("%s: job %s does not upload the encrypted crash bundle", file, job)
 		}
-		if strings.Contains(jobText(file, job), "GITHUB_STEP_SUMMARY") {
-			t.Errorf("%s: job %s writes a step summary; the summary line of scripts/fuzz-run.sh is the only output", file, job)
+	}
+	// The Actions cache of a public repository is readable by the
+	// workflows of fork pull requests: no fuzz job lets setup-go cache
+	// GOCACHE, which holds GOCACHE/fuzz, and fuzz.yml saves the generated
+	// inputs only after a passing run.
+	for file, jobs := range map[string][]string{"ci.yml": {"fuzz-targets", "fuzz-run"}, "fuzz.yml": {"targets", "fuzz"}} {
+		for _, job := range jobs {
+			for _, st := range jobSteps(t, file, job) {
+				text := strings.Join(st, "\n") + "\n"
+				if strings.Contains(text, "actions/setup-go@") && !strings.Contains(text, "          cache: false\n") {
+					t.Errorf("%s: job %s sets up Go with the setup-go cache", file, job)
+				}
+				if strings.Contains(text, "actions/cache@") {
+					t.Errorf("%s: job %s uses actions/cache, which also saves after a crash; use restore and save", file, job)
+				}
+				if strings.Contains(text, "actions/cache/save@") && !strings.Contains(text, "        if: success()\n") {
+					t.Errorf("%s: job %s saves the generated inputs also after a failed run:\n%s", file, job, text)
+				}
+			}
 		}
+	}
+	if !strings.Contains(fuzz, "  group: fuzz-${{ github.event_name }}-${{ github.ref }}\n") {
+		t.Error("fuzz.yml: manual runs share the concurrency group of the scheduled runs")
+	}
+	// Nothing in a fuzz job or in scripts/fuzz-run.sh prints the output of
+	// go test, a reproducer or its path: no tracing, no tee, no cat of
+	// the log, and the log path only as the -log argument of qa fuzz.
+	for file, job := range map[string]string{"ci.yml": "fuzz-run", "fuzz.yml": "fuzz"} {
+		for _, l := range strings.Split(jobText(file, job), "\n") {
+			code := strings.TrimSpace(l)
+			if strings.HasPrefix(code, "#") {
+				continue
+			}
+			for _, bad := range []string{"set -x", "set -o xtrace", "tee ", "cat ", "testdata/fuzz", "reproducers", "GITHUB_STEP_SUMMARY"} {
+				if strings.Contains(code, bad) {
+					t.Errorf("%s: job %s contains %q: %s", file, job, bad, code)
+				}
+			}
+			if strings.Contains(code, "fuzz.log") && !strings.HasPrefix(code, `-log "$RUNNER_TEMP/fuzz/fuzz.log"`) {
+				t.Errorf("%s: job %s uses the fuzz log outside the -log argument of qa fuzz: %s", file, job, code)
+			}
+		}
+	}
+	for _, l := range strings.Split(read("scripts/fuzz-run.sh"), "\n") {
+		code := strings.TrimSpace(l)
+		if strings.HasPrefix(code, "#") {
+			continue
+		}
+		for _, bad := range []string{"set -x", "set -o xtrace", "tee ", `cat "$out/fuzz.log"`, "/dev/stderr", "/dev/tty"} {
+			if strings.Contains(code, bad) {
+				t.Errorf("scripts/fuzz-run.sh contains %q: %s", bad, code)
+			}
+		}
+		if strings.HasPrefix(code, "echo ") || strings.HasPrefix(code, "printf ") {
+			for _, bad := range []string{"$f", "$h", "$n", "$o", "$rel", "$corpus", "$entries", "$mlist", "fuzz.log"} {
+				if strings.Contains(code, bad+`"`) || strings.Contains(code, bad+" ") || strings.Contains(code, bad+"}") {
+					t.Errorf("scripts/fuzz-run.sh prints %s: %s", bad, code)
+				}
+			}
+		}
+	}
+	if !strings.Contains(read("scripts/fuzz-run.sh"), `"$arg" </dev/null >"$out/fuzz.log" 2>&1`) {
+		t.Error("scripts/fuzz-run.sh does not write the output of go test only to the log file")
 	}
 	for _, file := range []string{"ci.yml", "fuzz.yml"} {
 		text := read(".github/workflows/" + file)

@@ -17,7 +17,13 @@
 # reaches the job log: the script prints the go test command and one
 # summary line only,
 #
-#   fuzz <package> <target>: outcome=<ok|crash|infrastructure> reproducer-sha256=<hash|none> artifact=<name|none>
+#   fuzz <package> <target>: outcome=<ok|crash|infrastructure> reproducers=<crash-1,...|none> artifact=<name|none> bundle=<encrypted|none|failed>
+#
+# A minimised crashing input is a few bytes, so even its hash, and the
+# file name go test derives from it, could be reversed: the summary names
+# the new inputs by opaque identifiers of the run, crash-1, crash-2 in the
+# order of the log, then in the order of their paths. Their paths and
+# SHA-256 are only in the manifest of the encrypted bundle.
 #
 # and writes to <outdir>:
 #
@@ -37,7 +43,7 @@
 # status of go test. Invalid arguments and a missing, invalid or expired
 # recipient certificate exit with status 2 before go test runs, so that
 # qa fuzz reports an infrastructure error; a failed encryption exits with
-# status 2 as well.
+# status 2 as well, after the summary line with bundle=failed.
 set -uo pipefail
 
 if [ "$#" -ne 5 ]; then
@@ -84,22 +90,46 @@ echo "$status" >"$out/fuzz.exit"
 # New failing inputs: the files in the corpus directory that git does not
 # track. The cache of generated inputs lives in GOCACHE, not here. A
 # failure to list them fails the job even if go test passed.
-hashes=()
-entries=()
+new=()
 if [ -d "$corpus" ]; then
 	if ! git ls-files -z --others -- "$corpus" >"$out/new-inputs.z"; then
-		echo "$0: cannot list the new inputs in $corpus" >&2
+		echo "$0: cannot list the new inputs of $target" >&2
 		[ "$status" -ne 0 ] || status=2
 	fi
 	while IFS= read -r -d '' f; do
-		mkdir -p "$out/reproducers/$(dirname "$f")"
-		cp "$f" "$out/reproducers/$f"
-		h=$(openssl dgst -sha256 -r "$f" | cut -d' ' -f1)
-		hashes+=("$h")
-		entries+=("{\"path\": \"$f\", \"sha256\": \"$h\"}")
+		new+=("$f")
 	done <"$out/new-inputs.z"
 	rm -f "$out/new-inputs.z"
 fi
+# Their order: as the log names them, then the others by path.
+ordered=()
+while IFS= read -r rel; do
+	f=$rel
+	[ "$pkg" = . ] || f=$pkg/$rel
+	for n in "${new[@]}"; do
+		if [ "$n" = "$f" ]; then
+			ordered+=("$f")
+			break
+		fi
+	done
+done < <(sed -nE "s#^[[:space:]]*Failing input written to (testdata/fuzz/$target/[0-9A-Za-z]+)[[:space:]]*\$#\1#p" "$out/fuzz.log")
+for n in "${new[@]}"; do
+	seen=false
+	for o in "${ordered[@]}"; do
+		[ "$o" = "$n" ] && seen=true
+	done
+	$seen || ordered+=("$n")
+done
+ids=()
+entries=()
+for f in "${ordered[@]}"; do
+	id=crash-$((${#ids[@]} + 1))
+	mkdir -p "$out/reproducers/$(dirname "$f")"
+	cp "$f" "$out/reproducers/$f"
+	h=$(openssl dgst -sha256 -r "$f" | cut -d' ' -f1)
+	ids+=("$id")
+	entries+=("{\"id\": \"$id\", \"path\": \"$f\", \"sha256\": \"$h\"}")
+done
 
 if [ "$status" -eq 0 ]; then
 	outcome=ok
@@ -132,24 +162,28 @@ if [ "$status" -ne 0 ]; then
 EOF
 	members=(manifest.json fuzz.log)
 	[ -d "$out/reproducers" ] && members+=(reproducers)
+	bundle=encrypted
 	if ! tar -cf "$out/bundle.tar" -C "$out" "${members[@]}" ||
 		! openssl cms -encrypt -binary -aes-256-gcm -outform DER \
 			-in "$out/bundle.tar" -out "$out/crash.cms" "$recipient" 2>/dev/null; then
-		echo "$0: cannot encrypt the crash bundle" >&2
-		rm -f "$out/bundle.tar" "$out/crash.cms"
-		exit 2
+		echo "$0: cannot encrypt the crash bundle; the reproducers and the log are lost" >&2
+		rm -f "$out/crash.cms"
+		bundle=failed
+		artifact=none
 	fi
 	rm -f "$out/bundle.tar"
 else
 	artifact=none
+	bundle=none
 fi
 
-sums=none
-if [ "${#hashes[@]}" -gt 0 ]; then
-	sums=$(
+list=none
+if [ "${#ids[@]}" -gt 0 ]; then
+	list=$(
 		IFS=,
-		echo "${hashes[*]}"
+		echo "${ids[*]}"
 	)
 fi
-echo "fuzz $pkg $target: outcome=$outcome reproducer-sha256=$sums artifact=$artifact"
+echo "fuzz $pkg $target: outcome=$outcome reproducers=$list artifact=$artifact bundle=$bundle"
+[ "$bundle" != failed ] || exit 2
 exit "$status"
