@@ -463,11 +463,39 @@ output for one. Therefore:
 A head commit therefore usually has one check run `merge-gate`, and
 another one after each change from a completed result back to pending,
 for example after a re-run of a required workflow. The response must
-confirm the state set, otherwise the evaluation fails. If the evaluator
-fails or is cancelled after the check run was found or created, the
-check run in use, or else the newest one found, is completed with the
-conclusion `failure` and the title `evaluator error` or `evaluator
-cancelled`. Evaluations of the same head commit run one
+confirm the state set. If the evaluator fails or is cancelled after the
+check run was found or created, the check run in use, or else the newest
+one found, is completed with the conclusion `failure` and the title
+`evaluator error` or `evaluator cancelled`; a head commit with several
+open pull requests gets the conclusion `failure` with the title
+`ambiguous pull request` in the same way.
+
+Updating a completed check run is not guaranteed to succeed. If it fails
+or the response does not report the state set, the evaluation creates a
+new completed check run with the same conclusion and output, and checks
+that the response reports that status and conclusion and names
+`ci-controller-mihi`. The same fallback applies to `evaluator error`,
+`evaluator cancelled` and `ambiguous pull request`. A new check run is the
+newest one, so an earlier success cannot remain the newest result,
+whatever GitHub does with the update. If the new check run cannot be
+created either, the job fails.
+
+A completed result stays visible on the head commit until the next
+evaluation finishes: if `merge-gate` is completed with `success` and a
+required workflow of the same head commit is then re-run, `merge-gate`
+keeps reporting `success` until the evaluation after the next completed
+workflow run sets it to pending (a new check run `in_progress`) or to a
+new conclusion. This window is acceptable for two reasons. A new head
+commit never inherits the check: its check run `merge-gate` is created by
+its own evaluation, and the required checks are strict, so a pull request
+cannot merge with a result of another commit. And the evaluation runs
+after every completed run of a required workflow whose result may change
+the gate: the pre-check evaluates whenever the newest check run is
+completed without `failure` (see above). The window therefore ends with
+the evaluation after the next completed run of a required workflow, at
+the latest after the re-run itself has completed and been evaluated, and
+a merge in this window uses a result that the re-run had not yet
+changed. Evaluations of the same head commit run one
 after another: a running evaluation is not cancelled, and a newer waiting
 run replaces an older waiting one.
 

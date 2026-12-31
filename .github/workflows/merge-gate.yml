@@ -25,7 +25,9 @@
 # or if the newest one is completed and the result is pending, because
 # GitHub does not reopen a completed check run. Every failure or
 # cancellation after the check run was found or created completes it with
-# the conclusion failure ("evaluator error", "evaluator cancelled").
+# the conclusion failure ("evaluator error", "evaluator cancelled"). If a
+# completed check run does not accept a new conclusion, a new completed
+# check run with it is created instead.
 name: Merge Gate
 
 on:
@@ -369,7 +371,20 @@ jobs:
             --arg summary "Multiple open pull requests targeting main share head commit ${HEAD_SHA} (${PRS}). Close all but one." \
             '{status: "completed", conclusion: "failure", output: {title: "ambiguous pull request", summary: $summary}}' \
             > "$RUNNER_TEMP/check-ambiguous.json"
-          gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$RUNNER_TEMP/check-ambiguous.json" --silent
+          # If the check run does not accept the failure, a new completed
+          # check run with it becomes the newest one.
+          got=$(gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$RUNNER_TEMP/check-ambiguous.json" \
+            --jq '[.status, (.conclusion // "none")] | @tsv') || got=""
+          if [ "$got" != "completed"$'\t'"failure" ]; then
+            echo "::warning::Check run ${CHECK_ID} did not accept the failure; a new check run is created."
+            jq --arg head "$HEAD_SHA" '. + {name: "merge-gate", head_sha: $head}' "$RUNNER_TEMP/check-ambiguous.json" > "$RUNNER_TEMP/check-ambiguous-new.json"
+            created=$(gh api -X POST "repos/${REPO}/check-runs" --input "$RUNNER_TEMP/check-ambiguous-new.json" \
+              --jq '[.status, (.conclusion // "none"), .app.id] | @tsv')
+            if [ "$created" != "completed"$'\t'"failure"$'\t'"${CONTROLLER_APP_ID}" ]; then
+              echo "::error::the new check run does not report the failure of the controller app"
+              exit 1
+            fi
+          fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.pr.outputs.mode == 'evaluate'
@@ -469,7 +484,9 @@ jobs:
       # completed, it creates a new check run in_progress instead, because a
       # completed check run cannot be reopened (output id). The next
       # evaluation decides again. The response must report the state that
-      # was set.
+      # was set. If a completed check run does not accept a final result, a
+      # new completed check run with that result is created, so that an
+      # earlier conclusion never stays the newest one.
       - name: Update the check run
         id: update
         if: steps.pr.outputs.mode == 'evaluate'
@@ -524,21 +541,34 @@ jobs:
           else
             want="completed"$'\t'"${CONCLUSION}"
           fi
-          if [ -z "$target" ]; then
-            # pending after a completed check run: a new check run.
-            jq --arg head "$HEAD_SHA" '. + {name: "merge-gate", head_sha: $head}' "$dir/check.json" > "$dir/check-new.json"
+          # create_check FILE: creates a check run from FILE for the head
+          # commit, records its id as output id and sets got to its status
+          # and conclusion. The response must name the controller app.
+          create_check() {
+            jq --arg head "$HEAD_SHA" '. + {name: "merge-gate", head_sha: $head}' "$1" > "$dir/check-new.json"
             created=$(gh api -X POST "repos/${REPO}/check-runs" --input "$dir/check-new.json" \
-              --jq '[.id, .status, (.conclusion // "none")] | @tsv')
-            IFS=$'\t' read -r target new_status new_conclusion <<< "$created"
-            if ! [[ "$target" =~ ^[1-9][0-9]*$ ]]; then
-              echo "::error::check run id is not a positive integer"
+              --jq '[.id, .status, (.conclusion // "none"), .app.id] | @tsv')
+            IFS=$'\t' read -r target new_status new_conclusion new_app <<< "$created"
+            if ! [[ "$target" =~ ^[1-9][0-9]*$ ]] || [ "$new_app" != "$CONTROLLER_APP_ID" ]; then
+              echo "::error::the new check run has no valid id or another app"
               exit 1
             fi
             echo "id=${target}" >> "$GITHUB_OUTPUT"
             got="${new_status}"$'\t'"${new_conclusion}"
+          }
+          if [ -z "$target" ]; then
+            # pending after a completed check run: a new check run.
+            create_check "$dir/check.json"
           else
             got=$(gh api -X PATCH "repos/${REPO}/check-runs/${target}" --input "$dir/check.json" \
-              --jq '[.status, (.conclusion // "none")] | @tsv')
+              --jq '[.status, (.conclusion // "none")] | @tsv') || got=""
+            # A completed check run that does not accept the final result
+            # must not stay the newest one with its old conclusion: a new
+            # completed check run with the result replaces it.
+            if [ "$got" != "$want" ] && [ -z "$CHECK_ID" ]; then
+              echo "::warning::Check run ${target} did not accept the result; a new check run is created."
+              create_check "$dir/check.json"
+            fi
           fi
           if [ "$got" != "$want" ]; then
             echo "::error::check run ${target} does not report the state that was set"
@@ -554,6 +584,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
           CHECK_ID: ${{ steps.update.outputs.id || steps.check.outputs.id || steps.check.outputs.prior }}
+          HEAD_SHA: ${{ steps.pr.outputs.head }}
           JOB_STATUS: ${{ job.status }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -574,7 +605,25 @@ jobs:
             --arg summary "$summary" \
             '{status: "completed", conclusion: "failure", output: {title: $title, summary: $summary}}' \
             > "$RUNNER_TEMP/check-error.json"
-          gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$RUNNER_TEMP/check-error.json" --silent
+          # If the check run does not accept the failure, a new completed
+          # check run with it becomes the newest one, so that no earlier
+          # success stays the newest result.
+          got=$(gh api -X PATCH "repos/${REPO}/check-runs/${CHECK_ID}" --input "$RUNNER_TEMP/check-error.json" \
+            --jq '[.status, (.conclusion // "none")] | @tsv') || got=""
+          if [ "$got" != "completed"$'\t'"failure" ]; then
+            if ! [[ "$HEAD_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+              echo "::error::invalid head commit"
+              exit 1
+            fi
+            echo "::warning::Check run ${CHECK_ID} did not accept the failure; a new check run is created."
+            jq --arg head "$HEAD_SHA" '. + {name: "merge-gate", head_sha: $head}' "$RUNNER_TEMP/check-error.json" > "$RUNNER_TEMP/check-error-new.json"
+            created=$(gh api -X POST "repos/${REPO}/check-runs" --input "$RUNNER_TEMP/check-error-new.json" \
+              --jq '[.status, (.conclusion // "none"), .app.id] | @tsv')
+            if [ "$created" != "completed"$'\t'"failure"$'\t'"${CONTROLLER_APP_ID}" ]; then
+              echo "::error::the new check run does not report the failure of the controller app"
+              exit 1
+            fi
+          fi
 
       # The gate report (docs/qa-report-schema.md). The upload is the last
       # step: a failed upload must not change the check run.
