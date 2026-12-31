@@ -35,6 +35,11 @@ while IFS= read -r pkg; do
 	case $rel in
 	tools | tools/*) continue ;;
 	esac
+	# The values go into a CI matrix and job names.
+	if ! [[ "$rel" =~ ^[A-Za-z0-9._~+/-]+$ ]]; then
+		echo "$0: unexpected package directory: $rel" >&2
+		exit 2
+	fi
 	if ! names=$(go test -list '^Fuzz' "$pkg"); then
 		echo "$0: go test -list failed for $pkg" >&2
 		exit 2

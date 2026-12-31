@@ -587,6 +587,8 @@ func TestReportUploads(t *testing.T) {
 		{"policy.yml", "evaluate", "policy", []string{`-report "$dir/report-policy.json"`, `-commit "$HEAD_SHA"`}, "if: always() && steps.pr.outputs.mode == 'evaluate'", "path: ${{ runner.temp }}/policy/report-policy.json", true},
 		{"merge-gate.yml", "evaluate", "mergegate", []string{`-report "$dir/report-mergegate.json"`, `-commit "$HEAD_SHA"`}, "if: always() && steps.pr.outputs.mode == 'evaluate'", "path: ${{ runner.temp }}/merge-gate/report-mergegate.json", true},
 		{"policy-drift.yml", "drift", "ruleset", []string{`-report "$RUNNER_TEMP/report-ruleset.json"`, `-commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/report-ruleset.json", true},
+		{"ci.yml", "fuzz-run", "fuzz", []string{`-report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/fuzz/report-fuzz.json", true},
+		{"fuzz.yml", "fuzz", "fuzz", []string{`-report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/fuzz/report-fuzz.json", true},
 	} {
 		steps := jobSteps(t, c.file, c.job)
 		var all []string
@@ -775,6 +777,89 @@ func TestMergeGateFallbackPosts(t *testing.T) {
 		}
 		if strings.Contains(step, "--silent") {
 			t.Errorf("merge-gate.yml: step %q does not check the response", name)
+		}
+	}
+}
+
+// TestFuzzWorkflows is a tripwire for CI-006: the required check fuzz
+// (smoke) stays the aggregate of the per-target jobs of ci.yml, the
+// scheduled runs have the budgets of scripts/fuzz-budget.sh, a crash
+// leaves its reproducer only as a short-lived artifact, and no fuzz job
+// can write to the repository, its issues or its pull requests. It reads
+// the workflow files as plain text.
+func TestFuzzWorkflows(t *testing.T) {
+	read := func(name string) string {
+		data, err := os.ReadFile("../../" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	jobText := func(file, job string) string {
+		lines := strings.Split(read(".github/workflows/"+file), "\n")
+		for i, l := range lines {
+			if l == "  "+job+":" {
+				return strings.Join(block(lines, i, 2), "\n")
+			}
+		}
+		t.Fatalf("%s: no job %s", file, job)
+		return ""
+	}
+
+	smoke := jobText("ci.yml", "fuzz")
+	for _, want := range []string{
+		"    name: fuzz (smoke)\n",
+		"    needs: [fuzz-targets, fuzz-run]\n",
+		"    if: always()\n",
+		"SELECT: ${{ needs.fuzz-targets.result }}",
+		"RUN: ${{ needs.fuzz-run.result }}",
+		"LIST: ${{ needs.fuzz-targets.outputs.list }}",
+		`if [ "$LIST" = '[]' ]; then`,
+		`bash scripts/gate-result.sh "$SELECT" "$RUN" "$LIST"`,
+	} {
+		if !strings.Contains(smoke, want) {
+			t.Errorf("ci.yml: the job fuzz (smoke) lacks %q", want)
+		}
+	}
+	for file, job := range map[string]string{"ci.yml": "fuzz-targets", "fuzz.yml": "targets"} {
+		if !strings.Contains(jobText(file, job), "bash scripts/fuzz-targets.sh > fuzz-targets.jsonl") {
+			t.Errorf("%s: the job %s does not list the targets with scripts/fuzz-targets.sh", file, job)
+		}
+	}
+	if !strings.Contains(jobText("ci.yml", "fuzz-run"), `bash scripts/fuzz-run.sh "$PKG" "$TARGET" 30s "$RUNNER_TEMP/fuzz"`) {
+		t.Error("ci.yml: the fuzz jobs do not fuzz each target for 30 seconds")
+	}
+
+	fuzz := read(".github/workflows/fuzz.yml")
+	budget := read("scripts/fuzz-budget.sh")
+	for cron, fuzztime := range map[string]string{"30 3 * * *": "20m", "0 4 * * 6": "3h"} {
+		if !strings.Contains(fuzz, "    - cron: '"+cron+"'") {
+			t.Errorf("fuzz.yml: no schedule %q", cron)
+		}
+		if !strings.Contains(budget, "\t'"+cron+"') fuzztime="+fuzztime+" ;;") {
+			t.Errorf("scripts/fuzz-budget.sh: the schedule %q does not fuzz for %s", cron, fuzztime)
+		}
+	}
+	job := jobText("fuzz.yml", "fuzz")
+	for _, want := range []string{
+		"    timeout-minutes: 240\n",
+		"        timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeout) }}\n",
+		`bash scripts/fuzz-run.sh "$PKG" "$TARGET" "$FUZZTIME" "$RUNNER_TEMP/fuzz"`,
+		"          name: fuzz-reproducer-${{ steps.name.outputs.name }}\n          path: ${{ runner.temp }}/fuzz/reproducers/\n          if-no-files-found: ignore\n          retention-days: 7\n",
+	} {
+		if !strings.Contains(job, want) {
+			t.Errorf("fuzz.yml: the job fuzz lacks %q", want)
+		}
+	}
+	for _, file := range []string{"ci.yml", "fuzz.yml"} {
+		text := read(".github/workflows/" + file)
+		if !strings.Contains(text, "\npermissions:\n  contents: read\n") {
+			t.Errorf("%s: the workflow permissions are not contents: read", file)
+		}
+		for _, bad := range []string{"issues: write", "pull-requests: write", "contents: write", "gh issue", "gh pr comment", "gh api"} {
+			if strings.Contains(text, bad) {
+				t.Errorf("%s: contains %q; a fuzz finding is never posted (G5, docs/ci-policy.md, Fuzzing)", file, bad)
+			}
 		}
 	}
 }
