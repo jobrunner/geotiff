@@ -5,7 +5,12 @@ Run with a Python that has numpy and the official Esri "pylerc" package
 (pip install numpy pylerc). The script calls the bundled libLerc directly via
 ctypes so that it can encode for a specific Lerc2 codec version.
 
-    python3 gen.py            # writes ./gen/*.lerc2 and ./gen/cases.json
+    python3 gen.py [--out DIR]
+
+This writes DIR/gen/*.lerc2, DIR/gen/cases.json and DIR/esri/expected.json;
+DIR defaults to this directory. The blobs in esri/ are always read from this
+directory. The reference data is produced in the pinned reference
+environment by scripts/regen.sh, with pylerc from testdata/requirements.txt.
 
 Input images are produced from integer-only formulas (see pixel()) that are
 re-implemented bit-exactly in lerc_test.go, so the Go test can verify the
@@ -16,6 +21,7 @@ stores SHA-256 hashes of the output of the reference decoder
 reproduce bit-exactly.
 """
 
+import argparse
 import ctypes as ct
 import hashlib
 import json
@@ -35,7 +41,7 @@ NP = {n: np.dtype(n).newbyteorder("<") for n in DTYPES}
 LOSSY = {"int8": 2, "uint8": 3, "int16": 5, "uint16": 7, "int32": 100, "uint32": 1000,
          "float32": 0.01, "float64": 0.001}
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gen")
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def mix(seed, x, y, d):
@@ -291,6 +297,10 @@ def cases():
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--out", default=HERE, help="output directory (default: %(default)s)")
+    out_dir = os.path.abspath(ap.parse_args().out)
+    OUT = os.path.join(out_dir, "gen")
     os.makedirs(OUT, exist_ok=True)
     manifest = []
     total = 0
@@ -311,13 +321,14 @@ def main():
                                     for c in manifest) + "\n]\n")
     # Reference hashes for the blobs from the Esri/lerc repository.
     esri = []
-    edir = os.path.join(os.path.dirname(OUT), "esri")
+    edir = os.path.join(HERE, "esri")
+    os.makedirs(os.path.join(out_dir, "esri"), exist_ok=True)
     for fn in sorted(os.listdir(edir)):
         if fn.endswith(".lerc2"):
             with open(os.path.join(edir, fn), "rb") as f:
                 blob = f.read()
             esri.append({"file": fn, "ref": ref_decode(blob, None)})
-    with open(os.path.join(edir, "expected.json"), "w") as f:
+    with open(os.path.join(out_dir, "esri", "expected.json"), "w") as f:
         json.dump(esri, f, indent=1, sort_keys=True)
     print("%d cases, %d bytes of blobs" % (len(manifest), total), file=sys.stderr)
 

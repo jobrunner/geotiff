@@ -988,3 +988,101 @@ func TestFuzzWorkflows(t *testing.T) {
 		}
 	}
 }
+
+// referenceImage returns the image line of .github/quality/reference-env.txt.
+func referenceImage(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile("../../.github/quality/reference-env.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var images []string
+	for l := range strings.SplitSeq(string(data), "\n") {
+		if i := strings.IndexByte(l, '#'); i >= 0 {
+			l = l[:i]
+		}
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "image" {
+			images = append(images, f[1])
+		}
+	}
+	if len(images) != 1 {
+		t.Fatalf("reference-env.txt: %d image lines, want 1", len(images))
+	}
+	return images[0]
+}
+
+// imagePinErrors reports every reference to the repository of image in text
+// that is not exactly image. image is <repository>:<tag>@sha256:<digest>;
+// any other registry host or tag of the same repository path counts as a
+// reference, so a bare tag or a second digest is reported.
+func imagePinErrors(name, text, image string) []string {
+	repo, _, _ := strings.Cut(image, ":")
+	_, path, _ := strings.Cut(repo, "/") // osgeo/gdal without the registry
+	var errs []string
+	for n, l := range strings.Split(text, "\n") {
+		for rest := l; ; {
+			i := strings.Index(rest, path)
+			if i < 0 {
+				break
+			}
+			start := strings.LastIndexAny(rest[:i], " \t\"'=(") + 1
+			end := i + strings.IndexAny(rest[i:]+" ", " \t\"')")
+			if ref := rest[start:end]; ref != image {
+				errs = append(errs, fmt.Sprintf("%s:%d: %s is not %s", name, n+1, ref, image))
+			}
+			rest = rest[end:]
+		}
+	}
+	return errs
+}
+
+// TestReferenceEnvPinned is a tripwire: the reference image is pinned by
+// digest in .github/quality/reference-env.txt, and every workflow or script
+// that names it uses exactly that reference. scripts/reference-env.sh reads
+// the file and must not name the image itself.
+func TestReferenceEnvPinned(t *testing.T) {
+	image := referenceImage(t)
+	repo, rest, _ := strings.Cut(image, ":")
+	tag, digest, ok := strings.Cut(rest, "@sha256:")
+	if !ok || tag == "" || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
+		t.Fatalf("reference-env.txt: image %s is not <repository>:<tag>@sha256:<digest>", image)
+	}
+	if !strings.Contains(repo, "/") {
+		t.Fatalf("reference-env.txt: image %s has no repository path", image)
+	}
+	var files []string
+	for _, g := range []string{"../../.github/workflows/*.yml", "../../.github/actions/*/*.yml", "../../scripts/*", "../../Makefile"} {
+		m, err := filepath.Glob(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, m...)
+	}
+	if len(files) == 0 {
+		t.Fatal("no workflow or script files found")
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range imagePinErrors(strings.TrimPrefix(f, "../../"), string(data), image) {
+			t.Error(e)
+		}
+	}
+
+	pinned := "ghcr.io/osgeo/gdal:ubuntu-small-3.13.2@sha256:" + strings.Repeat("ab", 32)
+	for text, want := range map[string]int{
+		"    container: " + pinned:                                                       0,
+		"docker run --rm '" + pinned + "' gdalinfo":                                      0,
+		"    container: ghcr.io/osgeo/gdal:ubuntu-small-3.13.2":                          1,
+		"image: ghcr.io/osgeo/gdal@sha256:" + strings.Repeat("ab", 32):                   1,
+		"docker run osgeo/gdal:latest; docker run " + pinned:                             1,
+		"FROM ghcr.io/osgeo/gdal:ubuntu-small-3.13.4@sha256:" + strings.Repeat("cd", 32): 1,
+		"run: echo no image here":                                                        0,
+	} {
+		if got := len(imagePinErrors("x.yml", text, pinned)); got != want {
+			t.Errorf("%q: %d errors, want %d", text, got, want)
+		}
+	}
+}

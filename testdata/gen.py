@@ -5,16 +5,20 @@ Every file is written by GDAL and then decoded by GDAL again; the decoded
 pixels (band sequential, little-endian, as written by GDAL's ENVI driver) are
 the reference the Go tests compare against. Run from the repository root:
 
-    python3 -I testdata/gen.py
+    python3 -I testdata/gen.py [--out DIR]
 
-Requires GDAL >= 3.11 (gdal_translate, gdalinfo, gdaladdo) on PATH. Only the
-Python standard library is used.
+DIR defaults to testdata/gdal. Requires GDAL >= 3.11 (gdal_translate,
+gdalinfo, gdaladdo, gdaltransform) and PROJ (proj) on PATH. Only the
+Python standard library is used. The reference corpus is produced in the
+pinned reference environment by scripts/regen.sh.
 """
 
+import argparse
 import hashlib
 import json
 import math
 import os
+import platform
 import random
 import shutil
 import struct
@@ -101,6 +105,15 @@ def reference(tif, work, keep_raw=False, extra=()):
     return hashlib.sha256(data).hexdigest(), (data if keep_raw else None)
 
 
+def proj_version():
+    """The PROJ release as reported by the proj program, e.g. "9.8.1"."""
+    r = subprocess.run(["proj"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    f = (r.stdout + r.stderr).split()
+    if len(f) < 2 or f[0] != "Rel.":
+        raise RuntimeError("cannot determine the PROJ version")
+    return f[1].rstrip(",")
+
+
 def info(tif):
     j = json.loads(run("gdalinfo", "-json", "-nomd", tif))
     out = {"width": j["size"][0], "height": j["size"][1], "bands": len(j["bands"]),
@@ -133,6 +146,10 @@ def info(tif):
 
 
 def main():
+    global OUT
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--out", default=OUT, help="output directory (default: %(default)s)")
+    OUT = os.path.abspath(ap.parse_args().out)
     if os.path.exists(OUT):
         shutil.rmtree(OUT)
     os.makedirs(OUT)
@@ -365,7 +382,8 @@ def main():
         "-co", "BLOCKYSIZE=300")
 
     with open(os.path.join(OUT, "manifest.json"), "w") as f:
-        json.dump({"gdal": run("gdalinfo", "--version").strip(), "cases": cases}, f, indent=1)
+        json.dump({"gdal": run("gdalinfo", "--version").strip(), "proj": proj_version(),
+                   "python": platform.python_version(), "cases": cases}, f, indent=1)
     shutil.rmtree(work)
     print(f"{len(cases)} files written to {OUT}", file=sys.stderr)
 

@@ -15,9 +15,35 @@ should decode to. Security issues are reported privately, see
   pipeline should also pass `make race` and `make fuzz`. `make mutation`
   runs the mutation tests that CI runs weekly.
 - New features need tests. Decoding changes are verified against GDAL: add a
-  case to `testdata/gen.py` and regenerate the corpus with
-  `python3 -I testdata/gen.py` (requires GDAL 3.11 or later).
+  case to `testdata/gen.py` and regenerate the fixtures as described in
+  [Reference fixtures](#reference-fixtures).
 - Write code, comments and documentation in English.
+
+## Reference fixtures
+
+The GDAL corpus (`testdata/gdal`), the PROJ reference points
+(`crs/testdata/reference.csv`), the LERC blobs (`lerc/testdata/gen`,
+`lerc/testdata/esri/expected.json`) and the CCITT corpus
+(`internal/ccitt/testdata`) are produced by the generators next to them.
+They are regenerated only in the pinned reference environment, never with
+locally installed tools:
+
+```sh
+scripts/reference-env.sh scripts/regen.sh .regen
+```
+
+`scripts/reference-env.sh` runs a command in the container image named in
+`.github/quality/reference-env.txt`, pinned by digest and platform
+(`linux/amd64`, emulated on other hosts), with the packages listed there and
+in `testdata/requirements.txt`. It needs Docker or Podman. Only the
+preparation of the image has network access; the generators run without it.
+`scripts/regen.sh` writes all four corpora into the given directory, which
+must be new or empty, in the same layout as the repository, together with
+`versions.json`, the tool versions it found. Copy the results over the
+committed files and explain every changed reference value in the pull
+request. Two runs in the same environment produce identical output. Changing
+the environment requires a pull request of its own that regenerates the
+fixtures.
 
 ## Staged checks
 

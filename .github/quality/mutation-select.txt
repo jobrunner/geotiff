@@ -47,6 +47,17 @@ skip scripts/ci-timings.sh
 skip scripts/gate-result*.sh # decides only the aggregate result
 skip scripts/fuzz-*.sh # discovery, budget and runs of the fuzz jobs; no package test reads them
 skip scripts/scancode_report.py
+# reference fixture generators and their environment; the tests read only
+# the fixtures they produce
+skip .github/quality/reference-env.txt
+skip scripts/reference-env.sh
+skip scripts/regen.sh
+skip testdata/requirements.txt
+skip testdata/gen.py
+skip crs/testdata/gen.sh
+skip lerc/testdata/gen.py
+skip internal/ccitt/testdata/gen.py
+skip internal/ccitt/testdata/gen.sh
 # read only by examples/pointserver, which is not mutation tested
 skip examples/pointserver/data/**
 skip examples/pointserver/web/**
