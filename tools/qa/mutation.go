@@ -100,6 +100,10 @@ func readMutationMeta(path, pkg string) (MutationMeta, error) {
 		return m, errors.New("config_sha256 is not a lowercase hex SHA-256")
 	case m.Category != categoryQualityRegression && m.Category != categoryInfrastructure:
 		return m, fmt.Errorf("category %q, want %s or %s", m.Category, categoryQualityRegression, categoryInfrastructure)
+	case m.Complete != (m.Category == categoryQualityRegression):
+		// scripts/mutation.sh writes quality_regression exactly for a
+		// complete measurement; anything else is not its output.
+		return m, fmt.Errorf("complete %v with category %s", m.Complete, m.Category)
 	}
 	return m, nil
 }

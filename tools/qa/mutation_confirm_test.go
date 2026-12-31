@@ -280,12 +280,14 @@ func TestConfirmedInvalidReport(t *testing.T) {
 
 func TestConfirmedInvalidMetadata(t *testing.T) {
 	for name, meta := range map[string]string{
-		"not json":      "{",
-		"short sha":     `{"package":"codec","commit_sha":"abc","gremlins_version":"v0.6.0","config_sha256":"` + config1 + `","complete":true,"category":"quality_regression"}`,
-		"short config":  `{"package":"codec","commit_sha":"` + shaA + `","gremlins_version":"v0.6.0","config_sha256":"11","complete":true,"category":"quality_regression"}`,
-		"no version":    `{"package":"codec","commit_sha":"` + shaA + `","gremlins_version":"","config_sha256":"` + config1 + `","complete":true,"category":"quality_regression"}`,
-		"bad category":  `{"package":"codec","commit_sha":"` + shaA + `","gremlins_version":"v0.6.0","config_sha256":"` + config1 + `","complete":true,"category":"policy"}`,
-		"other package": `{"package":"crs","commit_sha":"` + shaA + `","gremlins_version":"v0.6.0","config_sha256":"` + config1 + `","complete":true,"category":"quality_regression"}`,
+		"not json":                  "{",
+		"short sha":                 `{"package":"codec","commit_sha":"abc","gremlins_version":"v0.6.0","config_sha256":"` + config1 + `","complete":true,"category":"quality_regression"}`,
+		"short config":              `{"package":"codec","commit_sha":"` + shaA + `","gremlins_version":"v0.6.0","config_sha256":"11","complete":true,"category":"quality_regression"}`,
+		"no version":                `{"package":"codec","commit_sha":"` + shaA + `","gremlins_version":"","config_sha256":"` + config1 + `","complete":true,"category":"quality_regression"}`,
+		"bad category":              `{"package":"codec","commit_sha":"` + shaA + `","gremlins_version":"v0.6.0","config_sha256":"` + config1 + `","complete":true,"category":"policy"}`,
+		"incomplete quality result": `{"package":"codec","commit_sha":"` + shaA + `","gremlins_version":"v0.6.0","config_sha256":"` + config1 + `","complete":false,"category":"quality_regression"}`,
+		"complete infrastructure":   `{"package":"codec","commit_sha":"` + shaA + `","gremlins_version":"v0.6.0","config_sha256":"` + config1 + `","complete":true,"category":"infrastructure"}`,
+		"other package":             `{"package":"crs","commit_sha":"` + shaA + `","gremlins_version":"v0.6.0","config_sha256":"` + config1 + `","complete":true,"category":"quality_regression"}`,
 	} {
 		root := t.TempDir()
 		writeMeas(t, root, "codec", meas{eff: 90, mcov: 90})
