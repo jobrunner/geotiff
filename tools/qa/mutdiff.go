@@ -138,8 +138,9 @@ func parseGremlinsReport(data []byte) (gremlinsReport, error) {
 }
 
 // ParseEquivalents reads the equivalents file: one entry per line with the
-// tab-separated fields file, mutator type, ordinal, normalised line text
-// and reason. Blank lines and lines that start with "#" are ignored.
+// tab-separated fields file, mutator type, ordinal, line text and reason.
+// White space in the line text and the reason is normalised, so that a
+// change to white space only leaves an entry unchanged. Blank lines and lines that start with "#" are ignored.
 func ParseEquivalents(r io.Reader) ([]Equivalent, error) {
 	var out []Equivalent
 	sc := bufio.NewScanner(r)
@@ -156,7 +157,7 @@ func ParseEquivalents(r io.Reader) ([]Equivalent, error) {
 		if err != nil || ord < 1 {
 			return nil, fmt.Errorf("line %d: ordinal %q is not a positive integer", n, f[2])
 		}
-		e := Equivalent{File: f[0], Type: f[1], Ordinal: ord, Text: normaliseLine(f[3]), Reason: strings.TrimSpace(f[4]), Line: n}
+		e := Equivalent{File: f[0], Type: f[1], Ordinal: ord, Text: normaliseLine(f[3]), Reason: normaliseLine(f[4]), Line: n}
 		if e.File == "" || e.Type == "" || e.Text == "" || e.Reason == "" {
 			return nil, fmt.Errorf("line %d: empty field", n)
 		}
@@ -363,6 +364,25 @@ func mutDiffText(r MutDiffResult, pkg string) string {
 	return b.String()
 }
 
+// equivalentsPath is the default repository path of the equivalents file.
+const equivalentsPath = ".github/quality/mutation-equivalent.txt"
+
+// readEquivalents reads the equivalents file at the revision rev. Only a
+// path that the tree of rev does not list counts as absent and yields no
+// entries; any other git error is an error, so that a failed read never
+// turns every entry of the head into a new one.
+func readEquivalents(blob BlobFunc, rev, p string) ([]Equivalent, error) {
+	data, ok, err := blob(rev, p)
+	if err != nil || !ok {
+		return nil, err
+	}
+	eqs, err := ParseEquivalents(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("%s at %s: %w", p, rev, err)
+	}
+	return eqs, nil
+}
+
 // runMutDiff writes the result as text to stdout.
 func runMutDiff(args []string, stdout io.Writer) (err error) {
 	fs := flag.NewFlagSet("mutation-diff", flag.ContinueOnError)
@@ -373,8 +393,7 @@ func runMutDiff(args []string, stdout io.Writer) (err error) {
 	base := fs.String("base", "", "base revision as a full lowercase hex commit id (required)")
 	head := fs.String("head", "", "head revision as a full lowercase hex commit id (required)")
 	repo := fs.String("repo", ".", "git working directory at the module root")
-	equivalent := fs.String("equivalent", "", "equivalents file of the head, such as .github/quality/mutation-equivalent.txt")
-	equivalentBase := fs.String("equivalent-base", "", "equivalents file of the base revision, empty when the base has none (required with -equivalent)")
+	equivalent := fs.String("equivalent", equivalentsPath, "repository path of the equivalents file, read with git at -head and at -base")
 	if err := gate.parse(fs, args); err != nil {
 		return err
 	}
@@ -396,32 +415,19 @@ func runMutDiff(args []string, stdout io.Writer) (err error) {
 		return fmt.Errorf("mutation-diff: -package %q is not a clean module-relative directory", *pkg)
 	}
 	if pkgRE.MatchString(p) {
-		gate.rep.Reproduce = fmt.Sprintf(`scripts/mutation.sh %s && go -C tools/qa run . mutation-diff -mutants "$PWD/%s" -package %s -base %s -head %s -repo "$PWD" -equivalent "$PWD/.github/quality/mutation-equivalent.txt" -equivalent-base <(git show %s:.github/quality/mutation-equivalent.txt 2>/dev/null)`,
-			p, filepath.Base(*mutants), p, *base, *head, *base)
+		gate.rep.Reproduce = fmt.Sprintf(`scripts/mutation.sh %s && go -C tools/qa run . mutation-diff -mutants "$PWD/%s" -package %s -base %s -head %s -repo "$PWD"`,
+			p, filepath.Base(*mutants), p, *base, *head)
 	}
-	if (*equivalent == "") != (*equivalentBase == "") {
-		return errors.New("mutation-diff: -equivalent and -equivalent-base go together")
+	eq := path.Clean(*equivalent)
+	if *equivalent == "" || eq != *equivalent || path.IsAbs(eq) || eq == "." || eq == ".." || strings.HasPrefix(eq, "../") {
+		return fmt.Errorf("mutation-diff: -equivalent %q is not a clean repository path", *equivalent)
 	}
-	readEquivalents := func(name string) ([]Equivalent, error) {
-		if name == "" {
-			return nil, nil
-		}
-		data, err := os.ReadFile(name) //nolint:gosec // G304: reading the equivalents file named on the command line is the purpose
-		if err != nil {
-			return nil, err
-		}
-		eqs, err := ParseEquivalents(bytes.NewReader(data))
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-		gate.artifact(filepath.Base(name))
-		return eqs, nil
-	}
-	eqs, err := readEquivalents(*equivalent)
+	blob := gitBlob(*repo)
+	eqs, err := readEquivalents(blob, *head, eq)
 	if err != nil {
 		return err
 	}
-	baseEqs, err := readEquivalents(*equivalentBase)
+	baseEqs, err := readEquivalents(blob, *base, eq)
 	if err != nil {
 		return err
 	}
@@ -434,7 +440,7 @@ func runMutDiff(args []string, stdout io.Writer) (err error) {
 		return fmt.Errorf("%s: %w", *mutants, err)
 	}
 	gate.artifact(filepath.Base(*mutants))
-	res, err := EvaluateMutDiff(rep, p, gitBlob(*repo), *base, *head, eqs, baseEqs)
+	res, err := EvaluateMutDiff(rep, p, blob, *base, *head, eqs, baseEqs)
 	if err != nil {
 		return err
 	}

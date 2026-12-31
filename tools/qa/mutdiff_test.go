@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,8 +104,8 @@ func TestRunMutDiff(t *testing.T) {
 		base, head map[string]string
 		report     map[string][]testMutation // nil: no report file
 		equivalent string
-		// equivalentBase is the equivalents file of the base; it is
-		// passed together with equivalent.
+		// equivalentBase is the equivalents file of the base. An empty
+		// string leaves the file out of that revision.
 		equivalentBase string
 		wantErr        string // "gate" for errGate, "" for none, else a substring
 		reasons        []string
@@ -169,6 +170,33 @@ func TestRunMutDiff(t *testing.T) {
 			equivalentBase: "# header\n",
 			reasons:        []string{"equivalent"},
 			out:            []string{"Equivalent", "0 violations"},
+		},
+		{
+			// Without a file at the base, every entry of the head is new.
+			name: "equivalents_absent_at_base", pkg: "codec",
+			base: map[string]string{"codec/a.go": mutDiffBase}, head: map[string]string{"codec/a.go": changedA},
+			report:     map[string][]testMutation{"a.go": lived(4)},
+			equivalent: "codec/a.go\tCONDITIONALS_BOUNDARY\t1\treturn x >= 0\tx is never 0 here\n",
+			reasons:    []string{"equivalent"},
+		},
+		{
+			// Without a file at the head, there are no entries.
+			name: "equivalents_absent_at_head", pkg: "codec",
+			base: map[string]string{"codec/a.go": mutDiffBase}, head: map[string]string{"codec/a.go": changedA},
+			report:         map[string][]testMutation{"a.go": lived(4)},
+			equivalentBase: "codec/a.go\tCONDITIONALS_BOUNDARY\t1\treturn x >= 0\tx is never 0 here\n",
+			wantErr:        "gate", reasons: []string{"mutant_lived"},
+			out: []string{"0 stale entries"},
+		},
+		{
+			// A change to white space only is not a re-approval.
+			name: "entry_whitespace_only_change", pkg: "codec",
+			base: map[string]string{"codec/a.go": mutDiffBase}, head: map[string]string{"codec/a.go": reformatted},
+			report:         map[string][]testMutation{"a.go": lived(4)},
+			equivalent:     "codec/a.go\tCONDITIONALS_BOUNDARY\t1\treturn   x > 0\t approved \n",
+			equivalentBase: approvedEntry,
+			wantErr:        "gate", reasons: []string{"mutant_lived"},
+			out: []string{"re-approve the entry"},
 		},
 		{
 			name: "stale_equivalent_entry", pkg: "codec",
@@ -244,7 +272,17 @@ func TestRunMutDiff(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, base, head := mutDiffRepo(t, tc.base, tc.head)
+			baseFiles, headFiles := maps.Clone(tc.base), maps.Clone(tc.head)
+			if tc.equivalentBase != "" {
+				baseFiles[equivalentsPath] = tc.equivalentBase
+			}
+			switch {
+			case tc.equivalent != "":
+				headFiles[equivalentsPath] = tc.equivalent
+			case tc.equivalentBase != "":
+				headFiles[equivalentsPath] = "" // deleted in the head
+			}
+			dir, base, head := mutDiffRepo(t, baseFiles, headFiles)
 			tmp := t.TempDir()
 			mutants := filepath.Join(tmp, "mutation.json")
 			if tc.report != nil {
@@ -253,10 +291,6 @@ func TestRunMutDiff(t *testing.T) {
 			rp := filepath.Join(tmp, "report.json")
 			args := []string{"-mutants", mutants, "-package", tc.pkg, "-base", base, "-head", head, "-repo", dir,
 				"-report", rp, "-commit", head}
-			if tc.equivalent != "" {
-				f := writeFiles(t, tmp, "eq.txt", tc.equivalent, "eq-base.txt", tc.equivalentBase)
-				args = append(args, "-equivalent", f[0], "-equivalent-base", f[1])
-			}
 			var out bytes.Buffer
 			err := runMutDiff(args, &out)
 			data, rerr := os.ReadFile(rp)
@@ -310,6 +344,38 @@ func TestRunMutDiff(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestRunMutDiffEquivalentsReadError checks that a git error while
+// reading the equivalents file is an evaluation error and never stands
+// for an absent file: the tree of the head lists the file, but its blob
+// object is gone.
+func TestRunMutDiffEquivalentsReadError(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not in PATH")
+	}
+	entry := "codec/a.go\tCONDITIONALS_BOUNDARY\t1\treturn x >= 0\tunique to this test\n"
+	dir, base, head := mutDiffRepo(t, map[string]string{"codec/a.go": mutDiffBase},
+		map[string]string{"codec/a.go": strings.Replace(mutDiffBase, "x > 0", "x >= 0", 1), equivalentsPath: entry})
+	out, err := exec.Command("git", "-C", dir, "rev-parse", head+":"+equivalentsPath).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.TrimSpace(string(out))
+	if err := os.Remove(filepath.Join(dir, ".git", "objects", id[:2], id[2:])); err != nil {
+		t.Fatal(err)
+	}
+	tmp := t.TempDir()
+	mutants := writeFiles(t, tmp, "mutation.json", gremlinsJSON(t, map[string][]testMutation{"a.go": {{"CONDITIONALS_BOUNDARY", "LIVED", 4, 11}}}))[0]
+	rp := filepath.Join(tmp, "report.json")
+	err = runMutDiff([]string{"-mutants", mutants, "-package", "codec", "-base", base, "-head", head, "-repo", dir,
+		"-report", rp, "-commit", head}, &bytes.Buffer{})
+	if err == nil || errors.Is(err, errGate) || !strings.Contains(err.Error(), "git show") {
+		t.Fatalf("error %v, want a git error", err)
+	}
+	if r := readGateReport(t, rp); r.Status != statusError || r.Category != categoryInfrastructure {
+		t.Errorf("status %s category %s", r.Status, r.Category)
 	}
 }
 
@@ -413,8 +479,9 @@ func TestRunMutDiffFlags(t *testing.T) {
 		{"-mutants", "x.json", "-package", "../codec", "-base", sha, "-head", sha},
 		{"-mutants", "x.json", "-package", "codec/", "-base", sha, "-head", sha},
 		{"-mutants", "x.json", "-package", "codec", "-base", sha, "-head", sha, "extra"},
-		{"-mutants", "x.json", "-package", "codec", "-base", sha, "-head", sha, "-equivalent", "eq.txt"},
-		{"-mutants", "x.json", "-package", "codec", "-base", sha, "-head", sha, "-equivalent-base", "eq.txt"},
+		{"-mutants", "x.json", "-package", "codec", "-base", sha, "-head", sha, "-equivalent", ""},
+		{"-mutants", "x.json", "-package", "codec", "-base", sha, "-head", sha, "-equivalent", "/abs/eq.txt"},
+		{"-mutants", "x.json", "-package", "codec", "-base", sha, "-head", sha, "-equivalent", "../eq.txt"},
 		{"-mutants", "x.json", "-package", "codec", "-base", sha, "-head", sha, "-report", "r.json", "-commit", strings.Repeat("b", 40)},
 	} {
 		if err := runMutDiff(args, &bytes.Buffer{}); err == nil || errors.Is(err, errGate) {

@@ -177,10 +177,13 @@ it.
 `.github/quality/mutation-equivalent.txt` lists mutants that no test can
 kill, one tab-separated entry per line: file, mutator type, ordinal, line
 text and reason. `qa mutation-diff` prints the entry for each violation.
-The package job reads the file from the checkout of the pull request and
-the same file from the base revision. An entry exempts a mutant on a
-changed line only when the pull request adds or changes it, that is when
-the base holds no identical entry. The file is a control surface of kind
+`qa mutation-diff` reads the file with git at the head and at the base
+revision; only a path that the tree of a revision does not list counts as
+absent, and any other git error is an infrastructure error. An entry
+exempts a mutant on a changed line only when the pull request adds or
+changes it, that is when the base holds no entry with the same file,
+mutator, ordinal, normalised text and reason; a change to whitespace only
+is not a re-approval. The file is a control surface of kind
 `policy`, so such an entry needs an approval
 (see [Approval path](#approval-path)).
 
