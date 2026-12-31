@@ -43,6 +43,7 @@ skip scripts/bench-compare.sh
 skip scripts/check-changed.sh
 skip scripts/ci-timings.sh
 skip scripts/gate-result*.sh # decides only the aggregate result
+skip scripts/fuzz-targets*.sh # lists the fuzz targets, which no package test reads
 skip scripts/scancode_report.py
 # read only by examples/pointserver, which is not mutation tested
 skip examples/pointserver/data/**

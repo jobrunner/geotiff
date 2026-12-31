@@ -98,6 +98,9 @@ jobs:
       - name: Test the mutation gate aggregation
         run: bash scripts/gate-result_test.sh
 
+      - name: Test the fuzz target discovery
+        run: bash scripts/fuzz-targets_test.sh
+
   lint:
     name: golangci-lint
     runs-on: ubuntu-latest
