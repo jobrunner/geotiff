@@ -510,7 +510,7 @@ func TestRepoSurfacesFile(t *testing.T) {
 		".golangci.yml": "lint", ".golangci.yaml": "lint", "go.work": "build", "go.work.sum": "build",
 		".github/actions/x/action.yml": "workflow",
 		"licensing_test.go":            "policy", "LICENSES/Apache-2.0.txt": "policy", "LICENSES/sub/x.txt": "policy",
-		"NOTICE": "policy", "lerc/NOTICE": "policy",
+		"NOTICE": "policy", "lerc/NOTICE": "policy", ".github/quality/fuzz-recipient.pem": "policy",
 		"codec/lzw.go": "", "LICENSE": "",
 	} {
 		if got := surfaceKind(s, p); got != want {

@@ -826,7 +826,7 @@ func TestFuzzWorkflows(t *testing.T) {
 			t.Errorf("%s: the job %s does not list the targets with scripts/fuzz-targets.sh", file, job)
 		}
 	}
-	if !strings.Contains(jobText("ci.yml", "fuzz-run"), `bash scripts/fuzz-run.sh "$PKG" "$TARGET" 30s "$RUNNER_TEMP/fuzz"`) {
+	if !strings.Contains(jobText("ci.yml", "fuzz-run"), `bash scripts/fuzz-run.sh "$PKG" "$TARGET" 30s "$RUNNER_TEMP/fuzz" .github/quality/fuzz-recipient.pem`) {
 		t.Error("ci.yml: the fuzz jobs do not fuzz each target for 30 seconds")
 	}
 
@@ -844,11 +844,46 @@ func TestFuzzWorkflows(t *testing.T) {
 	for _, want := range []string{
 		"    timeout-minutes: 240\n",
 		"        timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeout) }}\n",
-		`bash scripts/fuzz-run.sh "$PKG" "$TARGET" "$FUZZTIME" "$RUNNER_TEMP/fuzz"`,
-		"          name: fuzz-reproducer-${{ steps.name.outputs.name }}\n          path: ${{ runner.temp }}/fuzz/reproducers/\n          if-no-files-found: ignore\n          retention-days: 7\n",
+		`bash scripts/fuzz-run.sh "$PKG" "$TARGET" "$FUZZTIME" "$RUNNER_TEMP/fuzz" .github/quality/fuzz-recipient.pem`,
 	} {
 		if !strings.Contains(job, want) {
 			t.Errorf("fuzz.yml: the job fuzz lacks %q", want)
+		}
+	}
+	// No fuzz job uploads anything from testdata/fuzz, the reproducers or
+	// the raw log in plain text: only the encrypted bundle, kept for 7
+	// days, and the gate report, which carries no log text (G5).
+	for file, job := range map[string]string{"ci.yml": "fuzz-run", "fuzz.yml": "fuzz"} {
+		crash := false
+		for _, st := range jobSteps(t, file, job) {
+			text := strings.Join(st, "\n") + "\n"
+			if !strings.Contains(text, "actions/upload-artifact@") {
+				continue
+			}
+			var paths []string
+			for _, l := range st {
+				if p, ok := strings.CutPrefix(strings.TrimSpace(l), "path:"); ok {
+					paths = append(paths, strings.TrimSpace(p))
+				}
+			}
+			switch {
+			case slices.Equal(paths, []string{"${{ runner.temp }}/fuzz/crash.cms"}):
+				crash = true
+				for _, want := range []string{"name: fuzz-crash-${{ steps.name.outputs.name }}\n", "retention-days: 7\n"} {
+					if !strings.Contains(text, want) {
+						t.Errorf("%s: the upload of the crash bundle of job %s lacks %q", file, job, strings.TrimSpace(want))
+					}
+				}
+			case slices.Equal(paths, []string{"${{ runner.temp }}/fuzz/report-fuzz.json"}):
+			default:
+				t.Errorf("%s: job %s uploads %q; only the encrypted crash bundle and the gate report may leave a fuzz job", file, job, paths)
+			}
+		}
+		if !crash {
+			t.Errorf("%s: job %s does not upload the encrypted crash bundle", file, job)
+		}
+		if strings.Contains(jobText(file, job), "GITHUB_STEP_SUMMARY") {
+			t.Errorf("%s: job %s writes a step summary; the summary line of scripts/fuzz-run.sh is the only output", file, job)
 		}
 	}
 	for _, file := range []string{"ci.yml", "fuzz.yml"} {
@@ -856,7 +891,7 @@ func TestFuzzWorkflows(t *testing.T) {
 		if !strings.Contains(text, "\npermissions:\n  contents: read\n") {
 			t.Errorf("%s: the workflow permissions are not contents: read", file)
 		}
-		for _, bad := range []string{"issues: write", "pull-requests: write", "contents: write", "gh issue", "gh pr comment", "gh api"} {
+		for _, bad := range []string{"issues: write", "pull-requests: write", "contents: write", "gh issue", "gh pr comment", "gh api", "fuzz.log |", "cat \"$RUNNER_TEMP/fuzz"} {
 			if strings.Contains(text, bad) {
 				t.Errorf("%s: contains %q; a fuzz finding is never posted (G5, docs/ci-policy.md, Fuzzing)", file, bad)
 			}

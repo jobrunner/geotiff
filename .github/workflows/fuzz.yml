@@ -12,12 +12,16 @@
 # speeds up later runs: the regression inputs are the files committed under
 # <package>/testdata/fuzz/<target>/, which the cache never replaces.
 #
-# A crash fails the job. Its new failing input is uploaded as the artifact
-# fuzz-reproducer-<package>-<target>, kept for 7 days, and never posted as
-# an issue or a comment: a crashing input can be security relevant and is
-# triaged privately (docs/ci-policy.md, Fuzzing). The gate report fuzz has
-# the category security for a crash and infrastructure for a run that
-# timed out or did not build.
+# A crash fails the job. A crashing input can be security relevant, and the
+# artifacts and logs of a public repository are public, so the output of
+# go test never reaches the job log (scripts/fuzz-run.sh prints a summary
+# line only). The new failing inputs, the full log and a manifest are
+# uploaded only encrypted to .github/quality/fuzz-recipient.pem, as the
+# artifact fuzz-crash-<package>-<target>, kept for 7 days, and never posted
+# as an issue or a comment; the triage is private (docs/ci-policy.md,
+# Fuzzing). The gate report fuzz has the category security for a crash and
+# infrastructure for a run that timed out or did not build, and names the
+# SHA-256 of a reproducer, never its content or the failure message.
 name: Fuzzing
 
 on:
@@ -138,7 +142,7 @@ jobs:
           FUZZTIME: ${{ needs.targets.outputs.fuzztime }}
         run: |
           set -euo pipefail
-          bash scripts/fuzz-run.sh "$PKG" "$TARGET" "$FUZZTIME" "$RUNNER_TEMP/fuzz"
+          bash scripts/fuzz-run.sh "$PKG" "$TARGET" "$FUZZTIME" "$RUNNER_TEMP/fuzz" .github/quality/fuzz-recipient.pem
 
       # qa fuzz also runs when the fuzz step failed or timed out: a crash
       # has the category security, a run that did not finish or did not
@@ -154,6 +158,7 @@ jobs:
           commit=$(git rev-parse HEAD)
           go -C tools/qa run . fuzz -package "$PKG" -target "$TARGET" -fuzztime "$FUZZTIME" \
             -log "$RUNNER_TEMP/fuzz/fuzz.log" -exit "$RUNNER_TEMP/fuzz/fuzz.exit" \
+            -reproducers "$RUNNER_TEMP/fuzz/reproducers" \
             -report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"
 
       - name: Save the generated inputs
@@ -163,23 +168,16 @@ jobs:
           path: ${{ steps.name.outputs.cache }}
           key: fuzz-${{ steps.name.outputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      # Only after a crash: the new failing input at the path at which a
-      # fix commits it, kept for 7 days. The run posts it nowhere else.
-      - name: Upload the reproducers
+      # Only after a failed run: the encrypted bundle of scripts/fuzz-run.sh
+      # with the reproducers, the full log and a manifest. Nothing from
+      # testdata/fuzz and not the raw log is uploaded in plain text: the
+      # artifacts and logs of a public repository are public (G5).
+      - name: Upload the encrypted crash bundle
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-reproducer-${{ steps.name.outputs.name }}
-          path: ${{ runner.temp }}/fuzz/reproducers/
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Upload the log
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fuzz-log-${{ steps.name.outputs.name }}
-          path: ${{ runner.temp }}/fuzz/fuzz.log
+          name: fuzz-crash-${{ steps.name.outputs.name }}
+          path: ${{ runner.temp }}/fuzz/crash.cms
           if-no-files-found: ignore
           retention-days: 7
 

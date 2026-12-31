@@ -2,12 +2,24 @@
 # One fuzz job of CI (.github/workflows/ci.yml and fuzz.yml): fuzzes one
 # target of the module in the current directory and records the run.
 #
-#   scripts/fuzz-run.sh <package> <target> <fuzztime> <outdir>
+#   scripts/fuzz-run.sh <package> <target> <fuzztime> <outdir> <recipient.pem>
 #
 # <package> is the directory of the package relative to the module root,
 # "." for the root package, and <target> a fuzz target in it, as
 # scripts/fuzz-targets.sh lists them. <fuzztime> is a duration of hours,
-# minutes and seconds such as 30s or 1h30m. The script writes to <outdir>:
+# minutes and seconds such as 30s or 1h30m. <recipient.pem> is the
+# certificate the crash bundle is encrypted to
+# (.github/quality/fuzz-recipient.pem in CI).
+#
+# A crashing input can be security relevant, and the output of go test can
+# carry input bytes in a panic message or a stack trace. The artifacts and
+# logs of a public repository are public, so the output of go test never
+# reaches the job log: the script prints the go test command and one
+# summary line only,
+#
+#   fuzz <package> <target>: outcome=<ok|crash|infrastructure> reproducer-sha256=<hash|none> artifact=<name|none>
+#
+# and writes to <outdir>:
 #
 #   fuzz.log     the output of go test -fuzz
 #   fuzz.exit    the exit status of go test, written once go test returned;
@@ -16,17 +28,23 @@
 #                <package>/testdata/fuzz/<target>/<hash>, the path at which
 #                a fix commits them as a regression test; committed
 #                inputs are not copied
+#   crash.cms    only after a failed run: a tar of reproducers/, fuzz.log
+#                and manifest.json, encrypted with CMS (AES-256-GCM) to
+#                the recipient; the only file CI uploads besides the gate
+#                report, as the artifact fuzz-crash-<package>-<target>
 #
 # qa fuzz evaluates fuzz.log and fuzz.exit. The script exits with the
-# status of go test, or with status 2 for invalid arguments, before go
-# test runs.
+# status of go test. Invalid arguments and a missing, invalid or expired
+# recipient certificate exit with status 2 before go test runs, so that
+# qa fuzz reports an infrastructure error; a failed encryption exits with
+# status 2 as well.
 set -uo pipefail
 
-if [ "$#" -ne 4 ]; then
-	echo "usage: $0 <package> <target> <fuzztime> <outdir>" >&2
+if [ "$#" -ne 5 ]; then
+	echo "usage: $0 <package> <target> <fuzztime> <outdir> <recipient.pem>" >&2
 	exit 2
 fi
-pkg=$1 target=$2 fuzztime=$3 out=$4
+pkg=$1 target=$2 fuzztime=$3 out=$4 recipient=$5
 
 if ! [[ "$target" =~ ^Fuzz[A-Za-z0-9_]*$ ]]; then
 	echo "$0: not the name of a fuzz target: $target" >&2
@@ -40,25 +58,34 @@ if ! [[ "$fuzztime" =~ ^([0-9]{1,5}h)?([0-9]{1,5}m)?([0-9]{1,5}s)?$ ]] || [ -z "
 	echo "$0: invalid duration: $fuzztime" >&2
 	exit 2
 fi
+if ! openssl x509 -in "$recipient" -noout -checkend 0 >/dev/null 2>&1; then
+	echo "$0: the recipient certificate $recipient is missing, invalid or expired" >&2
+	exit 2
+fi
 
 mkdir -p "$out" || exit 2
-rm -rf "$out/fuzz.log" "$out/fuzz.exit" "$out/reproducers"
+rm -rf "$out/fuzz.log" "$out/fuzz.exit" "$out/reproducers" "$out/manifest.json" "$out/bundle.tar" "$out/crash.cms"
 
 dir=$pkg
 arg=./$pkg
+name=${pkg//\//-}
 if [ "$pkg" = . ]; then
 	arg=.
+	name=root
 fi
+artifact=fuzz-crash-$name-$target
 corpus="$dir/testdata/fuzz/$target"
 
 echo "go test -run='^\$' -fuzz='^$target\$' -fuzztime=$fuzztime $arg"
-go test -run='^$' -fuzz="^$target\$" -fuzztime="$fuzztime" "$arg" </dev/null 2>&1 | tee "$out/fuzz.log"
-status=${PIPESTATUS[0]}
+go test -run='^$' -fuzz="^$target\$" -fuzztime="$fuzztime" "$arg" </dev/null >"$out/fuzz.log" 2>&1
+status=$?
 echo "$status" >"$out/fuzz.exit"
 
 # New failing inputs: the files in the corpus directory that git does not
-# track. The cache of generated inputs lives in GOCACHE, not here.
-# A failure to list them fails the job even if go test passed.
+# track. The cache of generated inputs lives in GOCACHE, not here. A
+# failure to list them fails the job even if go test passed.
+hashes=()
+entries=()
 if [ -d "$corpus" ]; then
 	if ! git ls-files -z --others -- "$corpus" >"$out/new-inputs.z"; then
 		echo "$0: cannot list the new inputs in $corpus" >&2
@@ -67,8 +94,62 @@ if [ -d "$corpus" ]; then
 	while IFS= read -r -d '' f; do
 		mkdir -p "$out/reproducers/$(dirname "$f")"
 		cp "$f" "$out/reproducers/$f"
-		echo "reproducer: $f"
+		h=$(openssl dgst -sha256 -r "$f" | cut -d' ' -f1)
+		hashes+=("$h")
+		entries+=("{\"path\": \"$f\", \"sha256\": \"$h\"}")
 	done <"$out/new-inputs.z"
 	rm -f "$out/new-inputs.z"
 fi
+
+if [ "$status" -eq 0 ]; then
+	outcome=ok
+elif grep -Eq "^--- FAIL: $target \\(" "$out/fuzz.log"; then
+	outcome=crash
+else
+	outcome=infrastructure
+fi
+
+if [ "$status" -ne 0 ]; then
+	commit=$(git rev-parse HEAD 2>/dev/null) || commit=""
+	[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || commit=unknown
+	goversion=$(go env GOVERSION 2>/dev/null) || goversion=""
+	[[ "$goversion" =~ ^go[0-9A-Za-z.+-]+$ ]] || goversion=unknown
+	list=""
+	for e in "${entries[@]}"; do
+		list+="${list:+, }$e"
+	done
+	cat >"$out/manifest.json" <<EOF
+{
+  "target": "$target",
+  "package": "$pkg",
+  "commit": "$commit",
+  "go_version": "$goversion",
+  "fuzztime": "$fuzztime",
+  "exit_status": $status,
+  "outcome": "$outcome",
+  "reproducers": [$list]
+}
+EOF
+	members=(manifest.json fuzz.log)
+	[ -d "$out/reproducers" ] && members+=(reproducers)
+	if ! tar -cf "$out/bundle.tar" -C "$out" "${members[@]}" ||
+		! openssl cms -encrypt -binary -aes-256-gcm -outform DER \
+			-in "$out/bundle.tar" -out "$out/crash.cms" "$recipient" 2>/dev/null; then
+		echo "$0: cannot encrypt the crash bundle" >&2
+		rm -f "$out/bundle.tar" "$out/crash.cms"
+		exit 2
+	fi
+	rm -f "$out/bundle.tar"
+else
+	artifact=none
+fi
+
+sums=none
+if [ "${#hashes[@]}" -gt 0 ]; then
+	sums=$(
+		IFS=,
+		echo "${hashes[*]}"
+	)
+fi
+echo "fuzz $pkg $target: outcome=$outcome reproducer-sha256=$sums artifact=$artifact"
 exit "$status"

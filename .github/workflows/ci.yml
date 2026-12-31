@@ -226,7 +226,9 @@ jobs:
   # Fuzzing: scripts/fuzz-targets.sh lists the fuzz targets, so a new
   # target runs without a change here; fuzz-run fuzzes each one for 30
   # seconds on top of its seed corpus, and "fuzz (smoke)" is the required
-  # check. Longer runs: fuzz.yml, or make fuzz FUZZTIME=10m.
+  # check. As in fuzz.yml, the output of go test stays out of the job log
+  # and a crash is uploaded only encrypted. Longer runs: fuzz.yml, or make
+  # fuzz FUZZTIME=10m.
   fuzz-targets:
     name: fuzz targets
     runs-on: ubuntu-latest
@@ -279,7 +281,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          bash scripts/fuzz-run.sh "$PKG" "$TARGET" 30s "$RUNNER_TEMP/fuzz"
+          bash scripts/fuzz-run.sh "$PKG" "$TARGET" 30s "$RUNNER_TEMP/fuzz" .github/quality/fuzz-recipient.pem
 
       - name: Report name
         id: name
@@ -306,15 +308,21 @@ jobs:
           commit=$(git rev-parse HEAD)
           go -C tools/qa run . fuzz -package "$PKG" -target "$TARGET" -fuzztime 30s \
             -log "$RUNNER_TEMP/fuzz/fuzz.log" -exit "$RUNNER_TEMP/fuzz/fuzz.exit" \
+            -reproducers "$RUNNER_TEMP/fuzz/reproducers" \
             -report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"
 
-      - name: Upload the log
+      # Only after a failed run: the encrypted bundle of scripts/fuzz-run.sh
+      # with the reproducers, the full log and a manifest. Nothing from
+      # testdata/fuzz and not the raw log is uploaded in plain text: the
+      # artifacts and logs of a public repository are public (G5).
+      - name: Upload the encrypted crash bundle
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-log-${{ steps.name.outputs.name }}
-          path: ${{ runner.temp }}/fuzz/fuzz.log
+          name: fuzz-crash-${{ steps.name.outputs.name }}
+          path: ${{ runner.temp }}/fuzz/crash.cms
           if-no-files-found: ignore
+          retention-days: 7
 
       # The gate report (docs/qa-report-schema.md), uploaded last, also when
       # an earlier step failed.

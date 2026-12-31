@@ -10,6 +10,7 @@ quality   .github/quality/mutation.txt
 quality   .github/quality/bench.txt
 selection .github/quality/mutation-select.txt
 policy    .github/quality/mutation-equivalent.txt
+policy    .github/quality/fuzz-recipient.pem # the recipient of the encrypted fuzz crash bundles
 policy    .github/policy/**
 policy    .github/zizmor.yml
 policy    .github/dependabot.yml
