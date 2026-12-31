@@ -44,22 +44,26 @@ bash "$root/crs/testdata/gen.sh" --out "$out/crs/testdata"
 # tcmalloc, whose reused memory makes these bytes differ from run to run.
 # glibc malloc with MALLOC_PERTURB_ and without the thread cache fills every
 # allocation with a fixed pattern instead, so the blobs are reproducible.
-LD_PRELOAD='' MALLOC_PERTURB_=165 GLIBC_TUNABLES=glibc.malloc.tcache_count=0 \
+# The pattern ends up in the blobs: the value is part of the pin and changes
+# only together with regenerated fixtures. versions.json records it.
+malloc_perturb=165
+LD_PRELOAD='' MALLOC_PERTURB_=$malloc_perturb GLIBC_TUNABLES=glibc.malloc.tcache_count=0 \
     python3 -I "$root/lerc/testdata/gen.py" --out "$out/lerc/testdata"
 bash "$root/internal/ccitt/testdata/gen.sh" --out "$out/internal/ccitt/testdata"
 
 gdal=$(gdalinfo --version | awk '{ sub(/,$/, "", $2); print $2 }')
 proj=$(proj </dev/null 2>&1 | awk 'NR == 1 { sub(/,$/, "", $2); print $2 }')
 libtiff=$({ tiffcp -h 2>&1 || true; } | awk 'NR == 1 { print $3 }')
-python3 -I - "$out/versions.json" "$gdal" "$proj" "$libtiff" <<'EOF'
+python3 -I - "$out/versions.json" "$gdal" "$proj" "$libtiff" "$malloc_perturb" <<'EOF'
 import importlib.metadata
 import json
 import platform
 import sys
 
-path, gdal, proj, libtiff = sys.argv[1:]
+path, gdal, proj, libtiff, malloc_perturb = sys.argv[1:]
 versions = {"gdal": gdal, "proj": proj, "python": platform.python_version(),
-            "pylerc": importlib.metadata.version("pylerc"), "libtiff": libtiff}
+            "pylerc": importlib.metadata.version("pylerc"), "libtiff": libtiff,
+            "malloc_perturb": malloc_perturb}
 for k, v in versions.items():
     if not v:
         sys.exit(f"regen.sh: version of {k} not found")

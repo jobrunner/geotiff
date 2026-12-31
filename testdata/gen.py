@@ -7,7 +7,8 @@ the reference the Go tests compare against. Run from the repository root:
 
     python3 -I testdata/gen.py [--out DIR]
 
-DIR defaults to testdata/gdal. Requires GDAL >= 3.11 (gdal_translate,
+DIR defaults to testdata/gdal. An existing DIR is replaced only if it is
+empty or holds a manifest.json from an earlier run. Requires GDAL >= 3.11 (gdal_translate,
 gdalinfo, gdaladdo, gdaltransform) and PROJ (proj) on PATH. Only the
 Python standard library is used. The reference corpus is produced in the
 pinned reference environment by scripts/regen.sh.
@@ -178,7 +179,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", default=OUT, help="output directory (default: %(default)s)")
     OUT = os.path.abspath(ap.parse_args().out)
+    # Replace only an earlier output of this script or an empty directory.
     if os.path.exists(OUT):
+        if os.listdir(OUT) and not os.path.isfile(os.path.join(OUT, "manifest.json")):
+            sys.exit(f"gen.py: {OUT} is not empty and has no manifest.json; not deleting it")
         shutil.rmtree(OUT)
     os.makedirs(OUT)
     work = tempfile.mkdtemp()

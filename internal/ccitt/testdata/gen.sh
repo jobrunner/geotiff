@@ -7,7 +7,8 @@
 #
 # Usage: bash internal/ccitt/testdata/gen.sh [--out DIR] [--fetch-only]
 #
-# DIR defaults to this directory. The upstream archives are verified against
+# DIR defaults to this directory; another DIR must be empty or hold a
+# manifest.json from an earlier run. The upstream archives are verified against
 # the SHA-256 checksums below. If GEOTIFF_DL_CACHE names a directory, the
 # archives are taken from there and downloaded into it only when missing;
 # --fetch-only fills that directory and generates nothing.
@@ -52,6 +53,11 @@ if $fetch_only; then
 fi
 
 mkdir -p "$work/x" "$work/src" "$out"
+# Replace only an earlier output of this script or fill an empty directory.
+if [ -n "$(ls -A "$out")" ] && [ ! -f "$out/manifest.json" ]; then
+    echo "gen.sh: $out is not empty and has no manifest.json; not replacing files in it" >&2
+    exit 2
+fi
 tar -xzf "$dl/pics-3.8.0.tar.gz" -C "$work/x"
 tar -xzf "$dl/tiff-4.7.0.tar.gz" -C "$work/x"
 unzip -q "$dl/x-image-v0.33.0.zip" -d "$work/x"

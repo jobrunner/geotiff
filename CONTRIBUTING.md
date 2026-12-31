@@ -35,7 +35,10 @@ scripts/reference-env.sh scripts/regen.sh .regen
 `scripts/reference-env.sh` runs a command in the container image named in
 `.github/quality/reference-env.txt`, pinned by digest and platform
 (`linux/amd64`, emulated on other hosts), with the packages listed there and
-in `testdata/requirements.txt`. It needs Docker or Podman. Only the
+in `testdata/requirements.txt`. PROJ has no optional grids there, so
+datum shifts such as OSGB36 or NAD83 use a Helmert transformation; the
+probes of `british_grid.tif` and `userdefined_lcc_usft.tif` lie about 1.8 m
+and 0.5 m from a grid-based result. It needs Docker or Podman. Only the
 preparation of the image has network access; the generators run without it.
 `scripts/regen.sh` writes all four corpora into the given directory, which
 must be new or empty, in the same layout as the repository, together with
