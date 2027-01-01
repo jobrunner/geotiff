@@ -80,8 +80,8 @@ func newDiffTree(t *testing.T) diffTree {
 	writeTree(t, tr.want, "tools/qa/go.mod", "module qa\n")
 	writeTree(t, tr.want, "tools/qa/testdata/report.json", "{}")
 	writeTree(t, tr.want, "tools/qa/testdata/select/go.mod", "module select\n")
-	writeTree(t, tr.want, "examples/other/go.mod", "module other\n")
-	writeTree(t, tr.want, "examples/other/testdata/x.bin", "x")
+	// Dot directories at the top are skipped.
+	writeTree(t, tr.want, ".regen/testdata/gdal/x.tif", "regenerated elsewhere")
 	writeFiles(t, dir, "differential.txt", diffConfig, "reference-env.txt", diffEnv)
 	writeTree(t, tr.got, "versions.json", diffVersions)
 	return tr
@@ -154,6 +154,18 @@ func TestDifferential(t *testing.T) {
 		{name: "manifest_number_formatting", exit: 0,
 			mutate: func(t *testing.T, tr diffTree) {
 				writeTree(t, tr.got, gdalManifest, `{"gdal": "3.13.2", "cases": [{"file": "a.tif", "sha256": "aa", "probe": {"lon": 9}}]}`)
+			}},
+		{name: "manifest_big_integer", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.want, gdalManifest, `{"gdal": "3.13.2", "cases": [{"file": "a.tif", "sha256": "aa", "probe": {"lon": 9.0}, "nodata": 18446744073709551888}]}`)
+				writeTree(t, tr.got, gdalManifest, `{"gdal": "3.13.2", "cases": [{"file": "a.tif", "sha256": "aa", "probe": {"lon": 9.0}, "nodata": 18446744073709551889}]}`)
+			},
+			want: []DiffMismatch{{Domain: "tiff", File: gdalManifest, Case: "a.tif", Metric: "nodata", Expected: "18446744073709551888", Actual: "18446744073709551889"}}},
+		{name: "manifest_big_integer_equal", exit: 0,
+			mutate: func(t *testing.T, tr diffTree) {
+				for _, root := range []string{tr.want, tr.got} {
+					writeTree(t, root, gdalManifest, `{"gdal": "3.13.2", "cases": [{"file": "a.tif", "sha256": "aa", "probe": {"lon": 9.0}, "nodata": 18446744073709551615}]}`)
+				}
 			}},
 		{name: "manifest_header_differs", exit: 1,
 			mutate: func(t *testing.T, tr diffTree) {
@@ -296,20 +308,45 @@ func TestDifferentialReportItem(t *testing.T) {
 // TestFixturesUnreferenced checks that a committed fixture that no
 // generator writes fails the gate unless an unreferenced line names it.
 func TestFixturesUnreferenced(t *testing.T) {
-	for _, rel := range []string{"testdata/gdal/extra.tif", "codec/testdata/extra.bin", "testdata/extra.tif", "examples/pointserver/testdata/legend.json", "lerc/testdata/gen.json"} {
-		t.Run(rel, func(t *testing.T) {
+	const fuzz = "go test fuzz v1\nint(1)\n"
+	for _, tc := range []struct{ rel, content string }{
+		{"codec/testdata/extra.bin", "extra"},
+		{"testdata/extra.tif", "extra"},
+		{"examples/pointserver/testdata/legend.json", "extra"},
+		{"lerc/testdata/gen.json", "extra"},
+		// Dot directories count below the top of the repository.
+		{"codec/testdata/.hidden/x.tif", "extra"},
+		{"codec/.cache/testdata/x.tif", "extra"},
+		{"testdata/.git/x.tif", "extra"},
+		// A go.mod outside excludedModules does not change the scope.
+		{"examples/other/testdata/x.bin", "extra"},
+		// Generator sources are exact paths, not base names.
+		{"codec/testdata/gen.py", "extra"},
+		{"codec/testdata/README.md", "extra"},
+		{"lerc/testdata/gdal/requirements.txt", "extra"},
+		// A fuzz corpus entry needs the header and its own testdata level.
+		{"codec/testdata/fuzz/FuzzLZW/abc", "extra"},
+		{"codec/testdata/fuzz/FuzzLZW/empty", ""},
+		{"codec/testdata/x/testdata/fuzz/FuzzLZW/abc", fuzz},
+		{"codec/testdata/fuzz/abc", fuzz},
+	} {
+		t.Run(tc.rel, func(t *testing.T) {
 			tr := newDiffTree(t)
-			writeTree(t, tr.want, rel, "extra")
+			if strings.HasPrefix(tc.rel, "examples/other/") {
+				writeTree(t, tr.want, "examples/other/go.mod", "module other\n")
+			}
+			writeTree(t, tr.want, tc.rel, tc.content)
 			res := tr.evaluate(t)
-			if !slices.Equal(res.Unreferenced, []string{rel}) || len(res.Mismatches) != 0 || len(res.Infrastructure) != 0 {
+			if !slices.Equal(res.Unreferenced, []string{tc.rel}) || len(res.Mismatches) != 0 || len(res.Infrastructure) != 0 {
 				t.Fatalf("result %+v", res)
 			}
 			if err := runDifferential(tr.args()); !errors.Is(err, errGate) {
 				t.Fatalf("error %v, want the gate to fail", err)
 			}
+			sum := sha256Hex([]byte(tc.content))
 			r := wantReport(t, tr.report, "differential", statusFailed, categoryPolicy)
-			if len(r.Items) != 1 || r.Items[0].Reason != "unreferenced_fixture" || r.Items[0].File != rel ||
-				!strings.HasSuffix(r.Items[0].Actual, "sha256:"+sha256Hex([]byte("extra"))) {
+			if len(r.Items) != 1 || r.Items[0].Reason != "unreferenced_fixture" || r.Items[0].File != tc.rel ||
+				!strings.HasSuffix(r.Items[0].Actual, "sha256:"+sum) {
 				t.Errorf("items %+v", r.Items)
 			}
 
@@ -317,7 +354,7 @@ func TestFixturesUnreferenced(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			writeFiles(t, filepath.Dir(tr.config), filepath.Base(tr.config), string(cfg)+"unreferenced "+rel+" sha256:"+sha256Hex([]byte("extra"))+" # copied from elsewhere\n")
+			writeFiles(t, filepath.Dir(tr.config), filepath.Base(tr.config), string(cfg)+"unreferenced "+tc.rel+" sha256:"+sum+" # copied from elsewhere\n")
 			if err := runDifferential(tr.args()); err != nil {
 				t.Fatalf("listed: error %v", err)
 			}
@@ -325,16 +362,102 @@ func TestFixturesUnreferenced(t *testing.T) {
 		})
 	}
 
-	// A mismatch outranks an unreferenced fixture in the category.
+	// Out of scope: the excluded module, fuzz corpus entries and generator
+	// sources.
 	tr := newDiffTree(t)
+	writeTree(t, tr.want, "tools/qa/testdata/new.bin", "x")
+	writeTree(t, tr.want, "tools/qa/testdata/select/testdata/y", "y")
+	writeTree(t, tr.want, "codec/testdata/fuzz/FuzzLZW/abc", fuzz)
+	writeTree(t, tr.want, "testdata/fuzz/FuzzOpen/abc", fuzz)
+	writeTree(t, tr.want, "internal/ccitt/testdata/gen.py", "x")
+	if err := os.Remove(filepath.Join(tr.want, "tools", "qa", "go.mod")); err != nil {
+		t.Fatal(err)
+	}
+	if res := tr.evaluate(t); len(res.Unreferenced) != 0 || len(res.Mismatches) != 0 {
+		t.Errorf("out of scope: %+v", res)
+	}
+
+	// A file in a directory of the regeneration that it did not write is
+	// not_regenerated, and outranks an unreferenced fixture in the category.
+	tr = newDiffTree(t)
 	writeTree(t, tr.want, "testdata/gdal/extra.tif", "extra")
-	writeTree(t, tr.got, "testdata/gdal/a.tif", "tiff A")
+	writeTree(t, tr.want, "lerc/testdata/esri/extra.lerc2", "extra")
+	writeTree(t, tr.want, "codec/testdata/extra.bin", "extra")
+	res := tr.evaluate(t)
+	want := []DiffMismatch{
+		{Domain: "lerc", File: "lerc/testdata/esri/extra.lerc2", Metric: "file", Expected: "present", Actual: absent},
+		{Domain: "tiff", File: "testdata/gdal/extra.tif", Metric: "file", Expected: "present", Actual: absent},
+	}
+	if !slices.Equal(res.Mismatches, want) || !slices.Equal(res.Unreferenced, []string{"codec/testdata/extra.bin"}) {
+		t.Errorf("result %+v", res)
+	}
 	if err := runDifferential(tr.args()); !errors.Is(err, errGate) {
 		t.Fatalf("error %v", err)
 	}
 	r := wantReport(t, tr.report, "differential", statusFailed, categoryCode)
-	if !slices.Equal(reasons(r), []string{"reference_mismatch", "unreferenced_fixture"}) {
+	if !slices.Equal(reasons(r), []string{"not_regenerated", "not_regenerated", "unreferenced_fixture"}) {
 		t.Errorf("reasons %q", reasons(r))
+	}
+}
+
+// TestDifferentialNotRegular checks that an entry that is not a regular
+// file, in either tree, is an error and is never followed.
+func TestDifferentialNotRegular(t *testing.T) {
+	for name, setup := range map[string]func(t *testing.T, tr diffTree) string{
+		"want file link": func(t *testing.T, tr diffTree) string {
+			return filepath.Join(tr.want, "codec", "testdata", "link.bin")
+		},
+		"want testdata link": func(t *testing.T, tr diffTree) string {
+			return filepath.Join(tr.want, "codec", "testdata")
+		},
+		"want generated link": func(t *testing.T, tr diffTree) string {
+			p := filepath.Join(tr.want, "testdata", "gdal", "a.tif")
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		},
+		"got file link": func(t *testing.T, tr diffTree) string {
+			p := filepath.Join(tr.got, "testdata", "gdal", "a.tif")
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		},
+		"got extra link": func(t *testing.T, tr diffTree) string {
+			return filepath.Join(tr.got, "other")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := newDiffTree(t)
+			link := setup(t, tr)
+			if err := os.MkdirAll(filepath.Dir(link), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(tr.want, "crs", "testdata", "reference.csv"), link); err != nil {
+				t.Fatal(err)
+			}
+			err := runDifferential(tr.args())
+			if exitOf(err) != 2 || !strings.Contains(err.Error(), "not a regular file") {
+				t.Fatalf("error %v, want exit status 2 for a link", err)
+			}
+			r := wantReport(t, tr.report, "differential", statusError, categoryInfrastructure)
+			rel, _ := filepath.Rel(tr.want, link)
+			if strings.HasPrefix(link, tr.got) {
+				rel, _ = filepath.Rel(tr.got, link)
+			}
+			if !strings.Contains(r.Items[0].Actual, filepath.ToSlash(rel)) {
+				t.Errorf("report %+v does not name %s", r.Items, rel)
+			}
+		})
+	}
+	// A link outside testdata, such as a tool in the checkout, is ignored.
+	tr := newDiffTree(t)
+	if err := os.Symlink("lzw.go", filepath.Join(tr.want, "codec", "alias.go")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runDifferential(tr.args()); err != nil {
+		t.Errorf("link outside testdata: error %v", err)
 	}
 }
 
@@ -374,22 +497,17 @@ func TestDifferentialUnreferencedHash(t *testing.T) {
 	}
 }
 
-// TestDifferentialNestedModules checks that the testdata files of a
-// nested module are out of scope, and in scope once the go.mod is gone.
+// TestDifferentialNestedModules checks that only the fixed module roots
+// are out of scope: tools/qa without its go.mod, but not another module.
 func TestDifferentialNestedModules(t *testing.T) {
 	tr := newDiffTree(t)
-	writeTree(t, tr.want, "tools/qa/testdata/select/testdata/y", "y")
-	if res := tr.evaluate(t); len(res.Unreferenced) != 0 {
-		t.Fatalf("nested modules: unreferenced %q", res.Unreferenced)
+	writeTree(t, tr.want, "examples/other/go.mod", "module other\n")
+	writeTree(t, tr.want, "examples/other/testdata/x.bin", "x")
+	if err := os.Remove(filepath.Join(tr.want, "tools", "qa", "go.mod")); err != nil {
+		t.Fatal(err)
 	}
-	for _, m := range []string{"tools/qa/go.mod", "examples/other/go.mod"} {
-		if err := os.Remove(filepath.Join(tr.want, filepath.FromSlash(m))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	want := []string{"examples/other/testdata/x.bin", "tools/qa/testdata/report.json"}
-	if res := tr.evaluate(t); !slices.Equal(res.Unreferenced, want) {
-		t.Errorf("without go.mod: unreferenced %q, want %q", res.Unreferenced, want)
+	if res := tr.evaluate(t); !slices.Equal(res.Unreferenced, []string{"examples/other/testdata/x.bin"}) {
+		t.Errorf("unreferenced %q", res.Unreferenced)
 	}
 }
 
@@ -400,8 +518,9 @@ func TestDifferentialFuzzCorpus(t *testing.T) {
 	writeTree(t, tr.want, "codec/testdata/fuzz/FuzzLZW/582528ddfad69eb5", "go test fuzz v1\n[]byte(\"x\")\n")
 	writeTree(t, tr.want, "testdata/fuzz/FuzzOpen/abc", "go test fuzz v1\n")
 	writeTree(t, tr.want, "codec/testdata/fuzz/stray.bin", "x")
+	writeTree(t, tr.want, "codec/testdata/fuzz/FuzzLZW/noheader", "go test fuzz v2\n")
 	res := tr.evaluate(t)
-	if !slices.Equal(res.Unreferenced, []string{"codec/testdata/fuzz/stray.bin"}) || len(res.Mismatches) != 0 {
+	if !slices.Equal(res.Unreferenced, []string{"codec/testdata/fuzz/FuzzLZW/noheader", "codec/testdata/fuzz/stray.bin"}) || len(res.Mismatches) != 0 {
 		t.Errorf("result %+v", res)
 	}
 }
@@ -409,17 +528,60 @@ func TestDifferentialFuzzCorpus(t *testing.T) {
 // TestIsFixture checks the scope of the fixture rule.
 func TestIsFixture(t *testing.T) {
 	for rel, want := range map[string]bool{
-		"testdata/gdal/a.tif": true, "testdata/manifest.json": true,
-		"codec/testdata/fuzz/FuzzLZW/abc": false, "testdata/fuzz/FuzzOpen/abc": false, "lerc/testdata/fuzz/Fuzz_2/x": false,
-		"testdata/fuzz/abc": true, "codec/testdata/fuzz/Other/abc": true, "codec/testdata/fuzz/FuzzLZW/sub/abc": true,
-		"codec/testdata/fuzz/Fuzz-x/abc": true,
-		"testdata/gen.py":                false, "crs/testdata/gen.sh": false, "testdata/fetch.sh": false,
+		"testdata/gdal/a.tif": true, "testdata/manifest.json": true, "codec/testdata/fuzz/FuzzLZW/abc": true,
+		"internal/ccitt/testdata/gen.py": false, "internal/ccitt/testdata/gen.sh": false, "internal/ccitt/testdata/README.md": false,
+		"crs/testdata/README.md": false, "lerc/testdata/gen.py": false,
+		"codec/testdata/gen.py": true, "testdata/gdal/README.md": true, "lerc/testdata/gen/gen.py": true,
+		"testdata/gen.py": false, "crs/testdata/gen.sh": false, "testdata/fetch.sh": false,
 		"lerc/testdata/README.md": false, "testdata/requirements.txt": false, "testdata/gen.json": true,
 		"codec/lzw.go": false, "testdata": false, "a/testdata.go": false,
 	} {
 		if got := isFixture(rel); got != want {
 			t.Errorf("%s: %t, want %t", rel, got, want)
 		}
+	}
+	for rel, want := range map[string]bool{
+		"codec/testdata/fuzz/FuzzLZW/abc": true, "testdata/fuzz/FuzzOpen/abc": true, "lerc/testdata/fuzz/Fuzz_2/x": true,
+		"testdata/fuzz/abc": false, "codec/testdata/fuzz/Other/abc": false, "codec/testdata/fuzz/FuzzLZW/sub/abc": false,
+		"codec/testdata/fuzz/Fuzz-x/abc": false, "a/testdata/b/testdata/fuzz/FuzzA/x": false, "testdata/testdata/fuzz/FuzzA/x": false,
+		"fuzz/FuzzA/x": false,
+	} {
+		if got := isFuzzCorpusPath(rel); got != want {
+			t.Errorf("fuzz corpus %s: %t, want %t", rel, got, want)
+		}
+	}
+}
+
+// TestGeneratorSourcesComplete checks generatorSources against the
+// repository: every committed file inside testdata named like a generator
+// source or a README is listed, and every listed path exists.
+func TestGeneratorSourcesComplete(t *testing.T) {
+	var found []string
+	err := filepath.WalkDir("../..", func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel := filepath.ToSlash(strings.TrimPrefix(p, "../../"))
+		if d.IsDir() {
+			if rel == "tools/qa" || (strings.HasPrefix(d.Name(), ".") && p != "../..") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		base := d.Name()
+		if isFixture(rel) || slices.Contains(generatorSources, rel) {
+			if strings.HasSuffix(base, ".py") || strings.HasSuffix(base, ".sh") || strings.HasPrefix(base, "README") || base == "requirements.txt" {
+				found = append(found, rel)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(found)
+	if !slices.Equal(found, generatorSources) {
+		t.Errorf("generator sources in the tree %q, listed %q", found, generatorSources)
 	}
 }
 
@@ -527,6 +689,12 @@ func TestDifferentialInputErrors(t *testing.T) {
 		},
 		"manifest without cases": func(t *testing.T, tr diffTree) {
 			writeTree(t, tr.want, "testdata/gdal/manifest.json", `{"gdal": "3.13.2"}`)
+		},
+		"duplicate key": func(t *testing.T, tr diffTree) {
+			writeTree(t, tr.want, "testdata/gdal/manifest.json", `{"gdal": "3.13.2", "gdal": "3.13.3", "cases": [{"file": "a.tif", "sha256": "aa", "probe": {"lon": 9.0}}]}`)
+		},
+		"duplicate nested key": func(t *testing.T, tr diffTree) {
+			writeTree(t, tr.want, "lerc/testdata/gen/cases.json", `[{"file": "v.lerc2", "maxZError": 0.5, "ref": {"bands": [{"dataSha256": "d1", "dataSha256": "d1"}]}}]`)
 		},
 		"case without file": func(t *testing.T, tr diffTree) {
 			writeTree(t, tr.got, "internal/ccitt/testdata/manifest.json", `[{"sha256": "ff"}]`)

@@ -193,8 +193,8 @@ func diffBenchConfig(p string, base, head []byte, f func(reason, detail string, 
 // diffDifferentialConfig compares two versions of differential.txt. A
 // larger or new tolerance widens the gate, as does a new unreferenced
 // path or a new hash for a listed path; both need an authorization. A
-// smaller or removed tolerance and a removed path do not: the evaluator and the tests fail without a
-// tolerance they need.
+// smaller or removed tolerance and a removed path do not: the evaluator
+// and the tests fail without a tolerance they need.
 func diffDifferentialConfig(p string, base, head []byte, f func(reason, detail string, auth bool) Finding) ([]Finding, error) {
 	bc, err := parseDifferentialConfig("base "+p, bytes.NewReader(base))
 	if err != nil {

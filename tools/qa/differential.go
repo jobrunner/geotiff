@@ -98,10 +98,36 @@ var geographicEPSG = map[int]bool{4326: true, 4258: true, 4269: true, 4283: true
 
 const referenceCSVHeader = "epsg,lon,lat,x,y,ilon,ilat"
 
-// notFixtures are the base names of files inside testdata directories
-// that are generator sources or documentation, not fixtures. surfaces.txt
-// covers them as control surfaces or fixtures.
-var notFixtures = []string{"gen.py", "gen.sh", "fetch.sh", "README.md", "requirements.txt"}
+// generatorSources are the files inside testdata directories that are
+// generator sources or documentation, not fixtures. They are exact
+// repository paths, so that a new one needs a change of tools/qa, a
+// control surface; surfaces.txt covers them as fixtures or scripts.
+var generatorSources = []string{
+	"crs/testdata/README.md",
+	"crs/testdata/gen.sh",
+	"internal/ccitt/testdata/README.md",
+	"internal/ccitt/testdata/gen.py",
+	"internal/ccitt/testdata/gen.sh",
+	"lerc/testdata/README.md",
+	"lerc/testdata/gen.py",
+	"testdata/fetch.sh",
+	"testdata/gen.py",
+	"testdata/requirements.txt",
+}
+
+// excludedModules are the roots of the nested modules whose testdata
+// directories are out of scope. The list is fixed: a go.mod elsewhere in
+// the tree does not change the scope.
+var excludedModules = []string{"tools/qa"}
+
+// regenDirs are the directories that scripts/regen.sh writes. A committed
+// file below one of them that the regeneration lacks is not_regenerated.
+// Every manifest lists files of its own directory, so this covers the
+// files that a manifest case names.
+var regenDirs = []string{"testdata/gdal", "crs/testdata", "lerc/testdata/gen", "lerc/testdata/esri", "internal/ccitt/testdata"}
+
+// fuzzHeader starts every file of a Go fuzz corpus.
+const fuzzHeader = "go test fuzz v1\n"
 
 var sha256HexRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
@@ -261,14 +287,15 @@ func readVersions(p string) (map[string]string, error) {
 // compared. Otherwise every file in got except versions.json must exist
 // in want: manifests are compared field by field with the cases keyed by
 // their "file" field, reference.csv row by row with the crs tolerances,
-// and other files by SHA-256. A fixture in want is a file below a
-// directory named testdata, outside directories whose name starts with
-// "." and outside nested modules (directories below want with a go.mod),
-// whose base name is not one of notFixtures. A fixture that got lacks must
-// have an unreferenced line with its SHA-256; a different content is a
-// mismatch, a missing line makes it Unreferenced. An unreferenced line
-// for a path that is no such fixture is Stale. The error reports unreadable or malformed input and a
-// missing expected version or crs tolerance.
+// and other files by SHA-256. A fixture in want is a file that isFixture
+// accepts, outside directories at the top of want whose name starts with
+// "." and outside excludedModules. A fixture that got lacks must have an
+// unreferenced line with its SHA-256; a different content is a mismatch.
+// Without a line it is a not_regenerated mismatch below regenDirs and
+// Unreferenced elsewhere. An unreferenced line for a path that is no such
+// fixture is Stale. The error reports unreadable or malformed input, an
+// entry that is not a regular file, and a missing expected version or crs
+// tolerance.
 func EvaluateDifferential(want, got string, cfg DifferentialConfig, versions, expected map[string]string) (DiffResult, error) {
 	var res DiffResult
 	for _, tool := range referenceTools {
@@ -296,11 +323,11 @@ func EvaluateDifferential(want, got string, cfg DifferentialConfig, versions, ex
 	if len(res.Infrastructure) > 0 {
 		return res, nil
 	}
-	gotFiles, err := listFiles(got, false, func(rel string) bool { return rel != versionsFile })
+	gotFiles, err := listFiles(got, nil, func(rel string) (bool, error) { return rel != versionsFile, nil })
 	if err != nil {
 		return res, err
 	}
-	wantFiles, err := listFiles(want, true, isFixture)
+	wantFiles, err := listFiles(want, excludedModules, func(rel string) (bool, error) { return isFixtureFile(want, rel) })
 	if err != nil {
 		return res, err
 	}
@@ -339,7 +366,11 @@ func EvaluateDifferential(want, got string, cfg DifferentialConfig, versions, ex
 			continue
 		}
 		sum, listed := cfg.Unreferenced[rel]
-		if !listed {
+		switch {
+		case !listed && inRegenDir(rel):
+			res.Mismatches = append(res.Mismatches, DiffMismatch{Domain: domainOf(rel), File: rel, Metric: "file", Expected: "present", Actual: absent})
+			continue
+		case !listed:
 			res.Unreferenced = append(res.Unreferenced, rel)
 			continue
 		}
@@ -360,53 +391,91 @@ func EvaluateDifferential(want, got string, cfg DifferentialConfig, versions, ex
 	return res, nil
 }
 
+// inRegenDir reports whether rel lies below one of regenDirs.
+func inRegenDir(rel string) bool {
+	return slices.ContainsFunc(regenDirs, func(d string) bool { return strings.HasPrefix(rel, d+"/") })
+}
+
 // isFixture reports whether the slash-separated relative path lies below
-// a directory named testdata, its base name is not one of notFixtures and
-// it is not a fuzz corpus entry <dir>/testdata/fuzz/<FuzzName>/<file>. A
-// corpus entry has no expected value, only the property that it does not
-// crash; the fixture rule of qa policy still guards its change or
-// deletion.
+// a directory named testdata and is not one of generatorSources.
 func isFixture(rel string) bool {
 	segs := strings.Split(rel, "/")
+	return slices.Contains(segs[:len(segs)-1], "testdata") && !slices.Contains(generatorSources, rel)
+}
+
+// isFuzzCorpusPath reports whether rel has the form
+// <dir>/testdata/fuzz/<FuzzName>/<file>, where dir holds no testdata
+// segment.
+func isFuzzCorpusPath(rel string) bool {
+	segs := strings.Split(rel, "/")
 	n := len(segs)
-	if n >= 4 && segs[n-4] == "testdata" && segs[n-3] == "fuzz" && fuzzTargetRE.MatchString(segs[n-2]) {
-		return false
+	return n >= 4 && segs[n-4] == "testdata" && segs[n-3] == "fuzz" && fuzzTargetRE.MatchString(segs[n-2]) &&
+		!slices.Contains(segs[:n-4], "testdata")
+}
+
+// isFixtureFile is isFixture for the file rel below root, except that an
+// entry of a Go fuzz corpus is no fixture: its path satisfies
+// isFuzzCorpusPath and its content starts with fuzzHeader. Such an entry
+// has no expected value, only the property that it does not crash; the
+// fixture rule of qa policy still guards its change or deletion.
+func isFixtureFile(root, rel string) (bool, error) {
+	if !isFixture(rel) {
+		return false, nil
 	}
-	return slices.Contains(segs[:n-1], "testdata") && !slices.Contains(notFixtures, segs[n-1])
+	if !isFuzzCorpusPath(rel) {
+		return true, nil
+	}
+	f, err := os.Open(filepath.Join(root, filepath.FromSlash(rel))) //nolint:gosec // G304: the fixtures of the checkout are the input
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	head := make([]byte, len(fuzzHeader))
+	n, err := io.ReadFull(f, head)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return false, err
+	}
+	return string(head[:n]) != fuzzHeader, nil
 }
 
 // listFiles returns the sorted slash-separated paths relative to root of
-// the files below root that keep accepts. Directories whose name starts
-// with "." are skipped, and with skipModules also directories below root
-// that hold a go.mod, which belong to another module.
-func listFiles(root string, skipModules bool, keep func(rel string) bool) ([]string, error) {
+// the files below root that keep accepts. Directories directly below root
+// whose name starts with "." are skipped, as are the directories named by
+// skip. Symbolic links are never followed: an entry that is neither a
+// directory nor a regular file is an error when its path has a testdata
+// segment or when skip is nil, as for the regeneration output, which must
+// hold regular files only.
+func listFiles(root string, skip []string, keep func(rel string) (bool, error)) ([]string, error) {
 	var out []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() {
-			if p == root {
-				return nil
-			}
-			if strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
-			}
-			if skipModules {
-				if _, err := os.Lstat(filepath.Join(p, "go.mod")); err == nil {
-					return filepath.SkipDir
-				}
-			}
+		if p == root {
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
 		}
-		if rel = filepath.ToSlash(rel); keep(rel) {
+		rel = filepath.ToSlash(rel)
+		switch {
+		case d.IsDir():
+			if (!strings.Contains(rel, "/") && strings.HasPrefix(rel, ".")) || slices.Contains(skip, rel) {
+				return filepath.SkipDir
+			}
+			return nil
+		case !d.Type().IsRegular():
+			if skip == nil || slices.Contains(strings.Split(rel, "/"), "testdata") {
+				return fmt.Errorf("%s is not a regular file (%s)", rel, d.Type())
+			}
+			return nil
+		}
+		ok, err := keep(rel)
+		if ok {
 			out = append(out, rel)
 		}
-		return nil
+		return err
 	})
 	slices.Sort(out)
 	return out, err
@@ -421,6 +490,9 @@ func sha256Hex(b []byte) string {
 // "cases" array holds them and whose other fields form the header. Every
 // case is an object with a unique string "file".
 func manifestCases(name string, data []byte) (header map[string]any, cases map[string]any, err error) {
+	if err := checkDuplicateKeys(data); err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", name, err)
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var v any
@@ -458,6 +530,58 @@ func manifestCases(name string, data []byte) (header map[string]any, cases map[s
 		cases[file] = obj
 	}
 	return header, cases, nil
+}
+
+// checkDuplicateKeys reports an object in the JSON document data that
+// repeats a key; encoding/json would keep the last value silently.
+func checkDuplicateKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	// Each element of stack is the set of keys of an open object, or nil
+	// for an open array; expectKey tells whether the next token of an
+	// object is a key.
+	var stack []map[string]bool
+	expectKey := []bool{}
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		top := len(stack) - 1
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{':
+				if top >= 0 && stack[top] != nil {
+					expectKey[top] = true
+				}
+				stack, expectKey = append(stack, map[string]bool{}), append(expectKey, true)
+			case '[':
+				if top >= 0 && stack[top] != nil {
+					expectKey[top] = true
+				}
+				stack, expectKey = append(stack, nil), append(expectKey, false)
+			default:
+				stack, expectKey = stack[:top], expectKey[:top]
+			}
+			continue
+		}
+		if top < 0 || stack[top] == nil {
+			continue
+		}
+		if expectKey[top] {
+			k, _ := tok.(string)
+			if stack[top][k] {
+				return fmt.Errorf("key %q repeated", k)
+			}
+			stack[top][k] = true
+			expectKey[top] = false
+			continue
+		}
+		expectKey[top] = true
+	}
 }
 
 // diffManifest compares two manifests field by field.
@@ -683,7 +807,8 @@ func diffReason(m DiffMismatch) string {
 	}
 }
 
-// runDifferential compares the committed references with a regeneration.
+// runDifferential compares the committed references with a regeneration
+// (CI-004).
 func runDifferential(args []string) (err error) {
 	fs := flag.NewFlagSet("differential", flag.ContinueOnError)
 	rep := newGateReport("differential", categoryCode,

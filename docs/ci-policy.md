@@ -672,8 +672,9 @@ in the reference environment that `.github/quality/reference-env.txt`
 pins by image digest, and records the tool versions it finds in
 `versions.json`. `qa differential` compares that output with the
 checkout and writes the gate report `differential`
-(`docs/qa-report-schema.md`). The workflow comments refer to this
-requirement as CI-004. No CI job runs the comparison yet.
+(`docs/qa-report-schema.md`). `scripts/regen.sh`, `reference-env.txt`
+and `tools/qa` name this requirement CI-004. No CI job runs the
+comparison yet.
 
 ```sh
 scripts/reference-env.sh scripts/regen.sh .regen
@@ -696,9 +697,10 @@ go -C tools/qa run . differential -want "$PWD" -got "$PWD/.regen" \
   gate with the category `code`.
 - Every committed fixture must either be written by the regeneration or
   be named, with its SHA-256, by an `unreferenced` line of
-  `.github/quality/differential.txt`. Otherwise the gate fails with
-  `unreferenced_fixture` and the category `policy`; the finding gives the
-  hash for the line. A listed fixture whose content differs from the
+  `.github/quality/differential.txt`. Otherwise the gate fails: with
+  `not_regenerated` and the category `code` for a file in a directory
+  that `scripts/regen.sh` writes, and with `unreferenced_fixture` and the
+  category `policy` elsewhere; that finding gives the hash for the line. A listed fixture whose content differs from the
   hash is a `reference_mismatch` with the category `code`. A line whose
   path is no longer such a fixture, because the file is gone or is now
   regenerated, is reported as `stale_unreferenced` and does not block.
@@ -706,15 +708,22 @@ go -C tools/qa run . differential -want "$PWD" -got "$PWD/.regen" \
   rule keeps a fixture that no reference tool produced out of the
   repository. Lines name exact paths, never globs, so that a listed
   directory cannot admit later files.
-- A fixture is a file below a directory named `testdata` of the library
-  module. Nested modules, that is directories with their own `go.mod`
-  such as `tools/qa`, are out of scope; `examples/pointserver` belongs to
-  the library module. Generator sources and documentation (`gen.py`,
-  `gen.sh`, `fetch.sh`, `README.md`, `requirements.txt`) are not fixtures;
-  `surfaces.txt` covers them. Nor are the fuzz corpus entries
-  `<dir>/testdata/fuzz/<FuzzName>/<file>`: they carry no expected value,
-  so a fix may add a reproducer freely, while changing or deleting one
-  still needs an approval ([Fixtures](#fixtures)).
+- A fixture is a file below a directory named `testdata`, anywhere in
+  the checkout except in dot directories at its top (such as `.git`) and
+  in the nested module `tools/qa`. The list of excluded modules is fixed
+  in `tools/qa`; a `go.mod` elsewhere does not narrow the scope, so
+  `examples/pointserver` is in scope. The ten generator sources and
+  READMEs inside testdata directories are not fixtures; `tools/qa` lists
+  them by exact path, so a new one needs a change of the evaluator.
+  Nor is a fuzz corpus entry: a file `<dir>/testdata/fuzz/<FuzzName>/<file>`
+  whose `<dir>` holds no `testdata` directory and whose content starts
+  with `go test fuzz v1`. It carries no expected value, so a fix may add
+  a reproducer freely, while changing or deleting one still needs an
+  approval ([Fixtures](#fixtures)).
+- An entry that is not a regular file, such as a symbolic link, is an
+  error with the category `infrastructure`: anywhere in the regeneration
+  output, and in the checkout wherever its path has a `testdata`
+  directory. Links are never followed.
 
 `differential.txt` holds one entry per line, each with a reason after
 `#`:
