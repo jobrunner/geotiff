@@ -1,9 +1,11 @@
 // Command qa evaluates the measurements of the CI quality gates of geotiff:
-// coverage, mutation testing, benchmarks and breaking change markers. It is
-// a separate module so that it is not part of the published library.
+// coverage, mutation testing, benchmarks, fuzzing and breaking change
+// markers. It is a separate module so that it is not part of the published
+// library.
 //
 //	qa breaking < messages
 //	qa coverage -profile coverage.out -baseline .github/quality/coverage.txt [-update]
+//	qa fuzz -package DIR -target NAME -log FILE -exit FILE [-bundle FILE] [-ids FILE] [-fuzztime D]
 //	qa mutation -baseline .github/quality/mutation.txt -reports DIR -sha SHA [-history DIR] [-confirm 3] -margin N
 //	qa mutation-diff -mutants FILE -package DIR -base SHA -head SHA [-repo DIR] [-equivalent .github/quality/mutation-equivalent.txt]
 //	qa listed -baseline .github/quality/mutation.txt -packages "$(go list ./...)"
@@ -13,7 +15,7 @@
 //	qa mergegate -expect FILE -head SHA -runs FILE -jobs FILE -checks FILE -controller-app ID
 //	qa bench -base bench-base.txt -head bench-head.txt -config .github/quality/bench.txt [-workload FILE]
 //	qa benchwork -base REV [-repo DIR] [-out FILE]
-//	qa report check -dir DIR [-expect policy,mergegate,select,coverage,bench,mutation,mutdiff,ruleset]
+//	qa report check -dir DIR [-expect policy,mergegate,select,coverage,bench,mutation,mutdiff,ruleset,fuzz]
 //
 // Each subcommand documents its flags with -h. A gate that fails exits with
 // status 1; a usage or input error exits with status 2. qa mergegate exits
@@ -41,6 +43,7 @@ var commands = map[string]func(args []string) error{
 	"benchwork":     runBenchWork,
 	"breaking":      runBreaking,
 	"coverage":      runCoverage,
+	"fuzz":          runFuzz,
 	"listed":        runListed,
 	"mergegate":     func(args []string) error { return runMergeGate(args, os.Stdout) },
 	"mutation":      runMutation,
@@ -53,7 +56,7 @@ var commands = map[string]func(args []string) error{
 
 func main() {
 	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: qa bench|benchwork|breaking|coverage|listed|mergegate|mutation|mutation-diff|policy|report|ruleset|select [flags]")
+		fmt.Fprintln(os.Stderr, "usage: qa bench|benchwork|breaking|coverage|fuzz|listed|mergegate|mutation|mutation-diff|policy|report|ruleset|select [flags]")
 		os.Exit(2)
 	}
 	err := commands[os.Args[1]](os.Args[2:])

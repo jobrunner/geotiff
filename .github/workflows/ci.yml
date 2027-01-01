@@ -6,7 +6,8 @@
 # compatible with Apache-2.0. The coverage job checks the statement coverage
 # per package against .github/quality/coverage.txt, the api job compares the
 # exported API with the latest release. Security scans live in security.yml, mutation
-# testing in mutation.yml and commit message checks in commitlint.yml.
+# testing in mutation.yml, long fuzz runs in fuzz.yml and commit message checks in
+# commitlint.yml.
 name: CI
 
 on:
@@ -97,6 +98,13 @@ jobs:
 
       - name: Test the mutation gate aggregation
         run: bash scripts/gate-result_test.sh
+
+      - name: Test the fuzz scripts
+        run: |
+          set -euo pipefail
+          bash scripts/fuzz-targets_test.sh
+          bash scripts/fuzz-run_test.sh
+          bash scripts/fuzz-budget_test.sh
 
   lint:
     name: golangci-lint
@@ -215,24 +223,151 @@ jobs:
       - name: Check dependency licenses
         run: make licenses
 
-  fuzz:
-    name: fuzz (smoke)
+  # Fuzzing: scripts/fuzz-targets.sh lists the fuzz targets, so a new
+  # target runs without a change here; fuzz-run fuzzes each one for 30
+  # seconds on top of its seed corpus, and "fuzz (smoke)" is the required
+  # check. As in fuzz.yml, the output of go test stays out of the job log
+  # and a crash is uploaded only encrypted. Longer runs: fuzz.yml, or make
+  # fuzz FUZZTIME=10m.
+  fuzz-targets:
+    name: fuzz targets
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      list: ${{ steps.list.outputs.list }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # No setup-go cache: GOCACHE/fuzz holds generated inputs, and the
+      # Actions cache of a public repository is readable by the workflows
+      # of fork pull requests.
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           check-latest: true
+          cache: false
 
-      # A short run of every fuzz target on top of its seed corpus. Longer
-      # runs: make fuzz FUZZTIME=10m
+      - name: List the fuzz targets
+        id: list
+        run: |
+          set -euo pipefail
+          bash scripts/fuzz-targets.sh > fuzz-targets.jsonl
+          list=$(jq -s -c . fuzz-targets.jsonl)
+          echo "$list" | jq .
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  fuzz-run:
+    name: fuzz (${{ matrix.package }} ${{ matrix.target }})
+    needs: fuzz-targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.fuzz-targets.outputs.list) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No setup-go cache: GOCACHE/fuzz holds generated inputs, and the
+      # Actions cache of a public repository is readable by the workflows
+      # of fork pull requests.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+
       - name: Fuzz
-        run: make fuzz FUZZTIME=30s
+        env:
+          PKG: ${{ matrix.package }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bash scripts/fuzz-run.sh "$PKG" "$TARGET" 30s "$RUNNER_TEMP/fuzz" .github/quality/fuzz-recipient.pem
+
+      - name: Report name
+        id: name
+        if: always()
+        env:
+          PKG: ${{ matrix.package }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          name=$(echo "$PKG" | tr '/' '-')
+          [ "$PKG" = "." ] && name=root
+          echo "name=${name}-${TARGET}" >> "$GITHUB_OUTPUT"
+
+      # qa fuzz also runs when the fuzz step failed or timed out: a crash
+      # has the category security, a run that did not finish or did not
+      # build the category infrastructure (docs/qa-report-schema.md).
+      - name: Evaluate the run
+        if: always()
+        env:
+          PKG: ${{ matrix.package }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          go -C tools/qa run . fuzz -package "$PKG" -target "$TARGET" -fuzztime 30s \
+            -log "$RUNNER_TEMP/fuzz/fuzz.log" -exit "$RUNNER_TEMP/fuzz/fuzz.exit" \
+            -bundle "$RUNNER_TEMP/fuzz/crash.cms" -ids "$RUNNER_TEMP/fuzz/crash-ids" \
+            -report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"
+
+      # Only after a failed run: the encrypted bundle of scripts/fuzz-run.sh
+      # with the reproducers, the full log and a manifest. Nothing from
+      # testdata/fuzz and not the raw log is uploaded in plain text: the
+      # artifacts and logs of a public repository are public (G5).
+      - name: Upload the encrypted crash bundle
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-${{ steps.name.outputs.name }}
+          path: ${{ runner.temp }}/fuzz/crash.cms
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # The gate report (docs/qa-report-schema.md), uploaded last, also when
+      # an earlier step failed.
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-fuzz-${{ steps.name.outputs.name }}
+          path: ${{ runner.temp }}/fuzz/report-fuzz.json
+          if-no-files-found: error
+
+  # The required status check, under its name from before the matrix. It
+  # passes when the discovery found at least one target and every fuzz job
+  # passed; a skipped, cancelled or failed job never reads as a pass.
+  fuzz:
+    name: fuzz (smoke)
+    needs: [fuzz-targets, fuzz-run]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Aggregate the result
+        env:
+          SELECT: ${{ needs.fuzz-targets.result }}
+          RUN: ${{ needs.fuzz-run.result }}
+          LIST: ${{ needs.fuzz-targets.outputs.list }}
+        run: |
+          set -euo pipefail
+          if [ "$LIST" = '[]' ]; then
+            echo "::error::the discovery found no fuzz target"
+            exit 1
+          fi
+          bash scripts/gate-result.sh "$SELECT" "$RUN" "$LIST"
 
   sbom:
     name: SBOM

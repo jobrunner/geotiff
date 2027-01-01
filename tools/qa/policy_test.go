@@ -510,12 +510,56 @@ func TestRepoSurfacesFile(t *testing.T) {
 		".golangci.yml": "lint", ".golangci.yaml": "lint", "go.work": "build", "go.work.sum": "build",
 		".github/actions/x/action.yml": "workflow",
 		"licensing_test.go":            "policy", "LICENSES/Apache-2.0.txt": "policy", "LICENSES/sub/x.txt": "policy",
-		"NOTICE": "policy", "lerc/NOTICE": "policy",
+		"NOTICE": "policy", "lerc/NOTICE": "policy", ".github/quality/fuzz-recipient.pem": "policy",
 		"codec/lzw.go": "", "LICENSE": "",
 	} {
 		if got := surfaceKind(s, p); got != want {
 			t.Errorf("%s: kind %q, want %q", p, got, want)
 		}
+	}
+}
+
+// TestFuzzCorpusIsFixture checks with the surfaces file of the repository
+// that the committed corpus of a fuzz target is a fixture: a reproducer
+// that is taken over as a regression test can be added freely, but
+// deleting or changing it needs an approval. The cache of the scheduled
+// fuzz runs is only an accelerator, so losing it never loses a reproducer
+// (CI-006, docs/ci-policy.md, Fuzzing).
+func TestFuzzCorpusIsFixture(t *testing.T) {
+	f, err := os.Open("../../.github/policy/surfaces.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	surfaces, err := ParseSurfaces(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const corpus = "codec/testdata/fuzz/FuzzLZW/abc"
+	const root = "testdata/fuzz/FuzzOpen/abc"
+	for _, tt := range []struct {
+		name   string
+		change Change
+		files  map[string]string
+		want   []Finding
+	}{
+		{"deleted", Change{'D', corpus, ""}, map[string]string{"B:" + corpus: "go test fuzz v1\n"},
+			[]Finding{{Path: corpus, Kind: "fixtures", Reason: "fixture_changed", Detail: "D", NeedsAuth: true}}},
+		{"changed", Change{'M', corpus, ""}, map[string]string{"B:" + corpus: "a\n", "H:" + corpus: "b\n"},
+			[]Finding{{Path: corpus, Kind: "fixtures", Reason: "fixture_changed", Detail: "M", NeedsAuth: true}}},
+		{"root_deleted", Change{'D', root, ""}, map[string]string{"B:" + root: "go test fuzz v1\n"},
+			[]Finding{{Path: root, Kind: "fixtures", Reason: "fixture_changed", Detail: "D", NeedsAuth: true}}},
+		{"added", Change{'A', corpus, ""}, map[string]string{"H:" + corpus: "go test fuzz v1\n"}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := EvaluatePolicy([]Change{tt.change}, memRead(tt.files), regularMode, surfaces, "B", "H")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %+v, want %+v", got, tt.want)
+			}
+		})
 	}
 }
 

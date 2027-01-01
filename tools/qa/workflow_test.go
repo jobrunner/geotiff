@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -587,6 +590,8 @@ func TestReportUploads(t *testing.T) {
 		{"policy.yml", "evaluate", "policy", []string{`-report "$dir/report-policy.json"`, `-commit "$HEAD_SHA"`}, "if: always() && steps.pr.outputs.mode == 'evaluate'", "path: ${{ runner.temp }}/policy/report-policy.json", true},
 		{"merge-gate.yml", "evaluate", "mergegate", []string{`-report "$dir/report-mergegate.json"`, `-commit "$HEAD_SHA"`}, "if: always() && steps.pr.outputs.mode == 'evaluate'", "path: ${{ runner.temp }}/merge-gate/report-mergegate.json", true},
 		{"policy-drift.yml", "drift", "ruleset", []string{`-report "$RUNNER_TEMP/report-ruleset.json"`, `-commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/report-ruleset.json", true},
+		{"ci.yml", "fuzz-run", "fuzz", []string{`-report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/fuzz/report-fuzz.json", true},
+		{"fuzz.yml", "fuzz", "fuzz", []string{`-report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/fuzz/report-fuzz.json", true},
 	} {
 		steps := jobSteps(t, c.file, c.job)
 		var all []string
@@ -775,6 +780,211 @@ func TestMergeGateFallbackPosts(t *testing.T) {
 		}
 		if strings.Contains(step, "--silent") {
 			t.Errorf("merge-gate.yml: step %q does not check the response", name)
+		}
+	}
+}
+
+// fuzzSecretVarRE matches a use of a variable of scripts/fuzz-run.sh that
+// holds a reproducer path, its hash or a manifest entry, plain ($f),
+// braced (${f}) or as an array (${manifest_entries[@]}).
+var fuzzSecretVarRE = regexp.MustCompile(`\$\{?!?(f|h|n|o|e|rel|corpus|new|ordered|manifest_entries|manifest_list)([^A-Za-z0-9_]|$)`)
+
+// TestFuzzSecretVarRE checks the patterns of the print deny-list.
+func TestFuzzSecretVarRE(t *testing.T) {
+	for _, bad := range []string{`echo "$f"`, `echo "x ${f}"`, `echo "${manifest_entries[@]}"`, `echo "${ordered[*]}"`,
+		`printf '%s' "$h"`, `echo "${#new[@]} $manifest_list"`, `echo $corpus`} {
+		if !fuzzSecretVarRE.MatchString(bad) {
+			t.Errorf("not matched: %s", bad)
+		}
+	}
+	for _, ok := range []string{`echo "$summary_list"`, `echo "fuzz $pkg $target: outcome=$outcome"`, `echo "${summary_ids[*]}"`, `echo "$fuzztime"`} {
+		if fuzzSecretVarRE.MatchString(ok) {
+			t.Errorf("matched: %s", ok)
+		}
+	}
+}
+
+// TestFuzzWorkflows is a tripwire for CI-006: the required check fuzz
+// (smoke) stays the aggregate of the per-target jobs of ci.yml, the
+// scheduled runs have the budgets of scripts/fuzz-budget.sh, a crash
+// leaves its reproducer only as a short-lived artifact, and no fuzz job
+// can write to the repository, its issues or its pull requests. It reads
+// the workflow files as plain text.
+func TestFuzzWorkflows(t *testing.T) {
+	read := func(name string) string {
+		data, err := os.ReadFile("../../" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	jobText := func(file, job string) string {
+		lines := strings.Split(read(".github/workflows/"+file), "\n")
+		for i, l := range lines {
+			if l == "  "+job+":" {
+				return strings.Join(block(lines, i, 2), "\n")
+			}
+		}
+		t.Fatalf("%s: no job %s", file, job)
+		return ""
+	}
+
+	smoke := jobText("ci.yml", "fuzz")
+	for _, want := range []string{
+		"    name: fuzz (smoke)\n",
+		"    needs: [fuzz-targets, fuzz-run]\n",
+		"    if: always()\n",
+		"SELECT: ${{ needs.fuzz-targets.result }}",
+		"RUN: ${{ needs.fuzz-run.result }}",
+		"LIST: ${{ needs.fuzz-targets.outputs.list }}",
+		`if [ "$LIST" = '[]' ]; then`,
+		`bash scripts/gate-result.sh "$SELECT" "$RUN" "$LIST"`,
+	} {
+		if !strings.Contains(smoke, want) {
+			t.Errorf("ci.yml: the job fuzz (smoke) lacks %q", want)
+		}
+	}
+	for file, job := range map[string]string{"ci.yml": "fuzz-targets", "fuzz.yml": "targets"} {
+		if !strings.Contains(jobText(file, job), "bash scripts/fuzz-targets.sh > fuzz-targets.jsonl") {
+			t.Errorf("%s: the job %s does not list the targets with scripts/fuzz-targets.sh", file, job)
+		}
+	}
+	if !strings.Contains(jobText("ci.yml", "fuzz-run"), `bash scripts/fuzz-run.sh "$PKG" "$TARGET" 30s "$RUNNER_TEMP/fuzz" .github/quality/fuzz-recipient.pem`) {
+		t.Error("ci.yml: the fuzz jobs do not fuzz each target for 30 seconds")
+	}
+
+	fuzz := read(".github/workflows/fuzz.yml")
+	budget := read("scripts/fuzz-budget.sh")
+	for cron, fuzztime := range map[string]string{"30 3 * * *": "20m", "0 4 * * 6": "3h"} {
+		if !strings.Contains(fuzz, "    - cron: '"+cron+"'") {
+			t.Errorf("fuzz.yml: no schedule %q", cron)
+		}
+		if !strings.Contains(budget, "\t'"+cron+"') fuzztime="+fuzztime+" ;;") {
+			t.Errorf("scripts/fuzz-budget.sh: the schedule %q does not fuzz for %s", cron, fuzztime)
+		}
+	}
+	job := jobText("fuzz.yml", "fuzz")
+	for _, want := range []string{
+		"    timeout-minutes: 240\n",
+		"        timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeout) }}\n",
+		`bash scripts/fuzz-run.sh "$PKG" "$TARGET" "$FUZZTIME" "$RUNNER_TEMP/fuzz" .github/quality/fuzz-recipient.pem`,
+	} {
+		if !strings.Contains(job, want) {
+			t.Errorf("fuzz.yml: the job fuzz lacks %q", want)
+		}
+	}
+	// No fuzz job uploads anything from testdata/fuzz, the reproducers or
+	// the raw log in plain text: only the encrypted bundle, kept for 7
+	// days, and the gate report, which carries no log text (G5).
+	for file, job := range map[string]string{"ci.yml": "fuzz-run", "fuzz.yml": "fuzz"} {
+		crash := false
+		for _, st := range jobSteps(t, file, job) {
+			text := strings.Join(st, "\n") + "\n"
+			if !strings.Contains(text, "actions/upload-artifact@") {
+				continue
+			}
+			var paths []string
+			for _, l := range st {
+				if p, ok := strings.CutPrefix(strings.TrimSpace(l), "path:"); ok {
+					paths = append(paths, strings.TrimSpace(p))
+				}
+			}
+			switch {
+			case slices.Equal(paths, []string{"${{ runner.temp }}/fuzz/crash.cms"}):
+				crash = true
+				for _, want := range []string{"name: fuzz-crash-${{ steps.name.outputs.name }}\n", "retention-days: 7\n"} {
+					if !strings.Contains(text, want) {
+						t.Errorf("%s: the upload of the crash bundle of job %s lacks %q", file, job, strings.TrimSpace(want))
+					}
+				}
+			case slices.Equal(paths, []string{"${{ runner.temp }}/fuzz/report-fuzz.json"}):
+			default:
+				t.Errorf("%s: job %s uploads %q; only the encrypted crash bundle and the gate report may leave a fuzz job", file, job, paths)
+			}
+		}
+		if !crash {
+			t.Errorf("%s: job %s does not upload the encrypted crash bundle", file, job)
+		}
+	}
+	// The Actions cache of a public repository is readable by the
+	// workflows of fork pull requests: no fuzz job lets setup-go cache
+	// GOCACHE, which holds GOCACHE/fuzz, and fuzz.yml saves the generated
+	// inputs only after a passing run.
+	for file, jobs := range map[string][]string{"ci.yml": {"fuzz-targets", "fuzz-run"}, "fuzz.yml": {"targets", "fuzz"}} {
+		for _, job := range jobs {
+			for _, st := range jobSteps(t, file, job) {
+				text := strings.Join(st, "\n") + "\n"
+				if strings.Contains(text, "actions/setup-go@") && !strings.Contains(text, "          cache: false\n") {
+					t.Errorf("%s: job %s sets up Go with the setup-go cache", file, job)
+				}
+				if strings.Contains(text, "actions/cache@") {
+					t.Errorf("%s: job %s uses actions/cache, which also saves after a crash; use restore and save", file, job)
+				}
+				if strings.Contains(text, "actions/cache/save@") && !strings.Contains(text, "        if: success()\n") {
+					t.Errorf("%s: job %s saves the generated inputs also after a failed run:\n%s", file, job, text)
+				}
+			}
+		}
+	}
+	if !strings.Contains(fuzz, "  group: fuzz-${{ github.event_name }}-${{ github.ref }}\n") {
+		t.Error("fuzz.yml: manual runs share the concurrency group of the scheduled runs")
+	}
+	// Nothing in a fuzz job or in scripts/fuzz-run.sh prints the output of
+	// go test, a reproducer or its path: no tracing, no tee, no cat of
+	// the log, and the log path only as the -log argument of qa fuzz.
+	for file, job := range map[string]string{"ci.yml": "fuzz-run", "fuzz.yml": "fuzz"} {
+		for _, l := range strings.Split(jobText(file, job), "\n") {
+			code := strings.TrimSpace(l)
+			if strings.HasPrefix(code, "#") {
+				continue
+			}
+			for _, bad := range []string{"set -x", "set -o xtrace", "tee ", "cat ", "testdata/fuzz", "reproducers", "GITHUB_STEP_SUMMARY"} {
+				if strings.Contains(code, bad) {
+					t.Errorf("%s: job %s contains %q: %s", file, job, bad, code)
+				}
+			}
+			if strings.Contains(code, "fuzz.log") && !strings.HasPrefix(code, `-log "$RUNNER_TEMP/fuzz/fuzz.log"`) {
+				t.Errorf("%s: job %s uses the fuzz log outside the -log argument of qa fuzz: %s", file, job, code)
+			}
+		}
+	}
+	for _, l := range strings.Split(read("scripts/fuzz-run.sh"), "\n") {
+		code := strings.TrimSpace(l)
+		if strings.HasPrefix(code, "#") {
+			continue
+		}
+		for _, bad := range []string{"set -x", "set -o xtrace", "tee ", `cat "$out/fuzz.log"`, "/dev/stderr", "/dev/tty"} {
+			if strings.Contains(code, bad) {
+				t.Errorf("scripts/fuzz-run.sh contains %q: %s", bad, code)
+			}
+		}
+		if (strings.HasPrefix(code, "echo ") || strings.HasPrefix(code, "printf ")) &&
+			(fuzzSecretVarRE.MatchString(code) || strings.Contains(code, "fuzz.log")) {
+			t.Errorf("scripts/fuzz-run.sh prints a reproducer path, hash or manifest entry: %s", code)
+		}
+	}
+	// The fingerprint pinned in scripts/fuzz-run.sh is that of the
+	// committed recipient certificate; a key rotation changes both.
+	block, _ := pem.Decode([]byte(read(".github/quality/fuzz-recipient.pem")))
+	if block == nil || block.Type != "CERTIFICATE" {
+		t.Fatal(".github/quality/fuzz-recipient.pem holds no certificate")
+	}
+	pin := fmt.Sprintf("recipient_sha256=${FUZZ_RECIPIENT_SHA256:-%x}", sha256.Sum256(block.Bytes))
+	if !strings.Contains(read("scripts/fuzz-run.sh"), pin) {
+		t.Errorf("scripts/fuzz-run.sh does not pin the fingerprint of .github/quality/fuzz-recipient.pem: want %q", pin)
+	}
+	if !strings.Contains(read("scripts/fuzz-run.sh"), `"$arg" </dev/null >"$out/fuzz.log" 2>&1`) {
+		t.Error("scripts/fuzz-run.sh does not write the output of go test only to the log file")
+	}
+	for _, file := range []string{"ci.yml", "fuzz.yml"} {
+		text := read(".github/workflows/" + file)
+		if !strings.Contains(text, "\npermissions:\n  contents: read\n") {
+			t.Errorf("%s: the workflow permissions are not contents: read", file)
+		}
+		for _, bad := range []string{"issues: write", "pull-requests: write", "contents: write", "gh issue", "gh pr comment", "gh api", "fuzz.log |", "cat \"$RUNNER_TEMP/fuzz", "FUZZ_RECIPIENT_SHA256"} {
+			if strings.Contains(text, bad) {
+				t.Errorf("%s: contains %q; a fuzz finding is never posted (G5, docs/ci-policy.md, Fuzzing)", file, bad)
+			}
 		}
 	}
 }

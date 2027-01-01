@@ -87,11 +87,15 @@ vuln: ## Report known vulnerabilities reachable from the code
 licenses: ## Fail if a dependency has a license outside ALLOWED_LICENSES
 	go run github.com/google/go-licenses/v2@$(GO_LICENSES_VERSION) check ./... --allowed_licenses=$(ALLOWED_LICENSES)
 
+# The targets come from scripts/fuzz-targets.sh, so a new fuzz target runs
+# without a change here.
 fuzz: ## Run every fuzz target for FUZZTIME
-	go test -run=^$$ -fuzz=^FuzzOpen$$ -fuzztime=$(FUZZTIME) .
-	go test -run=^$$ -fuzz=^FuzzLZW$$ -fuzztime=$(FUZZTIME) ./codec
-	go test -run=^$$ -fuzz=^FuzzDecode$$ -fuzztime=$(FUZZTIME) ./lerc
-	go test -run=^$$ -fuzz=^FuzzDecode$$ -fuzztime=$(FUZZTIME) ./internal/ccitt
+	@targets=$$(bash scripts/fuzz-targets.sh) || exit 1; \
+	printf '%s\n' "$$targets" | sed -E 's/^\{"package":"([^"]+)","target":"([^"]+)"\}$$/\1 \2/' | \
+	while read -r pkg target; do \
+		echo "go test -run='^\$$' -fuzz='^$$target\$$' -fuzztime=$(FUZZTIME) ./$$pkg"; \
+		go test -run='^$$' -fuzz="^$$target\$$" -fuzztime=$(FUZZTIME) "./$$pkg" < /dev/null || exit 1; \
+	done
 
 sbom: ## Write the CycloneDX SBOM of the module to sbom.cdx.json
 	go run github.com/CycloneDX/cyclonedx-gomod/cmd/cyclonedx-gomod@$(CYCLONEDX_VERSION) mod -licenses -json -output sbom.cdx.json .

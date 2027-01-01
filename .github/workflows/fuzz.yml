@@ -1,0 +1,200 @@
+# Long fuzz runs of every fuzz target (CI-006). Pull requests fuzz each
+# target for 30 seconds in ci.yml; this workflow runs on a schedule and by
+# hand:
+#
+#   - nightly at 03:30 UTC for 20 minutes per target,
+#   - weekly on Saturday at 04:00 UTC for 3 hours per target,
+#   - manually with the input fuzztime (at most 210 minutes).
+#
+# scripts/fuzz-budget.sh maps the trigger to the budget, and
+# scripts/fuzz-targets.sh lists the targets, one job each. The inputs that
+# the fuzzer generated are kept per target in the Actions cache, which only
+# speeds up later runs: the regression inputs are the files committed under
+# <package>/testdata/fuzz/<target>/, which the cache never replaces.
+#
+# A crash fails the job. A crashing input can be security relevant, and the
+# artifacts and logs of a public repository are public, so the output of
+# go test never reaches the job log (scripts/fuzz-run.sh prints a summary
+# line only). The new failing inputs, the full log and a manifest are
+# uploaded only encrypted to .github/quality/fuzz-recipient.pem, as the
+# artifact fuzz-crash-<package>-<target>, kept for 7 days, and never posted
+# as an issue or a comment; the triage is private (docs/ci-policy.md,
+# Fuzzing). The gate report fuzz has the category security for a crash and
+# infrastructure for a run that timed out or did not build. It names a
+# reproducer only by an opaque identifier of the run (crash-1), never by
+# its file name, hash or content, and never quotes the failure message.
+name: Fuzzing
+
+on:
+  schedule:
+    # The cron lines must match scripts/fuzz-budget.sh.
+    - cron: '30 3 * * *' # nightly, 20 minutes per target
+    - cron: '0 4 * * 6' # Saturday, 3 hours per target
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: Time per fuzz target, in hours, minutes and seconds such as 2m or 1h30m (at most 210m)
+        required: true
+        default: 2m
+        type: string
+
+permissions:
+  contents: read
+
+# Scheduled runs of a branch wait for each other instead of fuzzing the
+# same targets twice, and a running weekly run is not cancelled. Manual
+# runs have a group of their own, so that a manual run never replaces a
+# pending scheduled one.
+concurrency:
+  group: fuzz-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  targets:
+    name: fuzz targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+      fuzztime: ${{ steps.budget.outputs.fuzztime }}
+      timeout: ${{ steps.budget.outputs.timeout }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+
+      - name: Choose the time budget
+        id: budget
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          FUZZTIME: ${{ inputs.fuzztime }}
+        run: |
+          set -euo pipefail
+          bash scripts/fuzz-budget.sh "$EVENT" "$SCHEDULE" "$FUZZTIME" > budget.txt
+          cat budget.txt
+          cat budget.txt >> "$GITHUB_OUTPUT"
+
+      - name: List the fuzz targets
+        id: list
+        run: |
+          set -euo pipefail
+          bash scripts/fuzz-targets.sh > fuzz-targets.jsonl
+          list=$(jq -s -c . fuzz-targets.jsonl)
+          echo "$list" | jq .
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    name: fuzz (${{ matrix.package }} ${{ matrix.target }})
+    needs: targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.list) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No setup-go cache: GOCACHE holds the generated inputs, which the
+      # cache steps below keep per target, from passing runs only.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+
+      - name: Names
+        id: name
+        if: always()
+        env:
+          PKG: ${{ matrix.package }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          name=$(echo "$PKG" | tr '/' '-')
+          [ "$PKG" = "." ] && name=root
+          echo "name=${name}-${TARGET}" >> "$GITHUB_OUTPUT"
+          arg=./$PKG
+          [ "$PKG" = "." ] && arg=.
+          echo "cache=$(go env GOCACHE)/fuzz/$(go list "$arg")/${TARGET}" >> "$GITHUB_OUTPUT"
+
+      # The generated inputs of earlier runs. Losing them costs only
+      # time; a missing cache is not an error. The Actions cache of a public
+      # repository is readable by the workflows of fork pull requests, so
+      # it holds the inputs of passing runs only (see the save step).
+      - name: Restore the generated inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.name.outputs.cache }}
+          key: fuzz-${{ steps.name.outputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-${{ steps.name.outputs.name }}-
+
+      - name: Fuzz
+        timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeout) }}
+        env:
+          PKG: ${{ matrix.package }}
+          TARGET: ${{ matrix.target }}
+          FUZZTIME: ${{ needs.targets.outputs.fuzztime }}
+        run: |
+          set -euo pipefail
+          bash scripts/fuzz-run.sh "$PKG" "$TARGET" "$FUZZTIME" "$RUNNER_TEMP/fuzz" .github/quality/fuzz-recipient.pem
+
+      # qa fuzz also runs when the fuzz step failed or timed out: a crash
+      # has the category security, a run that did not finish or did not
+      # build the category infrastructure (docs/qa-report-schema.md).
+      - name: Evaluate the run
+        if: always()
+        env:
+          PKG: ${{ matrix.package }}
+          TARGET: ${{ matrix.target }}
+          FUZZTIME: ${{ needs.targets.outputs.fuzztime }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          go -C tools/qa run . fuzz -package "$PKG" -target "$TARGET" -fuzztime "$FUZZTIME" \
+            -log "$RUNNER_TEMP/fuzz/fuzz.log" -exit "$RUNNER_TEMP/fuzz/fuzz.exit" \
+            -bundle "$RUNNER_TEMP/fuzz/crash.cms" -ids "$RUNNER_TEMP/fuzz/crash-ids" \
+            -report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"
+
+      # Only after a passing run: every step so far succeeded, so the fuzz
+      # step found no crash and the corpus holds no crashing input.
+      - name: Save the generated inputs
+        if: success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.name.outputs.cache }}
+          key: fuzz-${{ steps.name.outputs.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # Only after a failed run: the encrypted bundle of scripts/fuzz-run.sh
+      # with the reproducers, the full log and a manifest. Nothing from
+      # testdata/fuzz and not the raw log is uploaded in plain text: the
+      # artifacts and logs of a public repository are public (G5).
+      - name: Upload the encrypted crash bundle
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-${{ steps.name.outputs.name }}
+          path: ${{ runner.temp }}/fuzz/crash.cms
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # The gate report (docs/qa-report-schema.md), uploaded last, also when
+      # an earlier step failed.
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-fuzz-${{ steps.name.outputs.name }}
+          path: ${{ runner.temp }}/fuzz/report-fuzz.json
+          if-no-files-found: error

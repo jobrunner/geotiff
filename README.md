@@ -363,8 +363,9 @@ sh testdata/fetch.sh && go test -run TestExternalCorpus -v .
 
 CI runs the tests on the maintained Go releases, golangci-lint, a license
 check of the dependencies and of code derived from other projects, govulncheck,
-gitleaks, zizmor, short fuzz runs, mutation testing of changed packages and
-commit message checks. Pull requests also pass these quality gates; their
+gitleaks, zizmor, short fuzz runs of every fuzz target (with nightly and
+weekly long runs), mutation testing of changed packages and commit message
+checks. Pull requests also pass these quality gates; their
 floors and tolerances live in `.github/quality` and were derived from
 repeated measurements on the CI runner:
 

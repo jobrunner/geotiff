@@ -655,6 +655,124 @@ without repository activity. The drift check then stops without a failing
 run. Enable the workflow again on the Actions tab, or start it manually with
 `workflow_dispatch`, after a period without commits.
 
+## Fuzzing
+
+Fuzz targets are discovered, not listed. `scripts/fuzz-targets.sh` asks
+`go test -list` for the fuzz targets of every package outside `tools/`,
+and `make fuzz` and the fuzz jobs of `ci.yml` and `fuzz.yml` run the
+targets it lists. A new target therefore runs without a change to the
+Makefile or a workflow. The workflow comments refer to this requirement as
+CI-006.
+
+| Run | Workflow | Time per target |
+|---|---|---|
+| Pull request and push | `ci.yml`: one job `fuzz (<package> <target>)` per target | 30 seconds |
+| Nightly, 03:30 UTC | `fuzz.yml` | 20 minutes |
+| Weekly, Saturday 04:00 UTC | `fuzz.yml` | 3 hours, job timeout 240 minutes |
+| Manual | `fuzz.yml` with the input `fuzztime` | at most 210 minutes |
+
+The budgets are start values and are adjusted after four weeks of
+measured run times and findings: the pull request budget in the fuzz
+step of the job `fuzz-run` in `ci.yml`, the others in
+`scripts/fuzz-budget.sh` and the schedule of `fuzz.yml`. The required check `fuzz (smoke)` is the
+aggregate job of `ci.yml`: it passes only when the discovery found at
+least one target and every per-target job passed
+(`scripts/gate-result.sh`). `.github/policy/required-checks.txt` names
+this job, so the check name did not change with the matrix. Every fuzz
+job writes the gate report `fuzz` (`docs/qa-report-schema.md`): a crash
+has the category `security`, a run that timed out, was cancelled or did
+not build the category `infrastructure`.
+
+The inputs that the fuzzer generates live in `GOCACHE`. `fuzz.yml` keeps
+them per target in the Actions cache, which only speeds up later runs.
+The Actions cache of a public repository is readable by the workflows of
+fork pull requests, so it holds the inputs of passing runs only, and no
+fuzz job lets `setup-go` cache `GOCACHE`. A residual risk remains:
+restoring a cache extracts an archive that can write to any path of the
+workspace, so whoever can write to the cache scope of `main` or of the
+branch of a run can alter what that run executes.
+The regression inputs are the files committed under
+`<package>/testdata/fuzz/<target>/`: `go test` runs them as seed corpus in
+every test run, also without `-fuzz`. They are of kind `fixtures`, so
+adding one needs no approval, while changing or deleting one yields
+`fixture_changed` and needs an approval (`TestFuzzCorpusIsFixture` in
+`tools/qa`). Losing the cache never loses a reproducer.
+
+### Crash bundles
+
+A crashing input can be security relevant, and the artifacts and logs of
+a workflow run in a public repository can be read by any signed-in GitHub
+user. No fuzz job therefore publishes an input or the output of
+`go test -fuzz`, in the pull request jobs of `ci.yml` as in `fuzz.yml`:
+
+- `scripts/fuzz-run.sh` writes the output of `go test` to a file and
+  prints only the command and one summary line:
+
+  ```text
+  fuzz <package> <target>: outcome=<ok|crash|infrastructure> reproducers=<crash-1,...|none> artifact=<name|none> bundle=<encrypted|none|failed>
+  ```
+
+  A minimised crashing input is a few bytes, so even its SHA-256, and the
+  file name that `go test` derives from its hash, could be reversed. The
+  job log, the output of `qa fuzz` and the gate report therefore name a
+  new input only by an opaque identifier of the run, `crash-1`, `crash-2`
+  in the order of the log, and never quote the failure message.
+- After a failed run, the script packs the new reproducers (at
+  `<package>/testdata/fuzz/<target>/<hash>`), the full output of
+  `go test` and `manifest.json` (target, package, commit, Go version,
+  fuzz time, exit status, outcome, and the identifier, path and SHA-256
+  of each reproducer) into one tar and
+  encrypts it with CMS (AES-256-GCM) to the certificate
+  `.github/quality/fuzz-recipient.pem`. Only the encrypted `crash.cms` is
+  uploaded, as the artifact `fuzz-crash-<package>-<target>`, kept for 7
+  days. `TestFuzzWorkflows` in `tools/qa` fails when a fuzz job uploads
+  anything else besides its gate report, or when it or
+  `scripts/fuzz-run.sh` could print the log or a reproducer path.
+- If the encryption fails, the script removes the plain tar, prints the
+  summary with `bundle=failed` and exits with status 2. The gate report
+  then carries the item `bundle_failed` next to the crash: the
+  reproducer and the log are lost, and the target has to be fuzzed again
+  to recover them.
+- The certificate is a control surface of kind `policy`, and
+  `scripts/fuzz-run.sh` (kind `script`) pins its SHA-256 fingerprint in
+  the constant `recipient_sha256`; changing either needs an approval. A
+  key rotation replaces both the certificate file and the constant in
+  the same pull request (`TestFuzzWorkflows` checks that they match). The
+  private key stays with its holder, outside the repository. A missing,
+  invalid, expired or other certificate stops the job before `go test`
+  runs, and the gate report has the category `infrastructure`.
+- The script also writes the identifiers of the summary to `crash-ids`,
+  which `qa fuzz -ids` takes over, so that the gate report and the
+  manifest number the inputs alike.
+
+The holder of the private key decrypts a bundle with:
+
+```sh
+gh run download RUN_ID --name fuzz-crash-<package>-<target>
+openssl cms -decrypt -binary -inform DER -inkey <key> -in crash.cms | tar -x
+```
+
+The author of a pull request whose smoke job crashes reproduces the crash
+locally with `make fuzz` or the command in the gate report. In the pull
+request jobs this log hygiene only prevents accidents: the jobs run
+`scripts/fuzz-run.sh` and the tests of the pull request, which its author
+controls, and such a change is a control surface change that needs an
+approval.
+
+When a target crashes:
+
+1. The job fails and uploads the encrypted bundle. The workflow opens no
+   issue and posts no comment. The triage follows privately as a draft
+   security advisory (CI-011); until then the failed run is the only
+   signal.
+2. To reproduce it, the holder of the key looks up the identifier of the
+   gate report in `manifest.json`, copies that reproducer from the bundle
+   to its path in a checkout and runs
+   `go test -run='^<target>$' ./<package>`.
+3. The pull request with the fix commits the reproducer at that path, so
+   that it stays a regression test. A fix without the reproducer is
+   incomplete.
+
 ## Recovery
 
 If the controller is unavailable, the required checks `policy` and
