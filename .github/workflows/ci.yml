@@ -5,7 +5,9 @@
 # go.mod). The licenses job rejects dependencies whose license is not
 # compatible with Apache-2.0. The coverage job checks the statement coverage
 # per package against .github/quality/coverage.txt, the api job compares the
-# exported API with the latest release. Security scans live in security.yml, mutation
+# exported API with the latest release, the differential job compares the
+# committed reference fixtures with a regeneration in the pinned reference
+# environment. Security scans live in security.yml, mutation
 # testing in mutation.yml, long fuzz runs in fuzz.yml and commit message checks in
 # commitlint.yml.
 name: CI
@@ -222,6 +224,104 @@ jobs:
       # this repository is checked by licensing_test.go in the test job.
       - name: Check dependency licenses
         run: make licenses
+
+  # Differential testing (CI-004, docs/ci-policy.md): the job regenerates
+  # every reference corpus with GDAL, PROJ, LERC and libtiff in the
+  # reference environment and compares the result with the committed
+  # fixtures. The job container is the image of
+  # .github/quality/reference-env.txt, pinned by digest (the tripwire
+  # TestReferenceEnvPinned in tools/qa keeps both equal), and
+  # scripts/reference-env-setup.sh completes it with the same commands as
+  # scripts/reference-env.sh locally, without a nested container. The job
+  # has no secrets. It runs the generators and the evaluator of the pull
+  # request: changing them, the fixtures or differential.txt needs an
+  # approval (qa policy).
+  differential:
+    name: differential
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    container:
+      image: ghcr.io/osgeo/gdal:ubuntu-small-3.13.2@sha256:49b1b7a9779340ad66e7f87ea78ea632e923867df24e68c6d17f0079220e16b3
+    defaults:
+      run:
+        shell: bash
+    env:
+      GEOTIFF_DL_CACHE: /opt/refenv/dl
+    steps:
+      # The container path of the runner's temporary directory; the
+      # context value runner.temp names the host path in a job container.
+      - name: Paths
+        id: paths
+        run: |
+          set -euo pipefail
+          echo "temp=$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
+
+      # The image has no git, so the checkout downloads the tree of the
+      # commit through the REST API.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the reference environment
+        run: |
+          set -euo pipefail
+          bash scripts/reference-env-setup.sh
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/qa/go.mod
+          check-latest: true
+          cache: false
+
+      # Build the evaluator before the generators run.
+      - name: Build qa
+        run: |
+          set -euo pipefail
+          go -C tools/qa build -o "$RUNNER_TEMP/qa" .
+
+      - name: Regenerate the references
+        run: |
+          set -euo pipefail
+          bash scripts/regen.sh "$RUNNER_TEMP/regen"
+
+      # Also after a failed regeneration: a missing versions.json or
+      # reference file is an infrastructure error (exit status 2), never a
+      # pass.
+      - name: Compare with the committed fixtures
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/qa" differential -want "$PWD" -got "$RUNNER_TEMP/regen" \
+            -config "$PWD/.github/quality/differential.txt" \
+            -versions "$RUNNER_TEMP/regen/versions.json" \
+            -expect-env "$PWD/.github/quality/reference-env.txt" \
+            -report "$RUNNER_TEMP/report-differential.json" -commit "$GITHUB_SHA"
+
+      # Only after a failure: the regenerated corpora with versions.json
+      # and the report, for the expected and actual values of every case.
+      - name: Upload the regenerated references
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: differential-regen
+          path: |
+            ${{ steps.paths.outputs.temp }}/regen/
+            ${{ steps.paths.outputs.temp }}/report-differential.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      # The gate report (docs/qa-report-schema.md), uploaded last, also when
+      # an earlier step failed.
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-differential
+          path: ${{ steps.paths.outputs.temp }}/report-differential.json
+          if-no-files-found: error
 
   # Fuzzing: scripts/fuzz-targets.sh lists the fuzz targets, so a new
   # target runs without a change here; fuzz-run fuzzes each one for 30

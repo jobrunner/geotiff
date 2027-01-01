@@ -194,10 +194,18 @@ func TestRequiredChecksMatchWorkflows(t *testing.T) {
 	}
 }
 
+// awaitingRuleset are the checks whose line in required-checks.txt comes
+// before their entry in the ruleset. A new required check takes two pull
+// requests: the first adds the job and the line, the second records the
+// ruleset change of the owner in ruleset.json and removes the check from
+// this list (docs/ci-policy.md, Origin rule).
+var awaitingRuleset = map[string]bool{"differential": true}
+
 // TestRequiredChecksMatchRuleset keeps required-checks.txt and the required
 // status checks of the recorded ruleset in step: every required check needs
 // an expected origin, and the integration of each check fits its origin.
-// merge-gate itself is required by the ruleset but has no expectation.
+// merge-gate itself is required by the ruleset but has no expectation. A
+// check of awaitingRuleset must have a line and must not be required yet.
 func TestRequiredChecksMatchRuleset(t *testing.T) {
 	exps := readExpectations(t, "../../.github/policy/required-checks.txt")
 	var rs struct {
@@ -234,6 +242,10 @@ func TestRequiredChecksMatchRuleset(t *testing.T) {
 			want = mgController
 		}
 		switch {
+		case awaitingRuleset[e.Check]:
+			if ok {
+				t.Errorf("%s: required by ruleset.json; remove it from awaitingRuleset", e.Check)
+			}
 		case !ok:
 			t.Errorf("%s: expected origin, but not a required check of ruleset.json", e.Check)
 		case id != want:
@@ -243,6 +255,11 @@ func TestRequiredChecksMatchRuleset(t *testing.T) {
 	for c := range required {
 		if !seen[c] && c != "merge-gate" {
 			t.Errorf("%s: required by ruleset.json, but no line in required-checks.txt", c)
+		}
+	}
+	for c := range awaitingRuleset {
+		if !seen[c] {
+			t.Errorf("%s: awaits the ruleset, but has no line in required-checks.txt", c)
 		}
 	}
 }
@@ -272,7 +289,7 @@ func loadGateInputs(t *testing.T) gateInputs {
 
 func TestParseGateInputs(t *testing.T) {
 	in := loadGateInputs(t)
-	if len(in.runs) != 10 || len(in.jobs) != 39 || len(in.checks) != 1 {
+	if len(in.runs) != 10 || len(in.jobs) != 41 || len(in.checks) != 1 {
 		t.Fatalf("got %d runs, %d jobs, %d check runs", len(in.runs), len(in.jobs), len(in.checks))
 	}
 	wantRun := Run{ID: 49567368214, Path: ".github/workflows/ci.yml", Event: "pull_request", HeadSHA: mgHead, Attempt: 1, Status: "completed", Conclusion: "success"}
