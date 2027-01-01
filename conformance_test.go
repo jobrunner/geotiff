@@ -17,21 +17,34 @@ import (
 // sequential pixels, so they check bit-exact equality with GDAL.
 
 type gdalCase struct {
-	File            string    `json:"file"`
-	SHA256          string    `json:"sha256"`
-	Width           int       `json:"width"`
-	Height          int       `json:"height"`
-	Bands           int       `json:"bands"`
-	Type            string    `json:"type"`
-	GeoTransform    []float64 `json:"geotransform"`
-	NoData          any       `json:"nodata"` // number or "nan"
-	EPSG            int       `json:"epsg"`
-	Overviews       [][]int   `json:"overviews"`
-	Ref             string    `json:"ref"`
-	Overview1SHA256 string    `json:"overview1_sha256"`
+	File            string       `json:"file"`
+	SHA256          string       `json:"sha256"`
+	Width           int          `json:"width"`
+	Height          int          `json:"height"`
+	Bands           int          `json:"bands"`
+	Type            string       `json:"type"`
+	GeoTransform    []float64    `json:"geotransform"`
+	NoData          any          `json:"nodata"` // number or "nan"
+	EPSG            int          `json:"epsg"`
+	Overviews       [][]int      `json:"overviews"`
+	Ref             string       `json:"ref"`
+	Overview1SHA256 string       `json:"overview1_sha256"`
+	Windows         []gdalWindow `json:"windows"`
 	Probe           *struct {
 		X, Y, Lon, Lat float64
 	} `json:"probe"`
+}
+
+// gdalWindow is a window read of a COG case: SrcWin (x, y, width, height)
+// in full resolution pixels, read from the full resolution image (Ovr nil)
+// or from the overview that GDAL numbers Ovr, counting from 0 for the first
+// overview. With an overview, GDAL reduces the output size by the overview
+// factor.
+type gdalWindow struct {
+	Name   string `json:"name"`
+	Ovr    *int   `json:"ovr"`
+	SrcWin [4]int `json:"srcwin"`
+	SHA256 string `json:"sha256"`
 }
 
 func loadManifest(t *testing.T) []gdalCase {
@@ -202,6 +215,63 @@ func TestGDALConformance(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestGDALConformanceWindows compares window reads of the COG cases with
+// GDAL (gdal_translate -srcwin, with -ovr for an overview). A window of an
+// overview is read twice: with FromOverview, and by its output size alone,
+// which must select the same overview.
+func TestGDALConformanceWindows(t *testing.T) {
+	n := 0
+	for _, c := range loadManifest(t) {
+		for _, w := range c.Windows {
+			n++
+			t.Run(strings.TrimSuffix(c.File, ".tif")+"/"+w.Name, func(t *testing.T) {
+				t.Parallel()
+				ds, err := OpenFile(filepath.Join("testdata/gdal", c.File), WithCache(NewCache(8<<20)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ds.Close()
+				win := Window{Col: w.SrcWin[0], Row: w.SrcWin[1], Width: w.SrcWin[2], Height: w.SrcWin[3]}
+				check := func(how string, outW, outH int, opts ...ReadOption) {
+					t.Helper()
+					r, err := ds.ReadWindow(context.Background(), win, opts...)
+					if err != nil {
+						t.Fatalf("%s: ReadWindow: %v", how, err)
+					}
+					if r.Width != outW || r.Height != outH {
+						t.Fatalf("%s: %dx%d pixels, want %dx%d", how, r.Width, r.Height, outW, outH)
+					}
+					sum := sha256.Sum256(bandSequential(r, false))
+					if got := hex.EncodeToString(sum[:]); got != w.SHA256 {
+						t.Errorf("%s: pixel hash %s, GDAL %s", how, got, w.SHA256)
+					}
+				}
+				if w.Ovr == nil {
+					check("full resolution", win.Width, win.Height)
+					return
+				}
+				ovs := ds.Overviews()
+				if *w.Ovr < 0 || *w.Ovr >= len(ovs) {
+					t.Fatalf("overview %d of %d", *w.Ovr, len(ovs))
+				}
+				ov := ovs[*w.Ovr]
+				// The test COGs reduce the size per overview by an integer
+				// factor, which divides the window.
+				sx, sy := ds.Width()/ov.Width(), ds.Height()/ov.Height()
+				if sx*ov.Width() != ds.Width() || sy*ov.Height() != ds.Height() || win.Width%sx != 0 || win.Height%sy != 0 {
+					t.Fatalf("window %+v is not aligned to overview %dx%d of %dx%d", win, ov.Width(), ov.Height(), ds.Width(), ds.Height())
+				}
+				outW, outH := win.Width/sx, win.Height/sy
+				check("FromOverview", outW, outH, FromOverview(*w.Ovr+1), OutputSize(outW, outH))
+				check("overview selection", outW, outH, OutputSize(outW, outH))
+			})
+		}
+	}
+	if n == 0 {
+		t.Fatal("no window cases in testdata/gdal/manifest.json")
 	}
 }
 

@@ -6541,7 +6541,53 @@
      50
     ]
    ],
-   "overview1_sha256": "c33960b5ad634b571b52b080881c4d9419af298c7ecb5e1d2b033080565e4dba"
+   "overview1_sha256": "c33960b5ad634b571b52b080881c4d9419af298c7ecb5e1d2b033080565e4dba",
+   "windows": [
+    {
+     "name": "crossing",
+     "ovr": null,
+     "srcwin": [
+      40,
+      30,
+      100,
+      70
+     ],
+     "sha256": "e60089be6f3df96f0258bc22a0e3fe26f418d4d9a685d854977aaa18f110d859"
+    },
+    {
+     "name": "edge",
+     "ovr": null,
+     "srcwin": [
+      200,
+      150,
+      56,
+      50
+     ],
+     "sha256": "ed49cbb80fe611b62fa5e547cda160d93b1cbd472c4aa4a2263fe0f156422747"
+    },
+    {
+     "name": "ovr1_crossing",
+     "ovr": 0,
+     "srcwin": [
+      100,
+      40,
+      120,
+      120
+     ],
+     "sha256": "a45f3c68793f14f42dbeca325cebd4b5ae8bf9e4bb0b61d3bccfbc982efa5812"
+    },
+    {
+     "name": "ovr2_edge",
+     "ovr": 1,
+     "srcwin": [
+      120,
+      80,
+      136,
+      120
+     ],
+     "sha256": "45c4d1b4fb2ecde9eb37fcea9e00d34f74c7e7c391e74e528c650ea5681268ce"
+    }
+   ]
   },
   {
    "file": "cog_uint16_deflate.tif",
@@ -6575,7 +6621,53 @@
      50
     ]
    ],
-   "overview1_sha256": "c33960b5ad634b571b52b080881c4d9419af298c7ecb5e1d2b033080565e4dba"
+   "overview1_sha256": "c33960b5ad634b571b52b080881c4d9419af298c7ecb5e1d2b033080565e4dba",
+   "windows": [
+    {
+     "name": "crossing",
+     "ovr": null,
+     "srcwin": [
+      40,
+      30,
+      100,
+      70
+     ],
+     "sha256": "e60089be6f3df96f0258bc22a0e3fe26f418d4d9a685d854977aaa18f110d859"
+    },
+    {
+     "name": "edge",
+     "ovr": null,
+     "srcwin": [
+      200,
+      150,
+      56,
+      50
+     ],
+     "sha256": "ed49cbb80fe611b62fa5e547cda160d93b1cbd472c4aa4a2263fe0f156422747"
+    },
+    {
+     "name": "ovr1_crossing",
+     "ovr": 0,
+     "srcwin": [
+      100,
+      40,
+      120,
+      120
+     ],
+     "sha256": "a45f3c68793f14f42dbeca325cebd4b5ae8bf9e4bb0b61d3bccfbc982efa5812"
+    },
+    {
+     "name": "ovr2_edge",
+     "ovr": 1,
+     "srcwin": [
+      120,
+      80,
+      136,
+      120
+     ],
+     "sha256": "45c4d1b4fb2ecde9eb37fcea9e00d34f74c7e7c391e74e528c650ea5681268ce"
+    }
+   ]
   },
   {
    "file": "cog_uint16_zstd.tif",
@@ -6609,7 +6701,53 @@
      50
     ]
    ],
-   "overview1_sha256": "c33960b5ad634b571b52b080881c4d9419af298c7ecb5e1d2b033080565e4dba"
+   "overview1_sha256": "c33960b5ad634b571b52b080881c4d9419af298c7ecb5e1d2b033080565e4dba",
+   "windows": [
+    {
+     "name": "crossing",
+     "ovr": null,
+     "srcwin": [
+      40,
+      30,
+      100,
+      70
+     ],
+     "sha256": "e60089be6f3df96f0258bc22a0e3fe26f418d4d9a685d854977aaa18f110d859"
+    },
+    {
+     "name": "edge",
+     "ovr": null,
+     "srcwin": [
+      200,
+      150,
+      56,
+      50
+     ],
+     "sha256": "ed49cbb80fe611b62fa5e547cda160d93b1cbd472c4aa4a2263fe0f156422747"
+    },
+    {
+     "name": "ovr1_crossing",
+     "ovr": 0,
+     "srcwin": [
+      100,
+      40,
+      120,
+      120
+     ],
+     "sha256": "a45f3c68793f14f42dbeca325cebd4b5ae8bf9e4bb0b61d3bccfbc982efa5812"
+    },
+    {
+     "name": "ovr2_edge",
+     "ovr": 1,
+     "srcwin": [
+      120,
+      80,
+      136,
+      120
+     ],
+     "sha256": "45c4d1b4fb2ecde9eb37fcea9e00d34f74c7e7c391e74e528c650ea5681268ce"
+    }
+   ]
   },
   {
    "file": "cog_bigtiff.tif",
@@ -6643,7 +6781,53 @@
      50
     ]
    ],
-   "overview1_sha256": "ba1e3b25bcf4a9873a2f455396fe6796454c0138724f36ba1db7ce08f6920e2a"
+   "overview1_sha256": "ba1e3b25bcf4a9873a2f455396fe6796454c0138724f36ba1db7ce08f6920e2a",
+   "windows": [
+    {
+     "name": "crossing",
+     "ovr": null,
+     "srcwin": [
+      40,
+      30,
+      100,
+      70
+     ],
+     "sha256": "e60089be6f3df96f0258bc22a0e3fe26f418d4d9a685d854977aaa18f110d859"
+    },
+    {
+     "name": "edge",
+     "ovr": null,
+     "srcwin": [
+      200,
+      150,
+      56,
+      50
+     ],
+     "sha256": "ed49cbb80fe611b62fa5e547cda160d93b1cbd472c4aa4a2263fe0f156422747"
+    },
+    {
+     "name": "ovr1_crossing",
+     "ovr": 0,
+     "srcwin": [
+      100,
+      40,
+      120,
+      120
+     ],
+     "sha256": "071bf8afd19cf1c4b932d87279456cebb2a8a13c7cd47f6d40e47a643d09c45d"
+    },
+    {
+     "name": "ovr2_edge",
+     "ovr": 1,
+     "srcwin": [
+      120,
+      80,
+      136,
+      120
+     ],
+     "sha256": "bcfef103a7309fb32ec67a7681551832d0a144301f99e1efc095cab15f483018"
+    }
+   ]
   },
   {
    "file": "mask_internal.tif",

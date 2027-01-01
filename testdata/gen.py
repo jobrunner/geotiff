@@ -188,7 +188,8 @@ def main():
     work = tempfile.mkdtemp()
     cases = []
 
-    def add(name, src, *opts, lossy=False, ovr_ref=False, translate=("gdal_translate",), post=None, note=""):
+    def add(name, src, *opts, lossy=False, ovr_ref=False, windows=(), translate=("gdal_translate",), post=None,
+            note=""):
         tif = os.path.join(OUT, name + ".tif")
         run(*translate, "-q", *opts, src, tif)
         if post:
@@ -205,6 +206,17 @@ def main():
             c["ref"] = name + ".ref"
         if ovr_ref:
             c["overview1_sha256"], _ = reference(tif, work, extra=("-ovr", "0"))
+        if windows:
+            # Window reads: srcwin (x, y, width, height) in full resolution
+            # pixels, read from the full resolution image (ovr None) or from
+            # overview ovr, which GDAL numbers from 0 for the first overview.
+            # With -ovr, gdal_translate reads the window from the overview
+            # and reduces the output size by the overview factor.
+            c["windows"] = []
+            for wname, ovr, win in windows:
+                extra = ("-srcwin", *map(str, win)) + (("-ovr", str(ovr)) if ovr is not None else ())
+                sha, _ = reference(tif, work, extra=extra)
+                c["windows"].append({"name": wname, "ovr": ovr, "srcwin": list(win), "sha256": sha})
         if note:
             c["note"] = note
         cases.append(c)
@@ -382,10 +394,23 @@ def main():
     big = write_envi(os.path.join(work, "big"), "UInt16", 1, seed=7)
     big_tif = os.path.join(work, "big.tif")
     run("gdal_translate", "-q", *GEO, "-outsize", "256", "200", "-r", "bilinear", big, big_tif)
+    # Four window reads per COG (256 x 200 pixels in 64 x 64 tiles, overviews
+    # of 128 x 100 and 64 x 50, all tiled 64 x 64): one across tile
+    # boundaries and one at the right and bottom edge, which takes in the
+    # short last tile row, in the full resolution image; one across the tile
+    # boundaries of the first overview (its pixels 50..109 x 20..79) and one
+    # at the edge of the second (its pixels 30..63 x 20..49).
+    cog_windows = (
+        ("crossing", None, (40, 30, 100, 70)),
+        ("edge", None, (200, 150, 56, 50)),
+        ("ovr1_crossing", 0, (100, 40, 120, 120)),
+        ("ovr2_edge", 1, (120, 80, 136, 120)),
+    )
     for c in ("LZW", "DEFLATE", "ZSTD"):
         add(f"cog_uint16_{c.lower()}", big_tif, "-of", "COG", "-co", f"COMPRESS={c}", "-co", "BLOCKSIZE=64",
-            "-co", "OVERVIEW_RESAMPLING=NEAREST", ovr_ref=True)
-    add("cog_bigtiff", big_tif, "-of", "COG", "-co", "BIGTIFF=YES", "-co", "BLOCKSIZE=64", ovr_ref=True)
+            "-co", "OVERVIEW_RESAMPLING=NEAREST", ovr_ref=True, windows=cog_windows)
+    add("cog_bigtiff", big_tif, "-of", "COG", "-co", "BIGTIFF=YES", "-co", "BLOCKSIZE=64", ovr_ref=True,
+        windows=cog_windows)
 
     # Internal mask (GDAL_TIFF_INTERNAL_MASK) taken from a 0/255 second band
     # that masks out the left third and a few scattered pixels, plus
