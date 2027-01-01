@@ -692,7 +692,7 @@ packages, pylerc and the upstream archives of the CCITT corpus, with the
 same commands that `scripts/reference-env.sh` runs locally, so the job
 needs no nested container. The job has no secrets and reads the
 repository contents only. It builds `qa`, runs
-`scripts/regen.sh "$RUNNER_TEMP/regen"` and then `qa differential`, also
+`scripts/regen.sh --offline "$RUNNER_TEMP/regen"` and then `qa differential`, also
 when the regeneration failed, so that a missing tool or reference file
 ends as an infrastructure error and never as a pass. After a failure it
 uploads the regenerated corpora, `versions.json` and the report as the
@@ -700,6 +700,29 @@ artifact `differential-regen`, kept for 7 days; the gate report
 `qa-report-differential` is uploaded last, in every case. The generators
 and the evaluator come from the pull request: changing them, a fixture or
 `differential.txt` needs an approval ([Approval path](#approval-path)).
+
+The image has no git, so the job checks out a GitHub tarball of the
+commit. A tarball honours the attributes `export-ignore` and
+`export-subst`, a git checkout does not, so such an attribute could hide a
+fixture from the comparison or change its content. The tarball tree must
+therefore equal the git tree: `differential` needs the job
+`differential (tree)`, which rejects both attributes in every
+`.gitattributes` and compares `git archive` of the commit with its git
+checkout, and `differential` repeats the attribute check on the tarball
+before the regeneration. Every `.gitattributes` is a control surface of
+the kind `policy`.
+
+Network access differs between CI and a local run. Locally,
+`scripts/reference-env.sh` runs the generators with `--network none`. A job
+container cannot drop its network, so the job downloads only in the setup
+step, where the package versions, the pylerc hashes and the checksums of
+the CCITT archives are verified, and then runs `scripts/regen.sh
+--offline`: `internal/ccitt/testdata/gen.sh` then fails with exit status 2
+instead of downloading an archive that is missing from
+`GEOTIFF_DL_CACHE`. No other generator downloads anything. Nothing stops
+a generator of a pull request from opening a connection of its own in CI;
+a change of a generator needs an approval.
+
 Locally:
 
 ```sh

@@ -1117,7 +1117,9 @@ func TestDifferentialJob(t *testing.T) {
 		"    container:\n      image: " + referenceImage(t) + "\n",
 		"    defaults:\n      run:\n        shell: bash\n",
 		"bash scripts/reference-env-setup.sh\n",
-		`bash scripts/regen.sh "$RUNNER_TEMP/regen"` + "\n",
+		`bash scripts/regen.sh --offline "$RUNNER_TEMP/regen"` + "\n",
+		"    needs: differential-tree\n",
+		"export-ignore|export-subst",
 		`"$RUNNER_TEMP/qa" differential -want "$PWD" -got "$RUNNER_TEMP/regen"`,
 		`-versions "$RUNNER_TEMP/regen/versions.json"`,
 		`-expect-env "$PWD/.github/quality/reference-env.txt"`,
@@ -1149,5 +1151,41 @@ func TestDifferentialJob(t *testing.T) {
 	}
 	if !found {
 		t.Error("ci.yml: job differential does not upload the regenerated references and the report after a failure")
+	}
+	// The attribute check runs before the regeneration.
+	check, regen := -1, -1
+	for i, s := range steps {
+		st := strings.Join(s, "\n")
+		if strings.Contains(st, "export-ignore|export-subst") {
+			check = i
+		}
+		if strings.Contains(st, "scripts/regen.sh") {
+			regen = i
+		}
+	}
+	if check < 0 || regen < 0 || check > regen {
+		t.Errorf("ci.yml: job differential checks the .gitattributes files in step %d, after the regeneration in step %d", check, regen)
+	}
+
+	// The checkout of the job container is a GitHub tarball, which honours
+	// export-ignore and export-subst; a git checkout does not. The job
+	// differential-tree, which differential needs, compares git archive
+	// with the git checkout, so the tarball tree equals the git tree.
+	var tree []string
+	for i, l := range lines {
+		if l == "  differential-tree:" {
+			tree = block(lines, i, 2)
+		}
+	}
+	treeText := strings.Join(tree, "\n") + "\n"
+	for _, want := range []string{
+		"    permissions:\n      contents: read\n",
+		"git archive --format=tar HEAD",
+		"diff -r",
+		"export-ignore|export-subst",
+	} {
+		if !strings.Contains(treeText, want) {
+			t.Errorf("ci.yml: job differential-tree lacks %q", strings.TrimSpace(want))
+		}
 	}
 }

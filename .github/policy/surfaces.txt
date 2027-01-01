@@ -20,6 +20,7 @@ policy    .github/dependabot.yml
 policy    licensing_test.go
 policy    LICENSES/**
 policy    NOTICE
+policy    .gitattributes # export-ignore and export-subst change the tarball that the job differential checks out
 workflow  .github/workflows/**
 workflow  .github/actions/**
 qa_tool   tools/qa/**

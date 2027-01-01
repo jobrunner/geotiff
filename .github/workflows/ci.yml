@@ -225,6 +225,36 @@ jobs:
       - name: Check dependency licenses
         run: make licenses
 
+  # The job container of differential has no git, so actions/checkout
+  # downloads a GitHub tarball of the commit. A tarball honours the
+  # attributes export-ignore and export-subst, a git checkout does not, so
+  # such an attribute could hide a fixture from the comparison. This job
+  # requires the tarball tree to equal the git tree: it rejects both
+  # attributes and compares git archive, which applies them as GitHub
+  # does, with the checkout.
+  differential-tree:
+    name: differential (tree)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that the tarball tree equals the git tree
+        run: |
+          set -euo pipefail
+          if git ls-files -z -- .gitattributes '*/.gitattributes' | xargs -0 -r grep -nE 'export-ignore|export-subst'; then
+            echo "::error::a .gitattributes file uses export-ignore or export-subst, which changes the tarball that the job differential checks out"
+            exit 1
+          fi
+          archive="$RUNNER_TEMP/archive"
+          mkdir "$archive"
+          git archive --format=tar HEAD | tar -x -C "$archive"
+          diff -r --exclude=.git . "$archive"
+
   # Differential testing (CI-004, docs/ci-policy.md): the job regenerates
   # every reference corpus with GDAL, PROJ, LERC and libtiff in the
   # reference environment and compares the result with the committed
@@ -238,6 +268,7 @@ jobs:
   # approval (qa policy).
   differential:
     name: differential
+    needs: differential-tree
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -259,11 +290,23 @@ jobs:
           echo "temp=$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
 
       # The image has no git, so the checkout downloads the tree of the
-      # commit through the REST API.
+      # commit through the REST API. The tarball tree must equal the git
+      # tree; differential-tree checks this with git, and the next step
+      # repeats the attribute check on the tarball.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      - name: Reject export attributes
+        run: |
+          set -euo pipefail
+          if find . -name .gitattributes -type f -print0 | xargs -0 -r grep -nE 'export-ignore|export-subst'; then
+            echo "::error::a .gitattributes file uses export-ignore or export-subst; the tarball would differ from the git tree"
+            exit 1
+          fi
+
+      # The only step with downloads: packages, pylerc and the CCITT
+      # archives, each verified by its pinned version or checksum.
       - name: Set up the reference environment
         run: |
           set -euo pipefail
@@ -282,10 +325,12 @@ jobs:
           set -euo pipefail
           go -C tools/qa build -o "$RUNNER_TEMP/qa" .
 
+      # --offline: the generators download nothing; the job container
+      # keeps its network access, unlike scripts/reference-env.sh locally.
       - name: Regenerate the references
         run: |
           set -euo pipefail
-          bash scripts/regen.sh "$RUNNER_TEMP/regen"
+          bash scripts/regen.sh --offline "$RUNNER_TEMP/regen"
 
       # Also after a failed regeneration: a missing versions.json or
       # reference file is an infrastructure error (exit status 2), never a
