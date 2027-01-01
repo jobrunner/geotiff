@@ -1,0 +1,184 @@
+# External corpus and extended corpus (CI-004). Pull requests compare the
+# committed reference fixtures with a regeneration in the job differential
+# of ci.yml; this workflow runs the larger, changing corpora on a schedule
+# and by hand:
+#
+#   - weekly on Sunday at 02:00 UTC,
+#   - manually, with an optional seed for the extended corpus.
+#
+# Both run in the reference environment of .github/quality/reference-env.txt.
+# testdata/fetch.sh downloads the external corpus (GDAL autotest files at a
+# pinned commit, libtiff images, OSGeo samples) and checks every file
+# against testdata/external.sha256; TestExternalCorpus compares each file
+# with gdalinfo -checksum. testdata/gen.py --extended writes random
+# variants with the pixel hashes of GDAL's decoding; the seed is the run id
+# unless a manual run names one, so a deviation can be reproduced with the
+# seed in the gate report. The tests run with GEOTIFF_REQUIRE_EXTERNAL=1: a
+# missing gdalinfo, corpus or extended corpus fails them instead of
+# skipping them, and qa differential -mode external treats a skipped or
+# missing test as an infrastructure error, never as a pass.
+#
+# The job has no secrets and reads the repository contents only. After a
+# failure it uploads the artifact differential-external, kept for 7 days:
+# the test events, versions.json, the input file of every deviation, the
+# manifest of the extended corpus with the seed and the expected values,
+# and the report. The external corpus is public data. The gate report
+# qa-report-differential (mode external) is uploaded last, in every case.
+# docs/ci-policy.md (External corpus) describes the workflow.
+name: Differential (external)
+
+on:
+  schedule:
+    - cron: '0 2 * * 0' # Sunday, 02:00 UTC
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Seed of the extended corpus, a decimal number below 10^18 (default the run id)
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: differential-external-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  external:
+    name: external corpus
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    container:
+      image: ghcr.io/osgeo/gdal:ubuntu-small-3.13.2@sha256:49b1b7a9779340ad66e7f87ea78ea632e923867df24e68c6d17f0079220e16b3
+    defaults:
+      run:
+        shell: bash
+    env:
+      GEOTIFF_DL_CACHE: /opt/refenv/dl
+    steps:
+      # The container path of the runner's temporary directory; the
+      # context value runner.temp names the host path in a job container.
+      - name: Paths
+        id: paths
+        run: |
+          set -euo pipefail
+          echo "temp=$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/external"
+
+      # The seed of a manual run, or the run id. The input reaches the
+      # shell only through env and must be a decimal number.
+      - name: Seed
+        id: seed
+        env:
+          INPUT_SEED: ${{ inputs.seed }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          seed=${INPUT_SEED:-$RUN_ID}
+          if ! [[ "$seed" =~ ^(0|[1-9][0-9]{0,17})$ ]]; then
+            echo "::error::the seed must be a decimal number below 10^18 without leading zeros"
+            exit 1
+          fi
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+          echo "seed of the extended corpus: $seed"
+
+      # The image has no git, so the checkout downloads the tree of the
+      # commit through the REST API.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Packages, pylerc and the CCITT archives, each verified by its
+      # pinned version or checksum, as in the job differential of ci.yml.
+      - name: Set up the reference environment
+        run: |
+          set -euo pipefail
+          bash scripts/reference-env-setup.sh
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+
+      # Build the evaluator before the tests run.
+      - name: Build qa
+        run: |
+          set -euo pipefail
+          go -C tools/qa build -o "$RUNNER_TEMP/qa" .
+
+      - name: Record the tool versions
+        run: |
+          set -euo pipefail
+          bash scripts/reference-versions.sh "$RUNNER_TEMP/external/versions.json"
+
+      # Every file is checked against testdata/external.sha256.
+      - name: Fetch the external corpus
+        run: |
+          set -euo pipefail
+          sh testdata/fetch.sh
+
+      - name: Generate the extended corpus
+        env:
+          SEED: ${{ steps.seed.outputs.seed }}
+        run: |
+          set -euo pipefail
+          python3 -I testdata/gen.py --extended --seed "$SEED" --out "$RUNNER_TEMP/extended"
+
+      - name: Test the library against the references
+        env:
+          GEOTIFF_REQUIRE_EXTERNAL: "1"
+          GEOTIFF_EXTENDED_DIR: ${{ steps.paths.outputs.temp }}/extended
+        run: |
+          set -euo pipefail
+          status=0
+          go test -count=1 -json -timeout 45m -run '^(TestExternalCorpus|TestExtendedCorpus)$' . > "$RUNNER_TEMP/external/events.json" || status=$?
+          echo "go test exited with status $status"
+          exit "$status"
+
+      # Also after a failed earlier step: missing events, versions or an
+      # extended corpus are an infrastructure error (exit status 2), never
+      # a pass.
+      - name: Evaluate the run
+        if: ${{ !cancelled() }}
+        env:
+          SEED: ${{ steps.seed.outputs.seed }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/qa" differential -mode external -want "$PWD" \
+            -events "$RUNNER_TEMP/external/events.json" \
+            -extended "$RUNNER_TEMP/extended" -seed "$SEED" \
+            -versions "$RUNNER_TEMP/external/versions.json" \
+            -expect-env "$PWD/.github/quality/reference-env.txt" \
+            -copy-inputs "$RUNNER_TEMP/external/inputs" \
+            -report "$RUNNER_TEMP/report-differential.json" -commit "$GITHUB_SHA"
+
+      # Only after a failure: the seed (in the manifest and the report),
+      # the tool versions, the input files of the deviations and the
+      # expected and actual values.
+      - name: Upload the deviations
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: differential-external
+          path: |
+            ${{ steps.paths.outputs.temp }}/external/
+            ${{ steps.paths.outputs.temp }}/extended/manifest.json
+            ${{ steps.paths.outputs.temp }}/report-differential.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      # The gate report (docs/qa-report-schema.md), uploaded last, also when
+      # an earlier step failed.
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-differential
+          path: ${{ steps.paths.outputs.temp }}/report-differential.json
+          if-no-files-found: error

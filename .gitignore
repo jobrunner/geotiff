@@ -19,8 +19,11 @@
 /selection.json
 /changes.z
 
-# Written by scripts/regen.sh (see CONTRIBUTING.md)
+# Written by scripts/regen.sh and the local run of the external corpus
+# (see CONTRIBUTING.md)
 /.regen/
+/.extended/
+/.refenv-bin/
 
 # Built by go -C tools/qa build
 /tools/qa/qa

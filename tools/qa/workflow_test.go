@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -593,6 +594,7 @@ func TestReportUploads(t *testing.T) {
 		{"ci.yml", "fuzz-run", "fuzz", []string{`-report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/fuzz/report-fuzz.json", true},
 		{"fuzz.yml", "fuzz", "fuzz", []string{`-report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/fuzz/report-fuzz.json", true},
 		{"ci.yml", "differential", "differential", []string{`-report "$RUNNER_TEMP/report-differential.json" -commit "$GITHUB_SHA"`}, "if: always()", "path: ${{ steps.paths.outputs.temp }}/report-differential.json", true},
+		{"differential.yml", "external", "differential", []string{`-report "$RUNNER_TEMP/report-differential.json" -commit "$GITHUB_SHA"`}, "if: always()", "path: ${{ steps.paths.outputs.temp }}/report-differential.json", true},
 	} {
 		steps := jobSteps(t, c.file, c.job)
 		var all []string
@@ -1219,5 +1221,97 @@ func TestDifferentialJob(t *testing.T) {
 		if !found {
 			t.Errorf("required-checks.txt has no line for %s", job)
 		}
+	}
+}
+
+// TestDifferentialExternalWorkflow is a tripwire for differential.yml
+// (CI-004): the external corpus and the extended corpus run weekly and by
+// hand in the reference image of reference-env.txt, with read access to
+// the contents only and without secrets. The seed of a manual run reaches
+// the shell only through env and is validated; the tests run with
+// GEOTIFF_REQUIRE_EXTERNAL=1, so a missing tool or missing data fails;
+// qa differential -mode external always evaluates the run, and the inputs
+// of a failed run are kept for seven days. It reads the workflow file as
+// plain text.
+func TestDifferentialExternalWorkflow(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/differential.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{
+		"on:\n  schedule:\n    - cron: '0 2 * * 0'",
+		"  workflow_dispatch:\n    inputs:\n      seed:\n",
+		"\npermissions:\n  contents: read\n",
+		"  external:\n    name: external corpus\n",
+		"    permissions:\n      contents: read\n",
+		"    container:\n      image: " + referenceImage(t) + "\n",
+		"    defaults:\n      run:\n        shell: bash\n",
+		"INPUT_SEED: ${{ inputs.seed }}\n",
+		"RUN_ID: ${{ github.run_id }}\n",
+		`[[ "$seed" =~ ^(0|[1-9][0-9]{0,17})$ ]]`,
+		"bash scripts/reference-env-setup.sh\n",
+		"sh testdata/fetch.sh\n",
+		`bash scripts/reference-versions.sh "$RUNNER_TEMP/external/versions.json"`,
+		`python3 -I testdata/gen.py --extended --seed "$SEED" --out "$RUNNER_TEMP/extended"`,
+		`GEOTIFF_REQUIRE_EXTERNAL: "1"`,
+		`GEOTIFF_EXTENDED_DIR: ${{ steps.paths.outputs.temp }}/extended`,
+		`go test -count=1 -json -timeout 45m -run '^(TestExternalCorpus|TestExtendedCorpus)$' . > "$RUNNER_TEMP/external/events.json"`,
+		`"$RUNNER_TEMP/qa" differential -mode external -want "$PWD"`,
+		`-events "$RUNNER_TEMP/external/events.json"`,
+		`-extended "$RUNNER_TEMP/extended" -seed "$SEED"`,
+		`-versions "$RUNNER_TEMP/external/versions.json"`,
+		`-expect-env "$PWD/.github/quality/reference-env.txt"`,
+		`-copy-inputs "$RUNNER_TEMP/external/inputs"`,
+		"          retention-days: 7\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("differential.yml lacks %q", strings.TrimSpace(want))
+		}
+	}
+	for _, bad := range []string{"secrets.", ": write", "pull_request", "options:", " credentials:"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("differential.yml contains %q", bad)
+		}
+	}
+	if n := strings.Count(text, "inputs.seed"); n != 1 {
+		t.Errorf("differential.yml names inputs.seed %d times; it may reach the shell only through env", n)
+	}
+	steps := jobSteps(t, "differential.yml", "external")
+	var evaluate, upload string
+	for _, s := range steps {
+		st := strings.Join(s, "\n") + "\n"
+		if strings.HasPrefix(strings.TrimSpace(s[0]), "- uses:") || strings.Contains(st, "        run: |\n") {
+			if strings.Contains(st, "        run: |\n") && !strings.Contains(st, "          set -euo pipefail\n") {
+				t.Errorf("differential.yml: a run block does not start with set -euo pipefail:\n%s", st)
+			}
+		}
+		if strings.Contains(st, "differential -mode external") {
+			evaluate = st
+		}
+		if strings.Contains(st, "if: failure()") && strings.Contains(st, uploadArtifact) {
+			upload = st
+		}
+	}
+	if !strings.Contains(evaluate, "        if: ${{ !cancelled() }}\n") {
+		t.Error("differential.yml: qa differential does not run after a failed earlier step")
+	}
+	for _, want := range []string{"${{ steps.paths.outputs.temp }}/external/\n", "${{ steps.paths.outputs.temp }}/extended/manifest.json\n",
+		"${{ steps.paths.outputs.temp }}/report-differential.json\n", "name: differential-external\n"} {
+		if !strings.Contains(upload, want) {
+			t.Errorf("differential.yml: the upload after a failure lacks %q", strings.TrimSpace(want))
+		}
+	}
+}
+
+// TestDeviationMarker checks that the tests of the library print the
+// deviation marker that qa differential -mode external looks for.
+func TestDeviationMarker(t *testing.T) {
+	data, err := os.ReadFile("../../external_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "const deviationMarker = " + strconv.Quote(deviationMarker) + "\n"; !strings.Contains(string(data), want) {
+		t.Errorf("external_test.go lacks %q", want)
 	}
 }

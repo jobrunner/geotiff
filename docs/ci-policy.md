@@ -817,6 +817,68 @@ widening or adding a tolerance, adding an `unreferenced` line and changing
 its hash need an approval, narrowing or removing one does not
 ([Quality files](#quality-files)).
 
+### External corpus
+
+The scheduled workflow `differential.yml` checks the library against two
+larger corpora that no pull request runs: the external corpus and the
+extended corpus. It runs weekly on Sunday at 02:00 UTC and by hand
+(`workflow_dispatch`), in the same reference image and with the same setup
+script as the job `differential`, without secrets and with read access to
+the contents only.
+
+- `testdata/fetch.sh` downloads the external corpus into
+  `testdata/external`: the TIFF files of three GDAL autotest directories
+  at the commit `GDAL_AUTOTEST_COMMIT` in the script, the libtiff test
+  images and eleven OSGeo GeoTIFF samples. Every file must match its
+  SHA-256 in `testdata/external.sha256`; a differing file, a TIFF file
+  that the list does not name and a failed download fail the script.
+  `TestExternalCorpus` compares every file with `gdalinfo -checksum`.
+- `testdata/gen.py --extended --seed N` writes the extended corpus: 48
+  random variants of data type, band count, size, byte order, lossless
+  compression, predictor, tiling, BigTIFF and overviews. The seed chooses
+  the variants through the integer hash of the generator, so a seed gives
+  the same files and references in the same environment. The pixel hashes
+  of the image and of its first overview come from GDAL's decoding, never
+  from the Go code. The seed is the run id, or the input `seed` of a
+  manual run, a decimal number below 10^18 that the workflow validates.
+  `TestExtendedCorpus` compares the library with the manifest.
+- Both tests run with `GEOTIFF_REQUIRE_EXTERNAL=1`. A missing `gdalinfo`,
+  a missing corpus, a file of `external.sha256` that is missing, a run in
+  which no external file matches GDAL and a missing extended corpus then
+  fail the tests instead of skipping them. Each difference from the
+  reference is one deviation line with the input file, the field and the
+  GDAL and library values.
+- `qa differential -mode external` evaluates the test events and writes
+  the gate report `differential` with the mode `external`
+  (`docs/qa-report-schema.md`). A deviation fails the gate with the
+  category `code`. A tool version that differs from `reference-env.txt`,
+  a skipped or missing test, a run that was cut short or did not build,
+  and an extended corpus whose seed differs from that of the run are
+  infrastructure errors, never a pass. The step runs also after a failed
+  earlier step.
+- After a failure, the artifact `differential-external`, kept for 7 days,
+  holds the test events, `versions.json`, the input file of every
+  deviation, the manifest of the extended corpus with the seed and the
+  expected values, and the report. The corpora are public data; nothing
+  else is uploaded. The gate report `qa-report-differential` is uploaded
+  last, in every case.
+
+The GDAL commit and the checksums change only in a pull request of their
+own: set `GDAL_AUTOTEST_COMMIT` and replace the list with the output of
+`sh testdata/fetch.sh --dir "$(mktemp -d)/external" --print-sums`, which
+lists the GDAL files through the GitHub API at that commit and verifies
+every download against its git blob id. `testdata/external.sha256` and
+`testdata/fetch.sh` are fixtures and scripts, so the change needs an
+approval ([Approval path](#approval-path)). `CONTRIBUTING.md` (External
+corpus) describes a local run.
+
+Floating-point LERC cases of the extended corpus are always
+little-endian. For a big-endian file, GDAL 3.13.2 passes the byte-swapped
+samples to the LERC encoder, which stores every swapped value that reads
+as NaN as masked, and then decodes such a sample as a byte-swapped NaN,
+a denormal; the library decodes it as NaN. GDAL's decoding is no
+reference for these samples.
+
 ## Fuzzing
 
 Fuzz targets are discovered, not listed. `scripts/fuzz-targets.sh` asks
