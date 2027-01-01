@@ -1,6 +1,6 @@
 {
-  "version_id": 63451158,
-  "updated_at": "2026-12-18T08:34:54.853+01:00",
+  "version_id": 65503487,
+  "updated_at": "2027-01-01T15:33:49.730+01:00",
   "name": "protect-main-branch",
   "target": "branch",
   "enforcement": "active",
@@ -115,6 +115,14 @@
           {
             "context": "merge-gate",
             "integration_id": 6026593
+          },
+          {
+            "context": "differential",
+            "integration_id": 15368
+          },
+          {
+            "context": "differential (tree)",
+            "integration_id": 15368
           }
         ]
       }

@@ -423,8 +423,7 @@ lists the check in `awaitingRuleset` in `tools/qa/mergegate_test.go`;
 after the owner has changed the ruleset, the second records it in
 `ruleset.json` and removes the check from that list. The line takes
 effect as soon as the first pull request is merged, since `merge-gate`
-reads `required-checks.txt` from `main`. `differential` and
-`differential (tree)` await the ruleset.
+reads `required-checks.txt` from `main`.
 
 ### Evaluation
 
