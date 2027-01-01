@@ -156,6 +156,7 @@ func TestFuzzIDs(t *testing.T) {
 	for _, tt := range []struct{ name, ids, want string }{
 		{"two", "crash-1,crash-2\n", "crash-1, crash-2"},
 		{"none", "none\n", "no reproducer file"},
+		{"unknown", "unknown\n", "unknown: the new inputs could not be listed"},
 		{"missing", "-", "crash-1"},
 		{"invalid", "../x\n", ""},
 		{"zero", "crash-0\n", ""},
@@ -231,5 +232,112 @@ func TestFuzzFlags(t *testing.T) {
 				t.Errorf("status %s", r.Status)
 			}
 		})
+	}
+}
+
+// fuzzLogEngineDeadline is the log of a run in which the fuzz engine of Go
+// reported its own deadline as a failure (internal/fuzz/fuzz.go:228 and
+// :129, context.go:561-571): the FAIL line of the target at the end of the
+// budget and the error of the context, nothing else.
+const fuzzLogEngineDeadline = "fuzz: elapsed: 0s, gathering baseline coverage: 0/12 completed\n" +
+	"fuzz: elapsed: 27s, execs: 110034 (4075/sec), new interesting: 3 (total: 15)\n" +
+	"--- FAIL: FuzzLZW (30.03s)\n" +
+	"    context deadline exceeded\n" +
+	"FAIL\nexit status 1\nFAIL\tgithub.com/jobrunner/geotiff/codec\t30.412s\n"
+
+// runFuzzDeadlineCase runs qa fuzz on log with the exit status 1, the
+// identifiers ids ("-" for no -ids, "missing" for an -ids file that does
+// not exist) and the fuzz time fuzztime ("" for no
+// -fuzztime), with an encrypted bundle.
+func runFuzzDeadlineCase(t *testing.T, log, ids, fuzztime string) (Report, error) {
+	t.Helper()
+	dir := t.TempDir()
+	writeFiles(t, dir, "fuzz.log", log, "fuzz.exit", "1\n", "crash.cms", "\x30\x80")
+	args := []string{"-package", "codec", "-target", "FuzzLZW",
+		"-log", filepath.Join(dir, "fuzz.log"), "-exit", filepath.Join(dir, "fuzz.exit"),
+		"-bundle", filepath.Join(dir, "crash.cms"), "-report", filepath.Join(dir, "report.json"), "-commit", testSHA}
+	if fuzztime != "" {
+		args = append(args, "-fuzztime", fuzztime)
+	}
+	switch ids {
+	case "-":
+	case "missing":
+		args = append(args, "-ids", filepath.Join(dir, "crash-ids"))
+	default:
+		writeFiles(t, dir, "crash-ids", ids)
+		args = append(args, "-ids", filepath.Join(dir, "crash-ids"))
+	}
+	err := runFuzz(args)
+	return readGateReport(t, filepath.Join(dir, "report.json")), err
+}
+
+// TestFuzzEngineDeadline: the deadline race of the fuzz engine is no
+// finding. A run whose only failure is the FAIL line of the target at the
+// end of the budget, followed by "context deadline exceeded", with no new
+// input, passes with the note engine_deadline.
+func TestFuzzEngineDeadline(t *testing.T) {
+	for _, tt := range []struct{ name, log, fuzztime string }{
+		{"recorded", fuzzLogEngineDeadline, "30s"},
+		{"blank_line", strings.Replace(fuzzLogEngineDeadline, "(30.03s)\n", "(30.03s)\n    \n", 1), "30s"},
+		{"one_second_early", strings.Replace(fuzzLogEngineDeadline, "30.03s", "29.00s", 1), "30s"},
+		{"minutes", strings.Replace(fuzzLogEngineDeadline, "30.03s", "1200.01s", 1), "20m"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r, err := runFuzzDeadlineCase(t, tt.log, "none\n", tt.fuzztime)
+			if err != nil {
+				t.Fatalf("error %v, want a pass", err)
+			}
+			want := []Item{{Package: "codec", Name: "FuzzLZW", Reason: "engine_deadline",
+				Expected: "no failure", Actual: "the fuzz engine reported its own deadline as a failure; no failing input"}}
+			if r.Status != statusPassed || r.Category != categorySecurity || !r.Complete || !reflect.DeepEqual(r.Items, want) {
+				t.Errorf("%+v", r)
+			}
+		})
+	}
+}
+
+// TestFuzzEngineDeadlineNearMisses: a log that resembles the deadline race
+// but breaks one of its conditions stays a crash.
+func TestFuzzEngineDeadlineNearMisses(t *testing.T) {
+	d := fuzzLogEngineDeadline
+	after := func(s string) string {
+		return strings.Replace(d, "    context deadline exceeded\n", "    context deadline exceeded\n"+s, 1)
+	}
+	for _, tt := range []struct{ name, log, ids, fuzztime string }{
+		{"failing_input_written", after("    Failing input written to testdata/fuzz/FuzzLZW/1a4feb8ad1fe53b6\n"), "none\n", "30s"},
+		{"new_input_file", d, "crash-1\n", "30s"},
+		{"no_ids", d, "-", "30s"},
+		{"ids_file_missing", d, "missing", "30s"},
+		{"listing_failed", d, "unknown\n", "30s"},
+		{"minimizing", strings.Replace(d, "--- FAIL", "fuzz: minimizing 43-byte failing input file\n--- FAIL", 1), "none\n", "30s"},
+		{"text_after_error", after("    lzw_fuzz_test.go:31: decoded 3 bytes, want 4\n"), "none\n", "30s"},
+		{"text_after_summary", d + "extra output\n", "none\n", "30s"},
+		{"elapsed_below_budget", strings.Replace(d, "30.03s", "12.40s", 1), "none\n", "30s"},
+		{"elapsed_just_below", strings.Replace(d, "30.03s", "28.99s", 1), "none\n", "30s"},
+		{"no_fuzztime", d, "none\n", ""},
+		{"extra_fail_line", strings.Replace(d, "--- FAIL: FuzzLZW (30.03s)\n", "--- FAIL: FuzzLZW (30.03s)\n    --- FAIL: FuzzLZW (0.00s)\n", 1), "none\n", "30s"},
+		{"second_fail_line", after("--- FAIL: FuzzLZW (30.05s)\n    context deadline exceeded\n"), "none\n", "30s"},
+		{"other_text_after_fail", strings.Replace(d, "    context deadline exceeded\n", "    lzw_fuzz_test.go:31: context deadline exceeded\n", 1), "none\n", "30s"},
+		{"panic", after("panic: runtime error: index out of range\n"), "none\n", "30s"},
+		{"fatal_error", after("fatal error: concurrent map writes\n"), "none\n", "30s"},
+		{"seed_corpus", "failure while testing seed corpus entry: FuzzLZW/seed#0\n" + d, "none\n", "30s"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r, err := runFuzzDeadlineCase(t, tt.log, tt.ids, tt.fuzztime)
+			if !errors.Is(err, errGate) {
+				t.Fatalf("error %v, want the gate to fail", err)
+			}
+			if r.Status != statusFailed || r.Category != categorySecurity || len(r.Items) == 0 || r.Items[0].Reason == "engine_deadline" {
+				t.Errorf("%+v", r)
+			}
+		})
+	}
+	// Another exit status than 1 is never the deadline race.
+	dir := t.TempDir()
+	writeFiles(t, dir, "fuzz.log", d, "fuzz.exit", "2\n", "crash-ids", "none\n")
+	err := runFuzz([]string{"-package", "codec", "-target", "FuzzLZW", "-fuzztime", "30s",
+		"-log", filepath.Join(dir, "fuzz.log"), "-exit", filepath.Join(dir, "fuzz.exit"), "-ids", filepath.Join(dir, "crash-ids")})
+	if !errors.Is(err, errGate) {
+		t.Errorf("exit status 2: error %v, want the gate to fail", err)
 	}
 }

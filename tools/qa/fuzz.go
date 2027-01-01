@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // fuzzTargetRE matches the name of a Go fuzz target.
@@ -36,6 +37,10 @@ var fuzzIDsRE = regexp.MustCompile(`^crash-[1-9][0-9]*(,crash-[1-9][0-9]*)*$`)
 // reproducers, their file names and hashes travel only in the encrypted
 // bundle of scripts/fuzz-run.sh (-bundle); a failed run whose bundle is
 // missing adds the item bundle_failed, because the reproducer is lost.
+//
+// One failure is no finding: the deadline race of the fuzz engine
+// (engineDeadline). It passes with the item engine_deadline, which carries
+// no data of the log.
 func runFuzz(args []string) (err error) {
 	flags := flag.NewFlagSet("fuzz", flag.ContinueOnError)
 	rep := newGateReport("fuzz", categorySecurity, "")
@@ -45,7 +50,7 @@ func runFuzz(args []string) (err error) {
 	fuzztime := flags.String("fuzztime", "", "the -fuzztime of the run, for the reproduce command")
 	logFile := flags.String("log", "", "output of go test -fuzz (required)")
 	exitFile := flags.String("exit", "", "file with the exit status of go test -fuzz, written once go test returned (required)")
-	idsFile := flags.String("ids", "", "file with the identifiers of the new inputs that scripts/fuzz-run.sh printed (crash-ids), so that the report numbers them as the manifest does")
+	idsFile := flags.String("ids", "", "file with the identifiers of the new inputs that scripts/fuzz-run.sh printed (crash-ids: crash-1,crash-2, none, or unknown when it could not list them), so that the report numbers them as the manifest does")
 	bundle := flags.String("bundle", "", "the encrypted crash bundle that a failed run must leave (crash.cms of scripts/fuzz-run.sh)")
 	if err := rep.parse(flags, args); err != nil {
 		return err
@@ -92,6 +97,17 @@ func runFuzz(args []string) (err error) {
 		fmt.Printf("ok %s %s\n", *pkg, *target)
 		return nil
 	}
+	// Only "none" rules out new inputs; "unknown", a missing file and no
+	// -ids leave them possible.
+	if status == 1 && *idsFile != "" {
+		ids, rerr := os.ReadFile(*idsFile)
+		if rerr == nil && strings.TrimSpace(string(ids)) == "none" && engineDeadline(string(log), *target, *fuzztime) {
+			fmt.Printf("ok %s %s (note: engine_deadline, the fuzz engine reported its own deadline as a failure)\n", *pkg, *target)
+			rep.add(Item{Package: *pkg, Name: *target, Reason: "engine_deadline", Expected: "no failure",
+				Actual: "the fuzz engine reported its own deadline as a failure; no failing input"})
+			return nil
+		}
+	}
 	it, ok := fuzzFailure(string(log), *pkg, *target)
 	if !ok {
 		return fmt.Errorf("fuzz: go test exited with status %d without a failure of %s; see %s (build, setup or timeout error)", status, *target, filepath.Base(*logFile))
@@ -105,6 +121,8 @@ func runFuzz(args []string) (err error) {
 			return fmt.Errorf("fuzz: %w", rerr)
 		case ids == "none":
 			it.Actual = "no reproducer file"
+		case ids == "unknown":
+			it.Actual = "unknown: the new inputs could not be listed"
 		case fuzzIDsRE.MatchString(ids):
 			it.Actual = strings.ReplaceAll(ids, ",", ", ")
 		default:
@@ -164,4 +182,72 @@ func fuzzFailure(log, pkg, target string) (it Item, ok bool) {
 		it.Actual = "no reproducer file"
 	}
 	return it, ok
+}
+
+// fuzzCrashText is text of a log that rules out the deadline race: a
+// failing input, a failing corpus entry, a panic, a fatal error of the
+// runtime, a timeout or a killed or hung process.
+var fuzzCrashText = []string{"failing input written", "failure while testing seed corpus entry", "panic", "fatal error",
+	"test timed out", "sigquit", "test killed", "goroutine ", "hung or terminated", "minimizing"}
+
+// fuzzTrailerRE matches the lines that go test prints after the failure
+// of a fuzz target: FAIL, the exit status 1 of the test binary and the FAIL
+// line of the package with its duration.
+var fuzzTrailerRE = regexp.MustCompile(`^(FAIL|exit status 1|FAIL\t\S+\t[0-9]+\.[0-9]+s)$`)
+
+// engineDeadline reports whether the log of a run of go test -fuzz that
+// exited with status 1 and left no new input shows only the deadline race
+// of the fuzz engine of Go 1.26. internal/fuzz/fuzz.go:107 derives the
+// context of the engine with the deadline of -fuzztime, :112 the context
+// of the workers from it; when the deadline passes, :228 stops with the
+// error of the parent context, and :129 ignores that error only when it
+// equals the error of the child context. context.go:561-571 closes the
+// done channel of the parent before it cancels the children, so the child
+// can still report no error, and testing/fuzz.go:371 then fails the
+// target with "context deadline exceeded". The log must hold exactly one
+// line starting with "--- FAIL", that of target with an elapsed time of at
+// least fuzztime less one second; the next non-blank line must be exactly
+// "    context deadline exceeded", and only blank lines and the closing
+// lines of go test (fuzzTrailerRE) may follow it; no line may hold crash
+// text.
+func engineDeadline(log, target, fuzztime string) bool {
+	budget, err := time.ParseDuration(fuzztime)
+	if err != nil || budget <= 0 {
+		return false
+	}
+	failRE := regexp.MustCompile(`^--- FAIL: ` + regexp.QuoteMeta(target) + ` \(([0-9]+\.[0-9]+)s\)$`)
+	lines := strings.Split(log, "\n")
+	fail := -1
+	for i, line := range lines {
+		lower := strings.ToLower(line)
+		for _, c := range fuzzCrashText {
+			if strings.Contains(lower, c) {
+				return false
+			}
+		}
+		if strings.Contains(line, "--- FAIL") {
+			if fail >= 0 || !failRE.MatchString(line) {
+				return false
+			}
+			fail = i
+		}
+	}
+	if fail < 0 {
+		return false
+	}
+	seen := false
+	for _, line := range lines[fail+1:] {
+		switch {
+		case strings.TrimSpace(line) == "":
+		case !seen && line == "    context deadline exceeded":
+			seen = true
+		case !seen || !fuzzTrailerRE.MatchString(line):
+			return false
+		}
+	}
+	if !seen {
+		return false
+	}
+	elapsed, err := strconv.ParseFloat(failRE.FindStringSubmatch(lines[fail])[1], 64)
+	return err == nil && elapsed >= (budget-time.Second).Seconds()
 }

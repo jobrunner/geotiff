@@ -968,6 +968,46 @@ job writes the gate report `fuzz` (`docs/qa-report-schema.md`): a crash
 has the category `security`, a run that timed out, was cancelled or did
 not build the category `infrastructure`.
 
+One failure of `go test -fuzz` is no finding: the deadline race of the
+fuzz engine of Go 1.26. `internal/fuzz/fuzz.go:107` derives the context
+of the engine with the deadline of `-fuzztime`, and `:112` derives the
+context of the workers from it. When the deadline passes, `:228` stops
+the engine with the error of the parent context, and `:129` ignores that
+error only when it equals the error of the child context. Since
+`context.go:561-571` closes the done channel of the parent before it
+cancels the children, the child context can still report no error in
+that window; `testing/fuzz.go:371` then fails the target with
+`context deadline exceeded`, although no input failed. Without a rule,
+about one run in 40 to 100 of the 30-second smoke jobs turned the
+required check `fuzz (smoke)` red with a false `security` finding.
+`scripts/fuzz-run.sh` (function `engine_deadline`) and `qa fuzz`
+(function `engineDeadline`) recognise this outcome only when all of the
+following hold:
+
+- `go test` exited with status 1;
+- the log holds exactly one line containing `--- FAIL`, namely
+  `--- FAIL: <target> (<d>s)`, and the next non-blank line is exactly
+  `    context deadline exceeded`;
+- after that line follow only blank lines, `FAIL`, `exit status 1` and
+  the closing line `FAIL<TAB><package><TAB><d>s` of `go test`;
+- no line of the log contains `Failing input written`,
+  `failure while testing seed corpus entry`, `panic`, `fatal error`,
+  `test timed out`, `SIGQUIT`, `Test killed`, `goroutine `,
+  `hung or terminated` or `minimizing` (in any case);
+- the run left no new untracked file in the corpus directory of the
+  target, and the script could list them: `crash-ids` is `none`. When the
+  listing fails, the script writes `unknown` to `crash-ids` and
+  `reproducers=unknown` to the summary, and `qa fuzz` treats `unknown`,
+  a missing `crash-ids` and a run without `-ids` as a run that may have
+  left new inputs;
+- the elapsed time `<d>` is at least the fuzz time less one second.
+
+Such a run is `ok`: the script prints the summary with
+`note=engine_deadline`, exits with status 0 and writes no bundle, and
+the gate report has the status `passed` with the item `engine_deadline`,
+which carries no data of the log. Any other failure is evaluated as
+before. The log itself is never printed (G5).
+
 The inputs that the fuzzer generates live in `GOCACHE`. `fuzz.yml` keeps
 them per target in the Actions cache, which only speeds up later runs.
 The Actions cache of a public repository is readable by the workflows of
@@ -994,7 +1034,7 @@ user. No fuzz job therefore publishes an input or the output of
   prints only the command and one summary line:
 
   ```text
-  fuzz <package> <target>: outcome=<ok|crash|infrastructure> reproducers=<crash-1,...|none> artifact=<name|none> bundle=<encrypted|none|failed>
+  fuzz <package> <target>: outcome=<ok|crash|infrastructure> reproducers=<crash-1,...|none|unknown> artifact=<name|none> bundle=<encrypted|none|failed>[ note=engine_deadline]
   ```
 
   A minimised crashing input is a few bytes, so even its SHA-256, and the
