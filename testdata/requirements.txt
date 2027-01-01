@@ -1,0 +1,8 @@
+# Python packages for the generators, installed into the reference environment
+# by scripts/reference-env.sh with pip --require-hashes --no-deps. numpy comes
+# with the pinned image. The hashes are those of the wheels on PyPI; only the
+# manylinux x86_64 wheel is used there.
+pylerc==4.3.1 \
+    --hash=sha256:c1593db22f7f3e96f07006a07358a7198d54d3ac6bd70cc1b7fef3a5c8de1898 \
+    --hash=sha256:dd61b70736e816ecb7897d0b3f1b822631c0283d66de468973c94122b33d66c3 \
+    --hash=sha256:0055608e9e9c924e15a154f5b388b33dbe3fd5707ac19cfab1322495c42bccdd

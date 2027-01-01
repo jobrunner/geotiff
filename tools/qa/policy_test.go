@@ -511,6 +511,8 @@ func TestRepoSurfacesFile(t *testing.T) {
 		".github/actions/x/action.yml": "workflow",
 		"licensing_test.go":            "policy", "LICENSES/Apache-2.0.txt": "policy", "LICENSES/sub/x.txt": "policy",
 		"NOTICE": "policy", "lerc/NOTICE": "policy", ".github/quality/fuzz-recipient.pem": "policy",
+		".github/quality/reference-env.txt": "policy", "testdata/requirements.txt": "policy",
+		"testdata/gen.py": "fixtures", "scripts/regen.sh": "script",
 		"codec/lzw.go": "", "LICENSE": "",
 	} {
 		if got := surfaceKind(s, p); got != want {

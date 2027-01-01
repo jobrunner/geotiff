@@ -3,8 +3,11 @@
 # package tests. It is only needed when the list of supported EPSG codes
 # changes; the tests themselves never call PROJ.
 #
-# Requirements: PROJ command line tools (projinfo, cs2cs) on PATH, e.g. from
-# a GDAL/PROJ Homebrew installation (generated with PROJ 9.8.1).
+# Usage: bash crs/testdata/gen.sh [--out DIR]
+#
+# DIR defaults to this directory. Requirements: bash and the PROJ command
+# line tools (projinfo, proj, cs2cs) on PATH. The reference data is produced
+# in the pinned reference environment by scripts/regen.sh.
 #
 # For every EPSG code, 20 points (a 5x4 grid of cell centres) are placed in
 # the CRS area of use reported by PROJ (latitudes clamped to +-85 deg for
@@ -34,7 +37,14 @@
 #             pipeline drops the ellipsoidal height in both directions.
 set -euo pipefail
 export LC_ALL=C
-cd "$(dirname "$0")"
+out_dir=$(cd "$(dirname "$0")" && pwd)
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) out_dir=$2; shift 2 ;;
+    *) echo "usage: gen.sh [--out DIR]" >&2; exit 2 ;;
+  esac
+done
+mkdir -p "$out_dir"
 
 codes=(4326 4258 4269 4283 3857 900913 4087 3395 3035 3034 3413 3031 3976 3995
        2154 27700 28992 5070 2056 31466 31467 31468 31469 5676 5677 5678 5679
@@ -59,7 +69,7 @@ replace() {
   esac
 }
 
-out=reference.csv
+out=$out_dir/reference.csv
 echo "epsg,lon,lat,x,y,ilon,ilat" > "$out"
 for code in "${codes[@]}"; do
   def="EPSG:$code"
@@ -81,6 +91,8 @@ for code in "${codes[@]}"; do
         printf "%.6f %.6f\n", lon, lat
       }
     }')
+  # $pj is split into the separate PROJ arguments on purpose.
+  # shellcheck disable=SC2086
   if [[ "$pj" == *"+proj=longlat"* || "$pj" =~ \+towgs84=[^\ ]*[1-9] ]]; then
     fwd=$(echo "$points" | cs2cs -f "%.10f" +proj=longlat +datum=WGS84 +no_defs +to $pj | awk '{ print $1, $2 }')
     inv=$(echo "$fwd" | cs2cs -I -f "%.11f" +proj=longlat +datum=WGS84 +no_defs +to $pj | awk '{ print $1, $2 }')

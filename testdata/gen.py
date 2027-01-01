@@ -5,17 +5,21 @@ Every file is written by GDAL and then decoded by GDAL again; the decoded
 pixels (band sequential, little-endian, as written by GDAL's ENVI driver) are
 the reference the Go tests compare against. Run from the repository root:
 
-    python3 -I testdata/gen.py
+    python3 -I testdata/gen.py [--out DIR]
 
-Requires GDAL >= 3.11 (gdal_translate, gdalinfo, gdaladdo) on PATH. Only the
-Python standard library is used.
+DIR defaults to testdata/gdal. An existing DIR is replaced only if it is
+empty or holds a manifest.json from an earlier run. Requires GDAL >= 3.11 (gdal_translate,
+gdalinfo, gdaladdo, gdaltransform) and PROJ (proj) on PATH. Only the
+Python standard library is used. The reference corpus is produced in the
+pinned reference environment by scripts/regen.sh.
 """
 
+import argparse
 import hashlib
 import json
 import math
 import os
-import random
+import platform
 import shutil
 import struct
 import subprocess
@@ -41,24 +45,54 @@ def run(*args):
     return r.stdout
 
 
-def value(dtype, x, y, b, rnd):
+# The inputs use integer arithmetic only. math.sin and math.cos are not
+# correctly rounded and differ by one unit in the last place between C
+# libraries (macOS and glibc), which changed the 64-bit and float inputs and
+# thus the references from one environment to the next.
+M64 = (1 << 64) - 1
+D = 1_000_000  # field() returns a fraction of D
+
+
+def mix(seed, x, y, b):
+    """splitmix64-style hash of the pixel coordinates (as in lerc/testdata/gen.py)."""
+    z = (seed * 1000003 + y * 7919 + x * 104729 + b * 15485863) & M64
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M64
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M64
+    return z ^ (z >> 31)
+
+
+def tri(n, period):
+    """Triangle wave with the given even period, from 0 to period // 2."""
+    n %= period
+    return min(n, period - n)
+
+
+def field(x, y, b, seed):
+    """A smooth field plus noise of +-5 %, as an integer from 0 to D."""
+    s = tri(x + 7 * b + 11, 44)  # 0..22, like sin(x / 7 + b)
+    c = tri(y + 32 - 5 * b, 32)  # 0..16, like cos(y / 5 - b)
+    f = (s * D // 22 + c * D // 16) // 2 + mix(seed, x, y, b) % (D // 10 + 1) - D // 20
+    return min(max(f, 0), D)
+
+
+def value(dtype, x, y, b, seed):
     """A smooth field plus noise, spanning most of the type's range."""
-    t = (math.sin(x / 7.0 + b) + math.cos(y / 5.0 - b)) / 4.0 + 0.5  # 0..1
-    t = min(max(t + rnd.uniform(-0.05, 0.05), 0.0), 1.0)
+    f = field(x, y, b, seed)
     if dtype == "Byte":
-        return int(t * 255)
+        return f * 255 // D
     if dtype == "Int16":
-        return int(t * 60000) - 30000
+        return f * 60000 // D - 30000
     if dtype == "UInt16":
-        return int(t * 65535)
+        return f * 65535 // D
     if dtype == "Int32":
-        return int(t * 4e9) - 2_000_000_000
+        return f * 4_000_000_000 // D - 2_000_000_000
     if dtype == "UInt32":
-        return int(t * 4.2e9)
+        return f * 4_200_000_000 // D
     if dtype == "Int64":
-        return int(t * 2**62) - 2**61 + rnd.randint(0, 1023)
+        return f * 2**62 // D - 2**61 + mix(seed, x, y, b + 1000) % 1024
     if dtype == "UInt64":
-        return int(t * 2**63) + 2**62 + rnd.randint(0, 1023)
+        return f * 2**63 // D + 2**62 + mix(seed, x, y, b + 1000) % 1024
+    t = f / D  # one correctly rounded division
     if dtype in ("Float32", "Float64"):
         return (t - 0.3) * 1234.5678
     if dtype in ("CFloat32", "CFloat64"):
@@ -68,12 +102,11 @@ def value(dtype, x, y, b, rnd):
 
 def write_envi(path, dtype, bands, seed=1):
     code, fmt = ENVI[dtype]
-    rnd = random.Random(seed)
     with open(path + ".bin", "wb") as f:
         for b in range(bands):
             for y in range(H):
                 for x in range(W):
-                    v = value(dtype, x, y, b, rnd)
+                    v = value(dtype, x, y, b, seed)
                     f.write(struct.pack("<" + fmt, *(v if isinstance(v, tuple) else (v,))))
     with open(path + ".hdr", "w") as f:
         f.write(f"ENVI\nsamples = {W}\nlines = {H}\nbands = {bands}\nheader offset = 0\n"
@@ -99,6 +132,15 @@ def reference(tif, work, keep_raw=False, extra=()):
         *ot.get(info(tif)["type"], []), *extra, tif, ref + ".bin")
     data = open(ref + ".bin", "rb").read()
     return hashlib.sha256(data).hexdigest(), (data if keep_raw else None)
+
+
+def proj_version():
+    """The PROJ release as reported by the proj program, e.g. "9.8.1"."""
+    r = subprocess.run(["proj"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    f = (r.stdout + r.stderr).split()
+    if len(f) < 2 or f[0] != "Rel.":
+        raise RuntimeError("cannot determine the PROJ version")
+    return f[1].rstrip(",")
 
 
 def info(tif):
@@ -133,7 +175,14 @@ def info(tif):
 
 
 def main():
+    global OUT
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--out", default=OUT, help="output directory (default: %(default)s)")
+    OUT = os.path.abspath(ap.parse_args().out)
+    # Replace only an earlier output of this script or an empty directory.
     if os.path.exists(OUT):
+        if os.listdir(OUT) and not os.path.isfile(os.path.join(OUT, "manifest.json")):
+            sys.exit(f"gen.py: {OUT} is not empty and has no manifest.json; not deleting it")
         shutil.rmtree(OUT)
     os.makedirs(OUT)
     work = tempfile.mkdtemp()
@@ -342,11 +391,10 @@ def main():
     # that masks out the left third and a few scattered pixels, plus
     # overviews with mask overviews.
     two = os.path.join(work, "two")
-    rnd = random.Random(3)
     with open(two + ".bin", "wb") as f:
         for y in range(H):
             for x in range(W):
-                f.write(struct.pack("<B", value("Byte", x, y, 0, rnd)))
+                f.write(struct.pack("<B", value("Byte", x, y, 0, 3)))
         for y in range(H):
             for x in range(W):
                 f.write(struct.pack("<B", 0 if x < W // 3 or (x * 7 + y * 3) % 23 == 0 else 255))
@@ -365,7 +413,8 @@ def main():
         "-co", "BLOCKYSIZE=300")
 
     with open(os.path.join(OUT, "manifest.json"), "w") as f:
-        json.dump({"gdal": run("gdalinfo", "--version").strip(), "cases": cases}, f, indent=1)
+        json.dump({"gdal": run("gdalinfo", "--version").strip(), "proj": proj_version(),
+                   "python": platform.python_version(), "cases": cases}, f, indent=1)
     shutil.rmtree(work)
     print(f"{len(cases)} files written to {OUT}", file=sys.stderr)
 

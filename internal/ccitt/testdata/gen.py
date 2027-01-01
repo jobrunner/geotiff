@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Generate the CCITT test corpus for internal/ccitt.
 
-Usage: python3 -I gen.py <srcdir> <outdir>
+Usage: python3 -I gen.py <srcdir> [--out DIR]
 
 <srcdir> must contain the upstream files fetched by gen.sh. Writes the test
-TIFF files and manifest.json into <outdir>. Requires tiffcp (libtiff) and
-gdal_translate (GDAL) on PATH.
+TIFF files and manifest.json into DIR (default: this directory). Requires
+tiffcp and tiffset (libtiff) and gdal_translate (GDAL) on PATH.
 
 For every test file the expected result is the SHA-256 of the whole image as
 libtiff decodes it (tiffcp -c none), packed 1 bit per pixel, MSB first, rows
@@ -14,13 +14,13 @@ returns exactly these bits as sample values (gdal_translate -of ENVI), which
 documents that neither library inverts anything for MinIsWhite/MinIsBlack.
 """
 
+import argparse
 import hashlib
 import json
 import os
 import shutil
 import struct
 import subprocess
-import sys
 import tempfile
 
 # ----------------------------------------------------------------------------
@@ -246,7 +246,12 @@ def synthetic(w=6007, h=48):
 
 
 def main():
-    src, out = sys.argv[1], sys.argv[2]
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("src", help="directory with the upstream files fetched by gen.sh")
+    ap.add_argument("--out", default=os.path.dirname(os.path.abspath(__file__)),
+                    help="output directory (default: %(default)s)")
+    args = ap.parse_args()
+    src, out = args.src, args.out
     tmp = tempfile.mkdtemp()
     manifest = []
 

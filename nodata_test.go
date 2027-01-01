@@ -61,14 +61,14 @@ func checkStatus64(t *testing.T, ds *Dataset, want Status) {
 }
 
 // TestUInt64NoDataExact uses a UInt64 pixel whose float64 conversion is
-// 129 lower than the stored value. A nodata value equal to that rounded
+// 424 lower than the stored value. A nodata value equal to that rounded
 // value must leave the pixel valid; the exact value marks it nodata.
 func TestUInt64NoDataExact(t *testing.T) {
 	const name = "uint64_none_p1_strip.tif"
 	raw := pixel00(t, name)
 	rounded := float64(raw)
-	if d := int64(raw - uint64(rounded)); d != 129 {
-		t.Fatalf("fixture: raw %d - float64 %.0f = %d, want 129", raw, rounded, d)
+	if d := int64(raw - uint64(rounded)); d != 424 {
+		t.Fatalf("fixture: raw %d - float64 %.0f = %d, want 424", raw, rounded, d)
 	}
 	t.Run("rounded", func(t *testing.T) {
 		checkStatus64(t, openTest(t, name, WithNoData(rounded)), Valid)
@@ -79,13 +79,13 @@ func TestUInt64NoDataExact(t *testing.T) {
 }
 
 // TestInt64NoDataExact is TestUInt64NoDataExact for Int64: pixel (0, 0)
-// of the fixture is 1 higher than its float64 conversion.
+// of the fixture is 3 higher than its float64 conversion.
 func TestInt64NoDataExact(t *testing.T) {
 	const name = "int64_none_p1_strip.tif"
 	raw := int64(pixel00(t, name))
 	rounded := float64(raw)
-	if d := raw - int64(rounded); d != 1 {
-		t.Fatalf("fixture: raw %d - float64 %.0f = %d, want 1", raw, rounded, d)
+	if d := raw - int64(rounded); d != 3 {
+		t.Fatalf("fixture: raw %d - float64 %.0f = %d, want 3", raw, rounded, d)
 	}
 	t.Run("rounded", func(t *testing.T) {
 		checkStatus64(t, openTest(t, name, WithNoData(rounded)), Valid)

@@ -19,5 +19,8 @@
 /selection.json
 /changes.z
 
+# Written by scripts/regen.sh (see CONTRIBUTING.md)
+/.regen/
+
 # Built by go -C tools/qa build
 /tools/qa/qa
