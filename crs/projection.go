@@ -156,10 +156,10 @@ func (g *geographic) FromWGS84(lon, lat float64) (x, y float64, err error) {
 		return 0, 0, ErrOutOfDomain
 	}
 	if !g.shift.active {
-		return lon - g.pm, lat, nil
+		return finiteResult(lon-g.pm, lat)
 	}
 	lam, phi := g.shift.fromWGS84(lon*deg2rad, lat*deg2rad)
-	return shiftedDegrees(lam*rad2deg-g.pm, phi*rad2deg)
+	return finiteResult(lam*rad2deg-g.pm, phi*rad2deg)
 }
 
 func (g *geographic) ToWGS84(x, y float64) (lon, lat float64, err error) {
@@ -171,15 +171,16 @@ func (g *geographic) ToWGS84(x, y float64) (lon, lat float64, err error) {
 	}
 	x += g.pm
 	if !g.shift.active {
-		return x, y, nil
+		return finiteResult(x, y)
 	}
 	lam, phi := g.shift.toWGS84(x*deg2rad, y*deg2rad)
-	return shiftedDegrees(lam*rad2deg, phi*rad2deg)
+	return finiteResult(lam*rad2deg, phi*rad2deg)
 }
 
-// shiftedDegrees returns the coordinates a datum shift produced, or
-// ErrOutOfDomain when they are not finite (a degenerate ellipsoid).
-func shiftedDegrees(lon, lat float64) (float64, float64, error) {
+// finiteResult returns the coordinates a conversion produced, or
+// ErrOutOfDomain when one of them is not finite (for example after a datum
+// shift on a degenerate ellipsoid).
+func finiteResult(lon, lat float64) (float64, float64, error) {
 	if !finite(lon) || !finite(lat) {
 		return 0, 0, ErrOutOfDomain
 	}

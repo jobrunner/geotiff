@@ -153,3 +153,87 @@ func TestWithPrimeMeridianForeign(t *testing.T) {
 		}
 	}
 }
+
+// TestWithPrimeMeridianOutOfRange checks that a prime meridian more than
+// 360 degrees from Greenwich, given at once or added up, makes every
+// conversion fail with ErrInvalidParameter.
+func TestWithPrimeMeridianOutOfRange(t *testing.T) {
+	tm := func() Projection { return NewTransverseMercator(DatumWGS84, 0, 9, 0.9996, 500000, 0) }
+	cases := []struct {
+		name  string
+		p     Projection
+		valid bool
+	}{
+		{"geographic 360", WithPrimeMeridian(NewGeographic(DatumWGS84), 360), true},
+		{"geographic -360", WithPrimeMeridian(NewGeographic(DatumWGS84), -360), true},
+		{"geographic 360.5", WithPrimeMeridian(NewGeographic(DatumWGS84), 360.5), false},
+		{"geographic -1.7e308", WithPrimeMeridian(NewGeographic(DatumWGS84), -1.7e308), false},
+		{"geographic 200 + 200", WithPrimeMeridian(WithPrimeMeridian(NewGeographic(DatumWGS84), 200), 200), false},
+		{"geographic 200 - 200", WithPrimeMeridian(WithPrimeMeridian(NewGeographic(DatumWGS84), 200), -200), true},
+		{"projected 361", WithPrimeMeridian(tm(), 361), false},
+		{"projected 360", WithPrimeMeridian(tm(), 360), true},
+		{"foreign -361", WithPrimeMeridian(foreign{true}, -361), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, _, errFrom := c.p.FromWGS84(9, 10)
+			_, _, errTo := c.p.ToWGS84(1, 2)
+			for _, err := range []error{errFrom, errTo} {
+				if c.valid && errors.Is(err, ErrInvalidParameter) {
+					t.Fatalf("error %v for a valid prime meridian", err)
+				}
+				if !c.valid && !errors.Is(err, ErrInvalidParameter) {
+					t.Fatalf("error %v, want ErrInvalidParameter", err)
+				}
+			}
+		})
+	}
+}
+
+// fixed is a foreign Projection that returns the same coordinates for
+// every input.
+type fixed struct {
+	geographic bool
+	u, v       float64
+}
+
+func (f fixed) FromWGS84(float64, float64) (float64, float64, error) { return f.u, f.v, nil }
+func (f fixed) ToWGS84(float64, float64) (float64, float64, error)   { return f.u, f.v, nil }
+func (f fixed) IsGeographic() bool                                   { return f.geographic }
+func (f fixed) String() string                                       { return "fixed" }
+
+// TestNonFiniteResult checks that a conversion whose result has a
+// coordinate that is not finite fails with ErrOutOfDomain, also when only
+// one of the two is not finite.
+func TestNonFiniteResult(t *testing.T) {
+	for _, c := range []struct {
+		u, v float64
+		ok   bool
+	}{
+		{1, 2, true},
+		{math.Inf(1), 2, false},
+		{1, math.NaN(), false},
+		{math.NaN(), math.Inf(-1), false},
+	} {
+		if _, _, err := finiteResult(c.u, c.v); (err == nil) != c.ok || (err != nil && !errors.Is(err, ErrOutOfDomain)) {
+			t.Errorf("finiteResult(%v, %v) error %v", c.u, c.v, err)
+		}
+		// The foreign projection reports no error of its own: the prime
+		// meridian wrapper has to catch the result.
+		for _, geo := range []bool{true, false} {
+			p := WithPrimeMeridian(fixed{geo, c.u, c.v}, parisDeg)
+			conv := p.ToWGS84
+			if geo {
+				conv = p.FromWGS84
+			}
+			if _, _, err := conv(3, 45); (err == nil) != c.ok || (err != nil && !errors.Is(err, ErrOutOfDomain)) {
+				t.Errorf("geographic=%v (%v, %v): error %v", geo, c.u, c.v, err)
+			}
+		}
+	}
+	// A datum shift on a nearly degenerate ellipsoid gives NaN.
+	d := Datum{Ellipsoid: NewEllipsoidAB(8.372028163011765e+09, 16.188235294117646), ToWGS84: &Helmert{Tx: -168, Ty: -60, Tz: 320}}
+	if _, _, err := NewGeographic(d).ToWGS84(7.66, 89.99999999994); !errors.Is(err, ErrOutOfDomain) {
+		t.Errorf("degenerate ellipsoid: error %v, want ErrOutOfDomain", err)
+	}
+}
