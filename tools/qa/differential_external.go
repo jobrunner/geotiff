@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -59,6 +60,7 @@ type testEvent struct {
 func EvaluateExternalEvents(r io.Reader, tests []string) ([]ExternalFinding, error) {
 	final := map[string]string{}
 	output := map[string]*strings.Builder{}
+	pkgOutput := &strings.Builder{}
 	var order []string
 	pkg := ""
 	dec := json.NewDecoder(r)
@@ -74,6 +76,7 @@ func EvaluateExternalEvents(r io.Reader, tests []string) ([]ExternalFinding, err
 		switch ev.Action {
 		case "output":
 			if ev.Test == "" {
+				pkgOutput.WriteString(ev.Output)
 				continue
 			}
 			b := output[ev.Test]
@@ -106,6 +109,20 @@ func EvaluateExternalEvents(r io.Reader, tests []string) ([]ExternalFinding, err
 	}
 	var out []ExternalFinding
 	failedLeaf := false
+	seenCrash := map[string]bool{}
+	// crash adds a private finding for crash text in the output of test,
+	// whatever else the test printed; a line is reported once.
+	crash := func(test string, b *strings.Builder) bool {
+		reason, line := crashLine(b)
+		if reason == "" {
+			return false
+		}
+		if !seenCrash[line] {
+			seenCrash[line] = true
+			out = append(out, ExternalFinding{Test: test, Reason: reason, Actual: line})
+		}
+		return true
+	}
 	for _, name := range order {
 		devs, err := deviations(output[name])
 		if err != nil {
@@ -115,34 +132,59 @@ func EvaluateExternalEvents(r io.Reader, tests []string) ([]ExternalFinding, err
 			d.Test = name
 			out = append(out, d)
 		}
+		crashed := crash(name, output[name])
 		if final[name] != "fail" || hasFailedChild(name, final) {
 			continue
 		}
 		failedLeaf = true
-		if len(devs) == 0 {
-			out = append(out, ExternalFinding{Test: name, Reason: failReason(output[name]), Actual: firstOutputLine(output[name])})
+		if len(devs) == 0 && !crashed {
+			out = append(out, ExternalFinding{Test: name, Reason: "test_failed", Actual: firstOutputLine(output[name])})
 		}
 	}
-	if pkg == "fail" && !failedLeaf {
+	pkgCrashed := crash("(package)", pkgOutput)
+	if pkg == "fail" && !failedLeaf && !pkgCrashed {
 		return nil, errors.New("the package failed without a failed test; see the test events")
 	}
 	return out, nil
 }
 
-// failReason classifies a failed test without a marker by its output:
-// test_timed_out for the timeout of go test, test_panicked for a panic,
-// test_failed otherwise.
-func failReason(b *strings.Builder) string {
+// crashRE matches the output of a panic, a fatal runtime error and the
+// timeout of go test.
+var crashRE = regexp.MustCompile(`panic:|fatal error:|test timed out`)
+
+// crashLine returns test_timed_out or test_panicked and the first line
+// with crash text in b, or "" when b has none.
+func crashLine(b *strings.Builder) (reason, line string) {
 	if b == nil {
-		return "test_failed"
+		return "", ""
 	}
-	switch out := b.String(); {
-	case strings.Contains(out, "panic: test timed out"):
-		return "test_timed_out"
-	case strings.Contains(out, "panic:"):
-		return "test_panicked"
+	for l := range strings.Lines(b.String()) {
+		if crashRE.MatchString(l) {
+			reason = "test_panicked"
+			if strings.Contains(l, "test timed out") {
+				reason = "test_timed_out"
+			}
+			return reason, strings.TrimSpace(l)
+		}
 	}
-	return "test_failed"
+	return "", ""
+}
+
+// eventsShowCrash reports whether the output of any event in data holds
+// crash text; an unreadable event counts as crash text. It guards
+// plain-ok independently of the classification.
+func eventsShowCrash(data []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	for {
+		var ev testEvent
+		err := dec.Decode(&ev)
+		if errors.Is(err, io.EOF) {
+			return false
+		}
+		if err != nil || crashRE.MatchString(ev.Output) {
+			return true
+		}
+	}
 }
 
 // hasFailedChild reports whether a subtest of name failed.
@@ -340,8 +382,8 @@ func runDifferentialExternal(rep *gateReport, o externalOptions) error {
 			return err
 		}
 	}
-	if o.want == "" || o.events == "" || o.extended == "" || o.seed == "" || o.versions == "" || o.expectEnv == "" {
-		return errors.New("differential: -mode external needs -want, -events, -extended, -seed, -versions and -expect-env")
+	if o.want == "" || o.events == "" || o.extended == "" || o.seed == "" || o.versions == "" || o.expectEnv == "" || o.privateDir == "" {
+		return errors.New("differential: -mode external needs -want, -events, -extended, -seed, -versions, -expect-env and -private-dir")
 	}
 	seed, err := strconv.ParseUint(o.seed, 10, 63)
 	if err != nil {
@@ -388,7 +430,7 @@ func runDifferentialExternal(rep *gateReport, o externalOptions) error {
 	}
 	if len(findings) == 0 {
 		fmt.Printf("differential: the external corpus and the extended corpus (seed %d, %d cases) match the references\n", seed, n)
-		return markPlain(o)
+		return markPlain(o, data)
 	}
 	copied := false
 	var private []privateFinding
@@ -404,10 +446,7 @@ func runDifferentialExternal(rep *gateReport, o externalOptions) error {
 			rep.add(Item{Name: id, Reason: reason})
 			private = append(private, privateFinding{ID: id, Reason: reason, Test: f.Test, File: f.File, Case: f.Case,
 				Field: f.Field, Expected: f.Expected, Actual: f.Actual})
-			copyTo = ""
-			if o.privateDir != "" {
-				copyTo = filepath.Join(o.privateDir, "inputs")
-			}
+			copyTo = filepath.Join(o.privateDir, "inputs")
 		} else {
 			name := strings.Join(slices.DeleteFunc([]string{f.Test, f.Case, f.Field}, func(s string) bool { return s == "" }), " ")
 			fmt.Printf("FAIL %s: %s: expected %s, got %s\n", f.File, name, f.Expected, f.Actual)
@@ -438,7 +477,7 @@ func runDifferentialExternal(rep *gateReport, o externalOptions) error {
 	}):
 		rep.setCategory(categoryInfrastructure)
 	}
-	if err := markPlain(o); err != nil {
+	if err := markPlain(o, data); err != nil {
 		return err
 	}
 	return errGate
@@ -446,9 +485,14 @@ func runDifferentialExternal(rep *gateReport, o externalOptions) error {
 
 // markPlain writes the file -plain-ok: the run has no finding that must
 // stay private, so the workflow may publish its events and inputs. Without
-// the file, the workflow encrypts them.
-func markPlain(o externalOptions) error {
+// the file, the workflow encrypts them. As a second guard, events whose
+// output holds crash text never get the file.
+func markPlain(o externalOptions, events []byte) error {
 	if o.plainOK == "" {
+		return nil
+	}
+	if eventsShowCrash(events) {
+		fmt.Println("note: the test events hold crash text; they stay private")
 		return nil
 	}
 	return os.WriteFile(o.plainOK, []byte("only reference mismatches and infrastructure findings\n"), 0o600)
@@ -457,9 +501,6 @@ func markPlain(o externalOptions) error {
 // writePrivate writes findings.json with the details of the private
 // findings into dir.
 func writePrivate(dir string, seed uint64, findings []privateFinding) error {
-	if dir == "" {
-		return nil
-	}
 	data, err := json.MarshalIndent(struct {
 		Seed     uint64           `json:"seed"`
 		Findings []privateFinding `json:"findings"`

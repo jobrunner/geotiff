@@ -113,6 +113,32 @@ func TestEvaluateExternalEvents(t *testing.T) {
 			},
 		},
 		{
+			name: "panic after a deviation",
+			lines: []string{
+				"run TestExternalCorpus", "pass TestExternalCorpus",
+				"run TestExtendedCorpus", "run TestExtendedCorpus/a",
+				"output TestExtendedCorpus/a " + marker("extended/a.tif", "a.tif", "overviews", "2", "1"),
+				"output TestExtendedCorpus/a panic: assignment to entry in nil map\\n",
+				"fail TestExtendedCorpus/a", "fail TestExtendedCorpus", "fail -",
+			},
+			want: []ExternalFinding{
+				{Test: "TestExtendedCorpus/a", Reason: "reference_mismatch", File: "extended/a.tif", Case: "a.tif", Field: "overviews", Expected: "2", Actual: "1"},
+				{Test: "TestExtendedCorpus/a", Reason: "test_panicked", Actual: "panic: assignment to entry in nil map"},
+			},
+		},
+		{
+			name: "package-level crash",
+			lines: []string{
+				"run TestExternalCorpus", "fail TestExternalCorpus",
+				"run TestExtendedCorpus", "pass TestExtendedCorpus",
+				"output - fatal error: concurrent map writes\\n", "fail -",
+			},
+			want: []ExternalFinding{
+				{Test: "TestExternalCorpus", Reason: "test_failed", Actual: "(no output)"},
+				{Test: "(package)", Reason: "test_panicked", Actual: "fatal error: concurrent map writes"},
+			},
+		},
+		{
 			name: "skipped test",
 			lines: []string{
 				"run TestExternalCorpus", "output TestExternalCorpus     external_test.go:30: gdalinfo not installed\\n", "skip TestExternalCorpus",
@@ -153,7 +179,7 @@ func TestEvaluateExternalEvents(t *testing.T) {
 			name: "package failed without a failed test",
 			lines: []string{
 				"run TestExternalCorpus", "pass TestExternalCorpus", "run TestExtendedCorpus", "pass TestExtendedCorpus",
-				"output - panic: boom\\n", "fail -",
+				"output - exit status 1\\n", "fail -",
 			},
 			err: "the package failed without a failed test",
 		},
@@ -366,6 +392,39 @@ func TestDifferentialExternal(t *testing.T) {
 		}
 	})
 
+	t.Run("deviation then panic is sealed", func(t *testing.T) {
+		r := newExternalRun(t)
+		writeTree(t, r.dir, "events.json", events(t,
+			"run TestExternalCorpus", "pass TestExternalCorpus",
+			"run TestExtendedCorpus", "run TestExtendedCorpus/a",
+			"output TestExtendedCorpus/a "+marker("extended/ext000.tif", "ext000.tif", "overviews", "2", "1"),
+			"output TestExtendedCorpus/a panic: assignment to entry in nil map\\n",
+			"output TestExtendedCorpus/a goroutine 9 [running]:\\n",
+			"fail TestExtendedCorpus/a", "fail TestExtendedCorpus", "fail -"))
+		if err := runDifferential(r.args()); !errors.Is(err, errGate) {
+			t.Fatalf("error %v", err)
+		}
+		if rep := r.readReport(t); rep.Category != categorySecurity {
+			t.Errorf("category %s, want security", rep.Category)
+		}
+		if _, err := os.Stat(r.plainOK); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("plain-ok written for a run with a panic: %v", err)
+		}
+	})
+
+	t.Run("crash text anywhere blocks plain-ok", func(t *testing.T) {
+		// A crash line that no test owns and the classification would not
+		// see still keeps the events private.
+		r := newExternalRun(t)
+		writeTree(t, r.dir, "events.json", events(t,
+			"run TestExternalCorpus", "pass TestExternalCorpus", "run TestExtendedCorpus", "pass TestExtendedCorpus",
+			"output - test timed out while cleaning up\\n", "pass -"))
+		_ = runDifferential(r.args())
+		if _, err := os.Stat(r.plainOK); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("plain-ok written although the events hold crash text: %v", err)
+		}
+	})
+
 	t.Run("evaluation error writes no plain-ok", func(t *testing.T) {
 		r := newExternalRun(t, "run TestExternalCorpus", "output TestExternalCorpus panic: boom\\n")
 		if err := runDifferential(r.args()); err == nil || errors.Is(err, errGate) {
@@ -478,6 +537,16 @@ func TestDifferentialExternal(t *testing.T) {
 	})
 	infra("seed malformed", "-seed", func(r *externalRun) []string {
 		return append(r.args(), "-seed", "7x")
+	})
+	infra("private directory missing", "-private-dir", func(r *externalRun) []string {
+		args := r.args()
+		for i, a := range args {
+			if a == "-private-dir" {
+				args = append(args[:i], args[i+2:]...)
+				break
+			}
+		}
+		return args
 	})
 	infra("regeneration flag in external mode", "-got", func(r *externalRun) []string {
 		return append(r.args(), "-got", r.dir)

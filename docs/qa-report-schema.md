@@ -181,8 +181,12 @@ workflow `differential.yml` (`docs/ci-policy.md`, External corpus):
 DIR, but only regular files below `testdata/external` of the checkout
 (`-want`) or in the extended corpus, reached without a symbolic link.
 The details of the private findings go to `findings.json` in
-`-private-dir DIR`, their inputs below `DIR/inputs`; `-plain-ok FILE` is
-written only when there is no private finding and no evaluation error,
+`-private-dir DIR`, which is required, their inputs below `DIR/inputs`.
+Crash text (`panic:`, `fatal error:`, `test timed out`) in the output of
+a test or of the package is a `test_panicked` or `test_timed_out`
+finding whatever else the test printed. `-plain-ok FILE` is written only
+when there is no private finding, no evaluation error and no crash text
+in the output of any event,
 and `differential.yml` encrypts the events and DIR without it
 (`docs/ci-policy.md`, External corpus). A tool version that differs from the
 reference environment, a test that was skipped or did not run, events
