@@ -711,7 +711,10 @@ go -C tools/qa run . differential -want "$PWD" -got "$PWD/.regen" \
   such as `tools/qa`, are out of scope; `examples/pointserver` belongs to
   the library module. Generator sources and documentation (`gen.py`,
   `gen.sh`, `fetch.sh`, `README.md`, `requirements.txt`) are not fixtures;
-  `surfaces.txt` covers them.
+  `surfaces.txt` covers them. Nor are the fuzz corpus entries
+  `<dir>/testdata/fuzz/<FuzzName>/<file>`: they carry no expected value,
+  so a fix may add a reproducer freely, while changing or deleting one
+  still needs an approval ([Fixtures](#fixtures)).
 
 `differential.txt` holds one entry per line, each with a reason after
 `#`:

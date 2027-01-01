@@ -393,11 +393,27 @@ func TestDifferentialNestedModules(t *testing.T) {
 	}
 }
 
+// TestDifferentialFuzzCorpus checks that a committed fuzz reproducer is
+// not reported as unreferenced, while a file directly in testdata/fuzz is.
+func TestDifferentialFuzzCorpus(t *testing.T) {
+	tr := newDiffTree(t)
+	writeTree(t, tr.want, "codec/testdata/fuzz/FuzzLZW/582528ddfad69eb5", "go test fuzz v1\n[]byte(\"x\")\n")
+	writeTree(t, tr.want, "testdata/fuzz/FuzzOpen/abc", "go test fuzz v1\n")
+	writeTree(t, tr.want, "codec/testdata/fuzz/stray.bin", "x")
+	res := tr.evaluate(t)
+	if !slices.Equal(res.Unreferenced, []string{"codec/testdata/fuzz/stray.bin"}) || len(res.Mismatches) != 0 {
+		t.Errorf("result %+v", res)
+	}
+}
+
 // TestIsFixture checks the scope of the fixture rule.
 func TestIsFixture(t *testing.T) {
 	for rel, want := range map[string]bool{
-		"testdata/gdal/a.tif": true, "codec/testdata/fuzz/FuzzLZW/abc": true, "testdata/manifest.json": true,
-		"testdata/gen.py": false, "crs/testdata/gen.sh": false, "testdata/fetch.sh": false,
+		"testdata/gdal/a.tif": true, "testdata/manifest.json": true,
+		"codec/testdata/fuzz/FuzzLZW/abc": false, "testdata/fuzz/FuzzOpen/abc": false, "lerc/testdata/fuzz/Fuzz_2/x": false,
+		"testdata/fuzz/abc": true, "codec/testdata/fuzz/Other/abc": true, "codec/testdata/fuzz/FuzzLZW/sub/abc": true,
+		"codec/testdata/fuzz/Fuzz-x/abc": true,
+		"testdata/gen.py":                false, "crs/testdata/gen.sh": false, "testdata/fetch.sh": false,
 		"lerc/testdata/README.md": false, "testdata/requirements.txt": false, "testdata/gen.json": true,
 		"codec/lzw.go": false, "testdata": false, "a/testdata.go": false,
 	} {

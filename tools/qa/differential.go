@@ -361,10 +361,18 @@ func EvaluateDifferential(want, got string, cfg DifferentialConfig, versions, ex
 }
 
 // isFixture reports whether the slash-separated relative path lies below
-// a directory named testdata and its base name is not one of notFixtures.
+// a directory named testdata, its base name is not one of notFixtures and
+// it is not a fuzz corpus entry <dir>/testdata/fuzz/<FuzzName>/<file>. A
+// corpus entry has no expected value, only the property that it does not
+// crash; the fixture rule of qa policy still guards its change or
+// deletion.
 func isFixture(rel string) bool {
 	segs := strings.Split(rel, "/")
-	return slices.Contains(segs[:len(segs)-1], "testdata") && !slices.Contains(notFixtures, segs[len(segs)-1])
+	n := len(segs)
+	if n >= 4 && segs[n-4] == "testdata" && segs[n-3] == "fuzz" && fuzzTargetRE.MatchString(segs[n-2]) {
+		return false
+	}
+	return slices.Contains(segs[:n-1], "testdata") && !slices.Contains(notFixtures, segs[n-1])
 }
 
 // listFiles returns the sorted slash-separated paths relative to root of
