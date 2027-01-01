@@ -2,6 +2,7 @@ package geotiff
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"testing"
 )
@@ -141,6 +142,8 @@ func FuzzPredictor(f *testing.F) {
 			predictorSampleFormats[int(sf)%len(predictorSampleFormats)], uint16(pred%4), planar, strips)
 		ctx, done := fuzzContext(t)
 		defer done()
+		checkPredictorRoundTrip(ctx, t, data, bo, width, height, samples, int(bits)%65,
+			predictorSampleFormats[int(sf)%len(predictorSampleFormats)], uint16(pred%4))
 		ds, err := Open(ctx, bytes.NewReader(file), int64(len(file)), WithCache(NewCache(1<<20)), WithMaxOperationBytes(1<<20))
 		if err != nil {
 			return
@@ -158,4 +161,86 @@ func FuzzPredictor(f *testing.F) {
 			t.Fatalf("raster data of %d bytes for %d x %d x %d %s", len(r.Data), width, height, samples, r.DataType)
 		}
 	})
+}
+
+// checkPredictorRoundTrip takes the first bytes of data as little-endian
+// samples of a pixel interleaved image, applies the predictor forward as
+// libtiff's horizontal differencing and fpDiff do, and checks that
+// decoding the encoded strip gives the samples back. It covers the
+// horizontal predictor on 8, 16, 32 and 64-bit integers and the
+// floating point predictor on 32 and 64-bit floats; other combinations
+// return without a check.
+func checkPredictorRoundTrip(ctx context.Context, t *testing.T, data []byte, bo appendByteOrder, w, h, spp, bits int, sampleFormat, predictor uint16) {
+	t.Helper()
+	switch {
+	case predictor == PredictorHorizontal && (sampleFormat == SampleFormatUint || sampleFormat == SampleFormatInt) && (bits == 8 || bits == 16 || bits == 32 || bits == 64):
+	case predictor == PredictorFloatingPoint && sampleFormat == SampleFormatIEEEFP && (bits == 32 || bits == 64):
+	default:
+		return
+	}
+	bps := bits / 8
+	rowWords := w * spp
+	rowBytes := rowWords * bps
+	if len(data) < rowBytes*h {
+		return
+	}
+	orig := data[:rowBytes*h]
+	enc := make([]byte, len(orig))
+	for y := range h {
+		src, dst := orig[y*rowBytes:(y+1)*rowBytes], enc[y*rowBytes:(y+1)*rowBytes]
+		if predictor == PredictorHorizontal {
+			le := binary.LittleEndian
+			word := func(i int) uint64 {
+				switch bps {
+				case 1:
+					return uint64(src[i])
+				case 2:
+					return uint64(le.Uint16(src[2*i:]))
+				case 4:
+					return uint64(le.Uint32(src[4*i:]))
+				}
+				return le.Uint64(src[8*i:])
+			}
+			for i := range rowWords {
+				d := word(i)
+				if i >= spp {
+					d -= word(i - spp)
+				}
+				switch bps {
+				case 1:
+					dst[i] = byte(d)
+				case 2:
+					bo.PutUint16(dst[2*i:], uint16(d))
+				case 4:
+					bo.PutUint32(dst[4*i:], uint32(d))
+				default:
+					bo.PutUint64(dst[8*i:], d)
+				}
+			}
+			continue
+		}
+		// fpDiff: byte planes, most significant first, then bytes
+		// differenced with a stride of samples per pixel.
+		for c := range rowWords {
+			for k := range bps {
+				dst[k*rowWords+c] = src[c*bps+bps-1-k]
+			}
+		}
+		for i := len(dst) - 1; i >= spp; i-- {
+			dst[i] -= dst[i-spp]
+		}
+	}
+	file := predictorTIFF(bo, w, h, spp, bits, sampleFormat, predictor, 1, [][]byte{enc})
+	ds, err := Open(ctx, bytes.NewReader(file), int64(len(file)), WithCache(NewCache(1<<20)), WithMaxOperationBytes(1<<20))
+	if err != nil {
+		t.Fatalf("open of an encoded %d x %d x %d image of %d bits, predictor %d: %v", w, h, spp, bits, predictor, err)
+	}
+	defer ds.Close()
+	r, err := ds.ReadWindow(ctx, Window{Width: w, Height: h})
+	if err != nil {
+		t.Fatalf("read of an encoded %d x %d x %d image of %d bits, predictor %d: %v", w, h, spp, bits, predictor, err)
+	}
+	if !bytes.Equal(r.Data, orig) {
+		t.Fatalf("%d x %d x %d image of %d bits, predictor %d, byte order %v: decoded samples differ from the original", w, h, spp, bits, predictor, bo)
+	}
 }
