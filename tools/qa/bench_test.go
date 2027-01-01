@@ -488,9 +488,18 @@ func TestTimeVerdictInjected(t *testing.T) {
 	}
 }
 
+// temporaryExclude lists exclude entries of .github/quality/bench.txt that
+// are not part of the calibration. BenchmarkSampleUncached is excluded for
+// pull request #44 only, whose regenerated fixture lost a stored DEFLATE
+// tile; the entry is removed together with the bench.txt line in the pull
+// request that follows #44.
+var temporaryExclude = []string{"github.com/jobrunner/geotiff/BenchmarkSampleUncached"}
+
 // TestBenchConfigCalibrated keeps .github/quality/bench.txt and the
 // calibrated parameters of TestTimeVerdictAA and TestTimeVerdictInjected
-// in step.
+// in step. The exclude entries of bench.txt must be exactly the calibrated
+// ones followed by temporaryExclude, so neither an unknown exclusion nor a
+// stale temporary entry passes.
 func TestBenchConfigCalibrated(t *testing.T) {
 	cfg, err := readBenchConfig("../../.github/quality/bench.txt")
 	if err != nil {
@@ -499,7 +508,8 @@ func TestBenchConfigCalibrated(t *testing.T) {
 	if cfg.BytesTolerancePct != calibratedCfg.BytesTolerancePct || cfg.TimeTolerancePct != calibratedCfg.TimeTolerancePct ||
 		cfg.TimeBlocking != calibratedCfg.TimeBlocking || cfg.TimeMethod != calibratedCfg.TimeMethod ||
 		cfg.TimeAlpha != calibratedCfg.TimeAlpha || cfg.TimeMinEffectPct != calibratedCfg.TimeMinEffectPct ||
-		cfg.TimeMinRounds != calibratedCfg.TimeMinRounds || !slices.Equal(cfg.Exclude, calibratedCfg.Exclude) {
-		t.Errorf("bench.txt %+v, calibrated %+v", cfg, calibratedCfg)
+		cfg.TimeMinRounds != calibratedCfg.TimeMinRounds ||
+		!slices.Equal(cfg.Exclude, slices.Concat(calibratedCfg.Exclude, temporaryExclude)) {
+		t.Errorf("bench.txt %+v, calibrated %+v with temporary exclusions %v", cfg, calibratedCfg, temporaryExclude)
 	}
 }
