@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,21 +26,25 @@ import (
 
 // DifferentialConfig holds .github/quality/differential.txt: the
 // tolerances of the reference comparisons, keyed by "<domain> <metric>",
-// and the globs of committed fixtures that no generator writes.
+// and the committed fixtures that no generator writes, as a map from the
+// repository path to the SHA-256 of its content in lowercase hex.
 type DifferentialConfig struct {
 	Tolerances   map[string]float64
-	Unreferenced []string
+	Unreferenced map[string]string
 }
 
 // DiffResult is the outcome of EvaluateDifferential. Mismatches are
 // differences between the committed and the regenerated references,
 // Unreferenced the committed fixtures that no generator writes and no
 // unreferenced line names, and Infrastructure the problems of the
-// reference environment that prevent a comparison.
+// reference environment that prevent a comparison. Stale are the paths of
+// unreferenced lines that name no committed fixture outside the
+// regenerated ones; they do not fail the gate.
 type DiffResult struct {
 	Mismatches     []DiffMismatch
 	Unreferenced   []string
 	Infrastructure []string
+	Stale          []string
 }
 
 // DiffMismatch is one difference. File is the repository-relative path,
@@ -93,6 +98,13 @@ var geographicEPSG = map[int]bool{4326: true, 4258: true, 4269: true, 4283: true
 
 const referenceCSVHeader = "epsg,lon,lat,x,y,ilon,ilat"
 
+// notFixtures are the base names of files inside testdata directories
+// that are generator sources or documentation, not fixtures. surfaces.txt
+// covers them as control surfaces or fixtures.
+var notFixtures = []string{"gen.py", "gen.sh", "fetch.sh", "README.md", "requirements.txt"}
+
+var sha256HexRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
 // versionsFile is the file of scripts/regen.sh in OUTDIR; it is not a
 // fixture.
 const versionsFile = "versions.json"
@@ -117,13 +129,15 @@ func readDifferentialConfig(p string) (DifferentialConfig, error) {
 }
 
 // parseDifferentialConfig parses lines "tolerance <domain> <metric>
-// <value> # <reason>" and "unreferenced <glob> # <reason>". Every line
+// <value> # <reason>" and "unreferenced <path> sha256:<hex> # <reason>",
+// where path is a clean repository path without glob characters. Every line
 // needs a reason; blank lines and lines of only a comment are ignored. An
 // unknown key, domain or metric, a value that is not a finite,
-// non-negative number, a malformed glob and a repeated tolerance or glob
-// are errors. name appears in error messages.
+// non-negative number, a path that is not clean or holds a glob
+// character, a malformed hash and a repeated tolerance or path are
+// errors. name appears in error messages.
 func parseDifferentialConfig(name string, r io.Reader) (DifferentialConfig, error) {
-	cfg := DifferentialConfig{Tolerances: map[string]float64{}}
+	cfg := DifferentialConfig{Tolerances: map[string]float64{}, Unreferenced: map[string]string{}}
 	sc := bufio.NewScanner(r)
 	for n := 1; sc.Scan(); n++ {
 		line, reason, _ := strings.Cut(sc.Text(), "#")
@@ -157,18 +171,20 @@ func parseDifferentialConfig(name string, r io.Reader) (DifferentialConfig, erro
 				}
 				cfg.Tolerances[key] = v
 			case "unreferenced":
-				if len(f) != 2 {
-					return errors.New("want \"unreferenced <glob>\"")
+				if len(f) != 3 {
+					return errors.New("want \"unreferenced <path> sha256:<hex>\"")
 				}
-				for _, seg := range strings.Split(f[1], "/") {
-					if _, err := path.Match(seg, ""); err != nil {
-						return fmt.Errorf("glob %s: %w", f[1], err)
-					}
+				p := f[1]
+				if strings.ContainsAny(p, `*?[]\\`) || path.Clean(p) != p || path.IsAbs(p) || p == "." || p == ".." || strings.HasPrefix(p, "../") {
+					return fmt.Errorf("path %s is not a clean repository path without glob characters", p)
 				}
-				if slices.Contains(cfg.Unreferenced, f[1]) {
-					return fmt.Errorf("glob %s repeated", f[1])
+				if !sha256HexRE.MatchString(f[2]) {
+					return fmt.Errorf("hash %s is not sha256:<64 lowercase hex digits>", f[2])
 				}
-				cfg.Unreferenced = append(cfg.Unreferenced, f[1])
+				if _, dup := cfg.Unreferenced[p]; dup {
+					return fmt.Errorf("path %s repeated", p)
+				}
+				cfg.Unreferenced[p] = strings.TrimPrefix(f[2], "sha256:")
 			default:
 				return fmt.Errorf("unknown key %q", f[0])
 			}
@@ -245,10 +261,13 @@ func readVersions(p string) (map[string]string, error) {
 // compared. Otherwise every file in got except versions.json must exist
 // in want: manifests are compared field by field with the cases keyed by
 // their "file" field, reference.csv row by row with the crs tolerances,
-// and other files by SHA-256. A fixture in want, that is a file below a
-// directory named testdata outside directories whose name starts with
-// ".", that got lacks and that no unreferenced glob matches is
-// Unreferenced. The error reports unreadable or malformed input and a
+// and other files by SHA-256. A fixture in want is a file below a
+// directory named testdata, outside directories whose name starts with
+// "." and outside nested modules (directories below want with a go.mod),
+// whose base name is not one of notFixtures. A fixture that got lacks must
+// have an unreferenced line with its SHA-256; a different content is a
+// mismatch, a missing line makes it Unreferenced. An unreferenced line
+// for a path that is no such fixture is Stale. The error reports unreadable or malformed input and a
 // missing expected version or crs tolerance.
 func EvaluateDifferential(want, got string, cfg DifferentialConfig, versions, expected map[string]string) (DiffResult, error) {
 	var res DiffResult
@@ -277,11 +296,11 @@ func EvaluateDifferential(want, got string, cfg DifferentialConfig, versions, ex
 	if len(res.Infrastructure) > 0 {
 		return res, nil
 	}
-	gotFiles, err := listFiles(got, func(rel string) bool { return rel != versionsFile })
+	gotFiles, err := listFiles(got, false, func(rel string) bool { return rel != versionsFile })
 	if err != nil {
 		return res, err
 	}
-	wantFiles, err := listFiles(want, isFixture)
+	wantFiles, err := listFiles(want, true, isFixture)
 	if err != nil {
 		return res, err
 	}
@@ -314,36 +333,61 @@ func EvaluateDifferential(want, got string, cfg DifferentialConfig, versions, ex
 		}
 		res.Mismatches = append(res.Mismatches, ms...)
 	}
+	listedFixtures := map[string]bool{}
 	for _, rel := range wantFiles {
 		if _, generated := slices.BinarySearch(gotFiles, rel); generated {
 			continue
 		}
-		if !slices.ContainsFunc(cfg.Unreferenced, func(g string) bool { return matchGlob(g, rel) }) {
+		sum, listed := cfg.Unreferenced[rel]
+		if !listed {
 			res.Unreferenced = append(res.Unreferenced, rel)
+			continue
+		}
+		listedFixtures[rel] = true
+		data, err := os.ReadFile(filepath.Join(want, filepath.FromSlash(rel))) //nolint:gosec // G304: the fixtures of the checkout are the input
+		if err != nil {
+			return res, err
+		}
+		if h := sha256Hex(data); h != sum {
+			res.Mismatches = append(res.Mismatches, DiffMismatch{Domain: domainOf(rel), File: rel, Metric: "sha256", Expected: sum, Actual: h})
+		}
+	}
+	for _, rel := range slices.Sorted(maps.Keys(cfg.Unreferenced)) {
+		if !listedFixtures[rel] {
+			res.Stale = append(res.Stale, rel)
 		}
 	}
 	return res, nil
 }
 
 // isFixture reports whether the slash-separated relative path lies below
-// a directory named testdata.
+// a directory named testdata and its base name is not one of notFixtures.
 func isFixture(rel string) bool {
 	segs := strings.Split(rel, "/")
-	return slices.Contains(segs[:len(segs)-1], "testdata")
+	return slices.Contains(segs[:len(segs)-1], "testdata") && !slices.Contains(notFixtures, segs[len(segs)-1])
 }
 
 // listFiles returns the sorted slash-separated paths relative to root of
 // the files below root that keep accepts. Directories whose name starts
-// with "." are skipped.
-func listFiles(root string, keep func(rel string) bool) ([]string, error) {
+// with "." are skipped, and with skipModules also directories below root
+// that hold a go.mod, which belong to another module.
+func listFiles(root string, skipModules bool, keep func(rel string) bool) ([]string, error) {
 	var out []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if p != root && strings.HasPrefix(d.Name(), ".") {
+			if p == root {
+				return nil
+			}
+			if strings.HasPrefix(d.Name(), ".") {
 				return filepath.SkipDir
+			}
+			if skipModules {
+				if _, err := os.Lstat(filepath.Join(p, "go.mod")); err == nil {
+					return filepath.SkipDir
+				}
 			}
 			return nil
 		}
@@ -680,9 +724,18 @@ func runDifferential(args []string) (err error) {
 		rep.add(Item{File: m.File, Name: name, Reason: diffReason(m), Expected: m.Expected, Actual: m.Actual})
 	}
 	for _, rel := range res.Unreferenced {
-		fmt.Printf("FAIL %s: no generator writes this fixture (add an approved unreferenced line to .github/quality/differential.txt)\n", rel)
+		data, err := os.ReadFile(filepath.Join(*want, filepath.FromSlash(rel))) //nolint:gosec // G304: the fixtures of the checkout are the input
+		if err != nil {
+			return err
+		}
+		sum := "sha256:" + sha256Hex(data)
+		fmt.Printf("FAIL %s: no generator writes this fixture (add an approved line \"unreferenced %s %s # <reason>\" to .github/quality/differential.txt)\n", rel, rel, sum)
 		rep.add(Item{File: rel, Reason: "unreferenced_fixture", Expected: "written by a generator of scripts/regen.sh or named by an approved unreferenced line",
-			Actual: "not regenerated"})
+			Actual: "not regenerated, " + sum})
+	}
+	for _, rel := range res.Stale {
+		fmt.Printf("note: %s: the unreferenced line names no committed fixture outside the regenerated ones; remove it\n", rel)
+		rep.add(Item{File: rel, Reason: "stale_unreferenced", Expected: "a committed fixture that no generator writes", Actual: "absent or regenerated"})
 	}
 	switch {
 	case len(res.Mismatches) > 0:

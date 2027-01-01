@@ -122,7 +122,8 @@ values.
 The time gate belongs to `bench.txt`. Both `bench.txt` and
 `differential.txt` have tolerances and exclusions; in `differential.txt`
 the exclusions are the `unreferenced` lines, and only there can a
-tolerance be added or removed. An added `differential.txt` is parsed and
+tolerance be added or removed. A new hash on an existing `unreferenced`
+line counts as an added exclusion. An added `differential.txt` is parsed and
 needs an approval, because its first version sets the tolerances
 ([Differential testing](#differential-testing)). For the
 significance test, a higher `time-min-effect-pct` and a lower `time-alpha`
@@ -693,19 +694,31 @@ go -C tools/qa run . differential -want "$PWD" -got "$PWD/.regen" \
   compared per point with the tolerances below. Every other regenerated
   file must equal the committed one byte for byte. A difference fails the
   gate with the category `code`.
-- Every committed file below a directory named `testdata` must either be
-  written by the regeneration or match an `unreferenced` line of
+- Every committed fixture must either be written by the regeneration or
+  be named, with its SHA-256, by an `unreferenced` line of
   `.github/quality/differential.txt`. Otherwise the gate fails with
-  `unreferenced_fixture` and the category `policy`. Adding a fixture needs
-  no approval ([Fixtures](#fixtures)), so this rule keeps a fixture that
-  no reference tool produced out of the repository.
+  `unreferenced_fixture` and the category `policy`; the finding gives the
+  hash for the line. A listed fixture whose content differs from the
+  hash is a `reference_mismatch` with the category `code`. A line whose
+  path is no longer such a fixture, because the file is gone or is now
+  regenerated, is reported as `stale_unreferenced` and does not block.
+  Adding a fixture needs no approval ([Fixtures](#fixtures)), so this
+  rule keeps a fixture that no reference tool produced out of the
+  repository. Lines name exact paths, never globs, so that a listed
+  directory cannot admit later files.
+- A fixture is a file below a directory named `testdata` of the library
+  module. Nested modules, that is directories with their own `go.mod`
+  such as `tools/qa`, are out of scope; `examples/pointserver` belongs to
+  the library module. Generator sources and documentation (`gen.py`,
+  `gen.sh`, `fetch.sh`, `README.md`, `requirements.txt`) are not fixtures;
+  `surfaces.txt` covers them.
 
 `differential.txt` holds one entry per line, each with a reason after
 `#`:
 
 ```text
 tolerance <domain> <metric> <value> # <reason>
-unreferenced <glob> # <reason>
+unreferenced <path> sha256:<64 lowercase hex digits> # <reason>
 ```
 
 The known tolerances are `crs projected_m` (metres), `crs geographic_deg`
@@ -713,9 +726,10 @@ and `crs roundtrip_deg` (degrees), which `qa differential` applies to the
 forward results and to the inverse of `reference.csv`, and
 `jpeg max_sample_delta`, `webp max_sample_delta` and `lerc max_error`,
 which the tests of the library apply to the lossy codecs. An unknown key,
-domain or metric, or an entry without a reason, is an error. The file is
-a quality file: widening or adding a tolerance and adding an
-`unreferenced` line need an approval, narrowing or removing one does not
+domain or metric, a glob character or an unclean path, a repeated entry,
+or an entry without a reason, is an error. The file is a quality file:
+widening or adding a tolerance, adding an `unreferenced` line and changing
+its hash need an approval, narrowing or removing one does not
 ([Quality files](#quality-files)).
 
 ## Fuzzing

@@ -15,8 +15,7 @@ tolerance crs projected_m 0.001 # a millimetre
 tolerance crs geographic_deg 1e-8 # about a millimetre
 tolerance crs roundtrip_deg 1e-8 # about a millimetre
 tolerance jpeg max_sample_delta 2 # libjpeg rounding
-unreferenced lerc/testdata/esri/*.lerc2 # Esri samples
-unreferenced **/testdata/gen.* # generators
+unreferenced lerc/testdata/esri/e.lerc2 sha256:f7ef98df7efc6b877b35312d8c15fc9a717d65c923da751397effd1725004da0 # Esri sample
 `
 
 const diffVersions = `{"gdal": "3.13.2", "proj": "9.8.1", "python": "3.14.4", "pylerc": "4.3.1", "libtiff": "4.7.0", "malloc_perturb": "165"}`
@@ -71,9 +70,18 @@ func newDiffTree(t *testing.T) diffTree {
 	}
 	// Committed files that no generator writes.
 	writeTree(t, tr.want, "lerc/testdata/esri/e.lerc2", "esri e")
-	writeTree(t, tr.want, "crs/testdata/gen.sh", "#!/bin/sh\n")
 	writeTree(t, tr.want, "codec/lzw.go", "package codec\n")
 	writeTree(t, tr.want, ".git/testdata/x", "not a fixture")
+	// Generator sources and documentation are not fixtures.
+	for _, rel := range []string{"crs/testdata/gen.sh", "testdata/gen.py", "testdata/fetch.sh", "lerc/testdata/README.md", "testdata/requirements.txt"} {
+		writeTree(t, tr.want, rel, "source")
+	}
+	// Nested modules are out of scope.
+	writeTree(t, tr.want, "tools/qa/go.mod", "module qa\n")
+	writeTree(t, tr.want, "tools/qa/testdata/report.json", "{}")
+	writeTree(t, tr.want, "tools/qa/testdata/select/go.mod", "module select\n")
+	writeTree(t, tr.want, "examples/other/go.mod", "module other\n")
+	writeTree(t, tr.want, "examples/other/testdata/x.bin", "x")
 	writeFiles(t, dir, "differential.txt", diffConfig, "reference-env.txt", diffEnv)
 	writeTree(t, tr.got, "versions.json", diffVersions)
 	return tr
@@ -288,7 +296,7 @@ func TestDifferentialReportItem(t *testing.T) {
 // TestFixturesUnreferenced checks that a committed fixture that no
 // generator writes fails the gate unless an unreferenced line names it.
 func TestFixturesUnreferenced(t *testing.T) {
-	for _, rel := range []string{"testdata/gdal/extra.tif", "codec/testdata/extra.bin", "testdata/extra.tif"} {
+	for _, rel := range []string{"testdata/gdal/extra.tif", "codec/testdata/extra.bin", "testdata/extra.tif", "examples/pointserver/testdata/legend.json", "lerc/testdata/gen.json"} {
 		t.Run(rel, func(t *testing.T) {
 			tr := newDiffTree(t)
 			writeTree(t, tr.want, rel, "extra")
@@ -300,7 +308,8 @@ func TestFixturesUnreferenced(t *testing.T) {
 				t.Fatalf("error %v, want the gate to fail", err)
 			}
 			r := wantReport(t, tr.report, "differential", statusFailed, categoryPolicy)
-			if len(r.Items) != 1 || r.Items[0].Reason != "unreferenced_fixture" || r.Items[0].File != rel {
+			if len(r.Items) != 1 || r.Items[0].Reason != "unreferenced_fixture" || r.Items[0].File != rel ||
+				!strings.HasSuffix(r.Items[0].Actual, "sha256:"+sha256Hex([]byte("extra"))) {
 				t.Errorf("items %+v", r.Items)
 			}
 
@@ -308,7 +317,7 @@ func TestFixturesUnreferenced(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			writeFiles(t, filepath.Dir(tr.config), filepath.Base(tr.config), string(cfg)+"unreferenced "+rel+" # copied from elsewhere\n")
+			writeFiles(t, filepath.Dir(tr.config), filepath.Base(tr.config), string(cfg)+"unreferenced "+rel+" sha256:"+sha256Hex([]byte("extra"))+" # copied from elsewhere\n")
 			if err := runDifferential(tr.args()); err != nil {
 				t.Fatalf("listed: error %v", err)
 			}
@@ -326,6 +335,75 @@ func TestFixturesUnreferenced(t *testing.T) {
 	r := wantReport(t, tr.report, "differential", statusFailed, categoryCode)
 	if !slices.Equal(reasons(r), []string{"reference_mismatch", "unreferenced_fixture"}) {
 		t.Errorf("reasons %q", reasons(r))
+	}
+}
+
+// TestDifferentialUnreferencedHash checks that an unreferenced line pins
+// the content of its fixture and that a line without a fixture is stale.
+func TestDifferentialUnreferencedHash(t *testing.T) {
+	tr := newDiffTree(t)
+	writeTree(t, tr.want, "lerc/testdata/esri/e.lerc2", "esri E")
+	res := tr.evaluate(t)
+	want := []DiffMismatch{{Domain: "lerc", File: "lerc/testdata/esri/e.lerc2", Metric: "sha256", Expected: sha256Hex([]byte("esri e")), Actual: sha256Hex([]byte("esri E"))}}
+	if !slices.Equal(res.Mismatches, want) || len(res.Unreferenced) != 0 || len(res.Stale) != 0 {
+		t.Fatalf("result %+v", res)
+	}
+	if err := runDifferential(tr.args()); !errors.Is(err, errGate) {
+		t.Fatalf("error %v", err)
+	}
+	if r := wantReport(t, tr.report, "differential", statusFailed, categoryCode); !slices.Equal(reasons(r), []string{"reference_mismatch"}) {
+		t.Errorf("reasons %q", reasons(r))
+	}
+
+	// A line whose fixture was deleted, and one for a regenerated file.
+	tr = newDiffTree(t)
+	cfg, err := os.ReadFile(tr.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := " sha256:" + strings.Repeat("0", 64) + " # gone\n"
+	writeFiles(t, filepath.Dir(tr.config), filepath.Base(tr.config), string(cfg)+"unreferenced testdata/gone.tif"+sum+"unreferenced testdata/gdal/a.tif"+sum)
+	if res := tr.evaluate(t); !slices.Equal(res.Stale, []string{"testdata/gdal/a.tif", "testdata/gone.tif"}) || len(res.Mismatches) != 0 {
+		t.Fatalf("result %+v", res)
+	}
+	if err := runDifferential(tr.args()); err != nil {
+		t.Fatalf("stale lines: error %v, want a pass", err)
+	}
+	if r := wantReport(t, tr.report, "differential", statusPassed, categoryCode); !slices.Equal(reasons(r), []string{"stale_unreferenced", "stale_unreferenced"}) {
+		t.Errorf("reasons %q", reasons(r))
+	}
+}
+
+// TestDifferentialNestedModules checks that the testdata files of a
+// nested module are out of scope, and in scope once the go.mod is gone.
+func TestDifferentialNestedModules(t *testing.T) {
+	tr := newDiffTree(t)
+	writeTree(t, tr.want, "tools/qa/testdata/select/testdata/y", "y")
+	if res := tr.evaluate(t); len(res.Unreferenced) != 0 {
+		t.Fatalf("nested modules: unreferenced %q", res.Unreferenced)
+	}
+	for _, m := range []string{"tools/qa/go.mod", "examples/other/go.mod"} {
+		if err := os.Remove(filepath.Join(tr.want, filepath.FromSlash(m))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"examples/other/testdata/x.bin", "tools/qa/testdata/report.json"}
+	if res := tr.evaluate(t); !slices.Equal(res.Unreferenced, want) {
+		t.Errorf("without go.mod: unreferenced %q, want %q", res.Unreferenced, want)
+	}
+}
+
+// TestIsFixture checks the scope of the fixture rule.
+func TestIsFixture(t *testing.T) {
+	for rel, want := range map[string]bool{
+		"testdata/gdal/a.tif": true, "codec/testdata/fuzz/FuzzLZW/abc": true, "testdata/manifest.json": true,
+		"testdata/gen.py": false, "crs/testdata/gen.sh": false, "testdata/fetch.sh": false,
+		"lerc/testdata/README.md": false, "testdata/requirements.txt": false, "testdata/gen.json": true,
+		"codec/lzw.go": false, "testdata": false, "a/testdata.go": false,
+	} {
+		if got := isFixture(rel); got != want {
+			t.Errorf("%s: %t, want %t", rel, got, want)
+		}
 	}
 }
 
@@ -484,7 +562,7 @@ func TestParseDifferentialConfig(t *testing.T) {
 	if cfg.Tolerances["crs projected_m"] != 0.001 || cfg.Tolerances["jpeg max_sample_delta"] != 2 || len(cfg.Tolerances) != 4 {
 		t.Errorf("tolerances %v", cfg.Tolerances)
 	}
-	if !slices.Equal(cfg.Unreferenced, []string{"lerc/testdata/esri/*.lerc2", "**/testdata/gen.*"}) {
+	if len(cfg.Unreferenced) != 1 || cfg.Unreferenced["lerc/testdata/esri/e.lerc2"] != sha256Hex([]byte("esri e")) {
 		t.Errorf("unreferenced %q", cfg.Unreferenced)
 	}
 	for _, bad := range []string{
@@ -501,11 +579,23 @@ func TestParseDifferentialConfig(t *testing.T) {
 		"tolerance crs projected_m x # x\n",
 		"tolerance crs projected_m 1 # x\ntolerance crs projected_m 2 # y\n",
 		"unreferenced # x\n",
-		"unreferenced a b # x\n",
-		"unreferenced testdata/[ # x\n",
-		"unreferenced a # x\nunreferenced a # y\n",
-		"unreferenced a\n",
+		"unreferenced a # x\n",
+		"unreferenced a Z Z # x\n",
+		"unreferenced a sha256:00 # x\n",
+		"unreferenced a sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA # x\n",
+		"unreferenced a md5:0000000000000000000000000000000000000000000000000000000000000000 # x\n",
+		"unreferenced lerc/testdata/esri/*.lerc2 Z # globs are rejected\n",
+		"unreferenced testdata/** Z # x\n",
+		"unreferenced testdata/[ab] Z # x\n",
+		"unreferenced testdata/a? Z # x\n",
+		"unreferenced /testdata/a Z # x\n",
+		"unreferenced ./testdata/a Z # x\n",
+		"unreferenced testdata//a Z # x\n",
+		"unreferenced ../testdata/a Z # x\n",
+		"unreferenced a Z # x\nunreferenced a Z # y\n",
+		"unreferenced a Z\n",
 	} {
+		bad = strings.ReplaceAll(bad, " Z", " sha256:0000000000000000000000000000000000000000000000000000000000000000")
 		if _, err := parseDifferentialConfig("x", strings.NewReader(bad)); err == nil {
 			t.Errorf("%q: no error", bad)
 		}

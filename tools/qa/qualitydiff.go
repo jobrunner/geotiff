@@ -192,8 +192,8 @@ func diffBenchConfig(p string, base, head []byte, f func(reason, detail string, 
 
 // diffDifferentialConfig compares two versions of differential.txt. A
 // larger or new tolerance widens the gate, as does a new unreferenced
-// glob; both need an authorization. A smaller or removed tolerance and a
-// removed glob do not: the evaluator and the tests fail without a
+// path or a new hash for a listed path; both need an authorization. A
+// smaller or removed tolerance and a removed path do not: the evaluator and the tests fail without a
 // tolerance they need.
 func diffDifferentialConfig(p string, base, head []byte, f func(reason, detail string, auth bool) Finding) ([]Finding, error) {
 	bc, err := parseDifferentialConfig("base "+p, bytes.NewReader(base))
@@ -219,14 +219,14 @@ func diffDifferentialConfig(p string, base, head []byte, f func(reason, detail s
 			out = append(out, f("tolerance_narrowed", fmt.Sprintf("%s %g -> %g", k, b, h), false))
 		}
 	}
-	for _, x := range slices.Sorted(slices.Values(hc.Unreferenced)) {
-		if !slices.Contains(bc.Unreferenced, x) {
-			out = append(out, f("exclusion_added", x, true))
+	for _, p := range slices.Sorted(maps.Keys(hc.Unreferenced)) {
+		if b, ok := bc.Unreferenced[p]; !ok || b != hc.Unreferenced[p] {
+			out = append(out, f("exclusion_added", p+" sha256:"+hc.Unreferenced[p], true))
 		}
 	}
-	for _, x := range slices.Sorted(slices.Values(bc.Unreferenced)) {
-		if !slices.Contains(hc.Unreferenced, x) {
-			out = append(out, f("exclusion_removed", x, false))
+	for _, p := range slices.Sorted(maps.Keys(bc.Unreferenced)) {
+		if _, ok := hc.Unreferenced[p]; !ok {
+			out = append(out, f("exclusion_removed", p+" sha256:"+bc.Unreferenced[p], false))
 		}
 	}
 	return out, nil

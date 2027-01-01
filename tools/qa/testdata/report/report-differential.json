@@ -12,6 +12,12 @@
       "reason": "reference_mismatch",
       "expected": "\"0f6f2e0d3c1f5b0c9d8a7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b\"",
       "actual": "\"5a1c6e2b9d3f7a0e4c8b2d6f1a5e9c3b7d0f4a8e2c6b1d5f9a3e7c0b4d8f2a6e\""
+    },
+    {
+      "file": "lerc/testdata/gdal/byte_LERC_tiled.tif",
+      "reason": "unreferenced_fixture",
+      "expected": "written by a generator of scripts/regen.sh or named by an approved unreferenced line",
+      "actual": "not regenerated, sha256:9c2b7e4f1a6d3c8e0b5f2a7d4c1e9b6a3f8d5c2e7b4a1f6d3c0e9b8a5f2d7c4e"
     }
   ],
   "reproduce": "scripts/reference-env.sh scripts/regen.sh .regen && go -C tools/qa run . differential -want \"$PWD\" -got \"$PWD/.regen\" -config \"$PWD/.github/quality/differential.txt\" -versions \"$PWD/.regen/versions.json\" -expect-env \"$PWD/.github/quality/reference-env.txt\"",
