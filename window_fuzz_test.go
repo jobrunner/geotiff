@@ -48,11 +48,8 @@ func FuzzWindow(f *testing.F) {
 	f.Add(uint8(0), int64(math.MaxInt64), int64(math.MinInt64), int64(math.MaxInt64), int64(math.MaxInt64), int32(4), int32(4), uint8(0), int8(-1), false)
 	f.Add(uint8(0), int64(math.MinInt64+1), int64(0), int64(math.MaxInt64), int64(1), int32(8), int32(1), uint8(0), int8(-1), false)
 	f.Fuzz(func(t *testing.T, file uint8, col, row, width, height int64, outW, outH int32, bandSet uint8, overview int8, native bool) {
-		if int64(int(col)) != col || int64(int(row)) != row || int64(int(width)) != width || int64(int(height)) != height {
-			return // not representable as int on 32-bit platforms
-		}
 		ds := datasets[int(file)%len(datasets)]
-		win := Window{Col: int(col), Row: int(row), Width: int(width), Height: int(height)}
+		win := Window{Col: saturateInt(col), Row: saturateInt(row), Width: saturateInt(width), Height: saturateInt(height)}
 		var opts []ReadOption
 		if outW != 0 || outH != 0 {
 			opts = append(opts, OutputSize(int(outW), int(outH)))
@@ -110,22 +107,43 @@ func FuzzWindow(f *testing.F) {
 		if windowBeyond(win, bw, bh) && r.Mask == nil {
 			t.Fatalf("window %+v extends beyond the %d x %d raster but has no mask", win, bw, bh)
 		}
-		// Without resampling, output pixel (0, 0) of the full resolution
-		// image is source pixel (Col, Row).
-		if !native && overview <= 0 && r.Width == win.Width && r.Height == win.Height &&
-			win.Col >= 0 && win.Row >= 0 && win.Col < bw && win.Row < bh {
-			pv, err := ds.SamplePixel(ctx, win.Col, win.Row)
+		// Without resampling, output pixel (x, y) of the full resolution
+		// image is source pixel (Col+x, Row+y). Check the first, the last
+		// and a central pixel that lie inside the raster. The bounds on
+		// Col and Row keep Col+x and Row+y from overflowing.
+		if native || overview > 0 || r.Width != win.Width || r.Height != win.Height ||
+			win.Col < -win.Width || win.Col >= bw || win.Row < -win.Height || win.Row >= bh {
+			return
+		}
+		for _, px := range [][2]int{{0, 0}, {r.Width - 1, r.Height - 1}, {r.Width / 2, r.Height / 2}} {
+			c, rr := win.Col+px[0], win.Row+px[1]
+			if c < 0 || rr < 0 || c >= bw || rr >= bh {
+				continue
+			}
+			pv, err := ds.SamplePixel(ctx, c, rr)
 			if err != nil || pv.Values == nil {
-				return
+				continue
 			}
 			for k, b := range bands {
-				got, want := r.At(0, 0, k), pv.Values[b]
+				got, want := r.At(px[0], px[1], k), pv.Values[b]
 				if got != want && !(math.IsNaN(got) && math.IsNaN(want)) {
-					t.Fatalf("window %+v band %d: pixel (0, 0) = %v, SamplePixel(%d, %d) = %v", win, b, got, win.Col, win.Row, want)
+					t.Fatalf("window %+v band %d: pixel (%d, %d) = %v, SamplePixel(%d, %d) = %v", win, b, px[0], px[1], got, c, rr, want)
 				}
 			}
 		}
 	})
+}
+
+// saturateInt converts v to int, clamped to math.MinInt and math.MaxInt,
+// so that on 32-bit platforms large inputs test the int boundaries.
+func saturateInt(v int64) int {
+	if int64(int(v)) == v {
+		return int(v)
+	}
+	if v > 0 {
+		return math.MaxInt
+	}
+	return math.MinInt
 }
 
 // windowBeyond reports whether win extends beyond a raster of w x h pixels,
