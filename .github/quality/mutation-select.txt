@@ -67,6 +67,7 @@ skip testdata/external.sha256
 skip testdata/external.expected # read only by TestExternalCorpus with GEOTIFF_REQUIRE_EXTERNAL=1
 skip scripts/fetch_test.sh
 skip scripts/reference-versions.sh
+skip scripts/seal*.sh # encrypts the private output of differential.yml
 skip .github/workflows/differential.yml
 # read only by examples/pointserver, which is not mutation tested
 skip examples/pointserver/data/**

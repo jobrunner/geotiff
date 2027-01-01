@@ -973,8 +973,10 @@ func TestFuzzWorkflows(t *testing.T) {
 		t.Fatal(".github/quality/fuzz-recipient.pem holds no certificate")
 	}
 	pin := fmt.Sprintf("recipient_sha256=${FUZZ_RECIPIENT_SHA256:-%x}", sha256.Sum256(block.Bytes))
-	if !strings.Contains(read("scripts/fuzz-run.sh"), pin) {
-		t.Errorf("scripts/fuzz-run.sh does not pin the fingerprint of .github/quality/fuzz-recipient.pem: want %q", pin)
+	for _, f := range []string{"scripts/fuzz-run.sh", "scripts/seal.sh"} {
+		if !strings.Contains(read(f), pin) {
+			t.Errorf("%s does not pin the fingerprint of .github/quality/fuzz-recipient.pem: want %q", f, pin)
+		}
 	}
 	if !strings.Contains(read("scripts/fuzz-run.sh"), `"$arg" </dev/null >"$out/fuzz.log" 2>&1`) {
 		t.Error("scripts/fuzz-run.sh does not write the output of go test only to the log file")
@@ -1263,6 +1265,7 @@ func TestDifferentialExternalWorkflow(t *testing.T) {
 		`-versions "$RUNNER_TEMP/external/versions.json"`,
 		`-expect-env "$PWD/.github/quality/reference-env.txt"`,
 		`-copy-inputs "$RUNNER_TEMP/external/inputs"`,
+		`-private-dir "$RUNNER_TEMP/private" -plain-ok "$RUNNER_TEMP/external/plain-ok"`,
 		"          retention-days: 7\n",
 	} {
 		if !strings.Contains(text, want) {
@@ -1278,7 +1281,7 @@ func TestDifferentialExternalWorkflow(t *testing.T) {
 		t.Errorf("differential.yml names inputs.seed %d times; it may reach the shell only through env", n)
 	}
 	steps := jobSteps(t, "differential.yml", "external")
-	var evaluate, upload string
+	var evaluate, upload, seal, sealed string
 	for _, s := range steps {
 		st := strings.Join(s, "\n") + "\n"
 		if strings.HasPrefix(strings.TrimSpace(s[0]), "- uses:") || strings.Contains(st, "        run: |\n") {
@@ -1289,12 +1292,39 @@ func TestDifferentialExternalWorkflow(t *testing.T) {
 		if strings.Contains(st, "differential -mode external") {
 			evaluate = st
 		}
-		if strings.Contains(st, "if: failure()") && strings.Contains(st, uploadArtifact) {
+		if strings.Contains(st, "name: differential-external\n") {
 			upload = st
+		}
+		if strings.Contains(st, "id: seal\n") {
+			seal = st
+		}
+		if strings.Contains(st, "name: differential-external-sealed\n") {
+			sealed = st
 		}
 	}
 	if !strings.Contains(evaluate, "        if: ${{ !cancelled() }}\n") {
 		t.Error("differential.yml: qa differential does not run after a failed earlier step")
+	}
+	// G5: the plain artifact is uploaded only after the seal step
+	// succeeded, which moves the events and the inputs out of it unless qa
+	// wrote plain-ok, and encrypts them with the pinned recipient.
+	for _, want := range []string{"        if: failure()\n", `if [ -f "$ext/plain-ok" ]; then`,
+		`mv "$ext/events.json" "$RUNNER_TEMP/private/events.json"`, `rm -rf "$ext/inputs"`,
+		`bash scripts/seal.sh .github/quality/fuzz-recipient.pem "$RUNNER_TEMP/sealed/sealed.cms" "$RUNNER_TEMP/private"`} {
+		if !strings.Contains(seal, want) {
+			t.Errorf("differential.yml: the seal step lacks %q", strings.TrimSpace(want))
+		}
+	}
+	if strings.Index(seal, `rm -rf "$ext/inputs"`) > strings.Index(seal, "bash scripts/seal.sh") {
+		t.Error("differential.yml: the seal step encrypts before it removes the plain files")
+	}
+	for name, st := range map[string]string{"plain": upload, "sealed": sealed} {
+		if !strings.Contains(st, "        if: failure() && steps.seal.outcome == 'success'\n") {
+			t.Errorf("differential.yml: the %s upload does not wait for the seal step", name)
+		}
+	}
+	if !strings.Contains(sealed, "${{ steps.paths.outputs.temp }}/sealed/sealed.cms\n") || !strings.Contains(sealed, "retention-days: 7\n") {
+		t.Error("differential.yml: the sealed upload is not the bundle kept for seven days")
 	}
 	for _, want := range []string{"${{ steps.paths.outputs.temp }}/external/\n", "${{ steps.paths.outputs.temp }}/extended/manifest.json\n",
 		"${{ steps.paths.outputs.temp }}/report-differential.json\n", "name: differential-external\n"} {

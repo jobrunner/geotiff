@@ -866,17 +866,39 @@ the contents only.
 - `qa differential -mode external` evaluates the test events and writes
   the gate report `differential` with the mode `external`
   (`docs/qa-report-schema.md`). A deviation fails the gate with the
-  category `code`. A tool version that differs from `reference-env.txt`,
+  category `code`; a run whose only findings are infrastructure lines
+  fails with the category `infrastructure`. A tool version that differs from `reference-env.txt`,
   a skipped or missing test, a run that was cut short or did not build,
   and an extended corpus whose seed differs from that of the run are
   infrastructure errors, never a pass. The step runs also after a failed
   earlier step.
+- Findings of scheduled runs that may show how a hostile input breaks the
+  library are never public (G5, as for [Fuzzing](#fuzzing)): a panic, the
+  timeout of `go test`, any other failed test and an error of the library
+  on an input (`open`, `read`, `decode`). The gate report, the output of
+  `qa` and the job log name such a finding only as `finding-1`,
+  `finding-2` with its reason (`test_panicked`, `test_timed_out`,
+  `test_failed`, `library_error`), without a file name, message or stack,
+  and the report has the category `security`. Even the name of a public
+  corpus file is left out, since it tells which hostile input breaks the
+  library. `qa` writes the details to `findings.json` in a private
+  directory and copies the inputs there.
+- `qa` writes the file `plain-ok` only when every finding is a wrong value
+  against GDAL or an infrastructure finding, and never after an
+  evaluation error. Without it, the step "Seal the output that must stay
+  private" moves the test events and the private directory out of the
+  plain artifact, removes the copied inputs, and encrypts them with
+  `scripts/seal.sh`, the scheme of the fuzz crash bundles, to
+  `.github/quality/fuzz-recipient.pem`; the script checks the pinned
+  fingerprint as `scripts/fuzz-run.sh` does. The files are removed before
+  the encryption, and the plain artifact is uploaded only after the step
+  succeeded, so a failed encryption loses them but never publishes them.
 - After a failure, the artifact `differential-external`, kept for 7 days,
-  holds the test events, `versions.json`, the input file of every
-  deviation, the manifest of the extended corpus with the seed and the
-  expected values, and the report. The corpora are public data; nothing
-  else is uploaded. The gate report `qa-report-differential` is uploaded
-  last, in every case.
+  holds `versions.json`, the manifest of the extended corpus with the
+  seed and the expected values, the report and, with `plain-ok`, the test
+  events and the input files of the mismatches. The sealed bundle is the
+  artifact `differential-external-sealed`, also kept for 7 days. The gate
+  report `qa-report-differential` is uploaded last, in every case.
 
 The GDAL commit and the checksums change only in a pull request of their
 own: set `GDAL_AUTOTEST_COMMIT` and replace the list with the output of
@@ -977,9 +999,10 @@ user. No fuzz job therefore publishes an input or the output of
   reproducer and the log are lost, and the target has to be fuzzed again
   to recover them.
 - The certificate is a control surface of kind `policy`, and
-  `scripts/fuzz-run.sh` (kind `script`) pins its SHA-256 fingerprint in
-  the constant `recipient_sha256`; changing either needs an approval. A
-  key rotation replaces both the certificate file and the constant in
+  `scripts/fuzz-run.sh` and `scripts/seal.sh` (kind `script`, the latter
+  for the sealed output of `differential.yml`) pin its SHA-256 fingerprint
+  in the constant `recipient_sha256`; changing either needs an approval. A
+  key rotation replaces the certificate file and both constants in
   the same pull request (`TestFuzzWorkflows` checks that they match). The
   private key stays with its holder, outside the repository. A missing,
   invalid, expired or other certificate stops the job before `go test`

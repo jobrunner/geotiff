@@ -38,7 +38,8 @@ const externalCorpusDir = "testdata/external"
 // (below testdata/external, or extended/<file> for the extended corpus),
 // the Case, the Field and the Expected (reference)
 // and Actual (library) values. A failed test without a deviation has the
-// Reason test_failed and its first line of output in Actual.
+// Reason test_failed, test_panicked or test_timed_out and its first line
+// of output in Actual.
 type ExternalFinding struct {
 	Test, Reason, File, Case, Field, Expected, Actual string
 }
@@ -119,13 +120,29 @@ func EvaluateExternalEvents(r io.Reader, tests []string) ([]ExternalFinding, err
 		}
 		failedLeaf = true
 		if len(devs) == 0 {
-			out = append(out, ExternalFinding{Test: name, Reason: "test_failed", Actual: firstOutputLine(output[name])})
+			out = append(out, ExternalFinding{Test: name, Reason: failReason(output[name]), Actual: firstOutputLine(output[name])})
 		}
 	}
 	if pkg == "fail" && !failedLeaf {
 		return nil, errors.New("the package failed without a failed test; see the test events")
 	}
 	return out, nil
+}
+
+// failReason classifies a failed test without a marker by its output:
+// test_timed_out for the timeout of go test, test_panicked for a panic,
+// test_failed otherwise.
+func failReason(b *strings.Builder) string {
+	if b == nil {
+		return "test_failed"
+	}
+	switch out := b.String(); {
+	case strings.Contains(out, "panic: test timed out"):
+		return "test_timed_out"
+	case strings.Contains(out, "panic:"):
+		return "test_panicked"
+	}
+	return "test_failed"
 }
 
 // hasFailedChild reports whether a subtest of name failed.
@@ -193,7 +210,38 @@ func firstOutputLine(b *strings.Builder) string {
 
 // externalOptions are the inputs of qa differential -mode external.
 type externalOptions struct {
-	want, events, extended, seed, versions, expectEnv, copyInputs string
+	want, events, extended, seed, versions, expectEnv, copyInputs, privateDir, plainOK string
+}
+
+// libraryErrorFields are the deviation fields in which the library failed
+// on an input instead of returning a wrong value.
+var libraryErrorFields = []string{"open", "read", "read overview 1", "decode"}
+
+// sensitiveReason returns the public reason of a finding that may show how
+// a hostile input breaks the library (a panic, a hang, a failed test or an
+// error of the library), or "" for a finding that may be published: a
+// wrong value against GDAL and the infrastructure findings. G5: such
+// findings of scheduled runs are never public.
+func sensitiveReason(f ExternalFinding) string {
+	switch {
+	case f.Reason == "reference_mismatch" && slices.Contains(libraryErrorFields, f.Field):
+		return "library_error"
+	case f.Reason == "test_failed" || f.Reason == "test_panicked" || f.Reason == "test_timed_out":
+		return f.Reason
+	}
+	return ""
+}
+
+// privateFinding is one entry of findings.json in the private directory.
+type privateFinding struct {
+	ID       string `json:"id"`
+	Reason   string `json:"reason"`
+	Test     string `json:"test"`
+	File     string `json:"file,omitempty"`
+	Case     string `json:"case,omitempty"`
+	Field    string `json:"field,omitempty"`
+	Expected string `json:"expected,omitempty"`
+	Actual   string `json:"actual,omitempty"`
 }
 
 // extendedManifest reads the seed and the number of cases of the extended
@@ -287,6 +335,11 @@ func copyInput(root, rel, dst string) error {
 // extended corpus (qa differential -mode external).
 func runDifferentialExternal(rep *gateReport, o externalOptions) error {
 	rep.rep.Mode = "external"
+	if o.plainOK != "" {
+		if err := os.Remove(o.plainOK); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	if o.want == "" || o.events == "" || o.extended == "" || o.seed == "" || o.versions == "" || o.expectEnv == "" {
 		return errors.New("differential: -mode external needs -want, -events, -extended, -seed, -versions and -expect-env")
 	}
@@ -335,31 +388,87 @@ func runDifferentialExternal(rep *gateReport, o externalOptions) error {
 	}
 	if len(findings) == 0 {
 		fmt.Printf("differential: the external corpus and the extended corpus (seed %d, %d cases) match the references\n", seed, n)
-		return nil
+		return markPlain(o)
 	}
 	copied := false
+	var private []privateFinding
 	for _, f := range findings {
-		name := strings.Join(slices.DeleteFunc([]string{f.Test, f.Case, f.Field}, func(s string) bool { return s == "" }), " ")
 		root, rel := inputPath(f.File, o)
-		fmt.Printf("FAIL %s: %s: expected %s, got %s\n", f.File, name, f.Expected, f.Actual)
-		rep.add(Item{File: f.File, Name: name, Reason: f.Reason, Expected: f.Expected, Actual: f.Actual})
-		if root == "" || o.copyInputs == "" {
+		copyTo := o.copyInputs
+		if reason := sensitiveReason(f); reason != "" {
+			// Only an opaque identifier and the reason are public; the
+			// details and the input go to the private directory, which
+			// the workflow encrypts.
+			id := fmt.Sprintf("finding-%d", len(private)+1)
+			fmt.Printf("FAIL %s: %s (details only in the sealed bundle)\n", id, reason)
+			rep.add(Item{Name: id, Reason: reason})
+			private = append(private, privateFinding{ID: id, Reason: reason, Test: f.Test, File: f.File, Case: f.Case,
+				Field: f.Field, Expected: f.Expected, Actual: f.Actual})
+			copyTo = ""
+			if o.privateDir != "" {
+				copyTo = filepath.Join(o.privateDir, "inputs")
+			}
+		} else {
+			name := strings.Join(slices.DeleteFunc([]string{f.Test, f.Case, f.Field}, func(s string) bool { return s == "" }), " ")
+			fmt.Printf("FAIL %s: %s: expected %s, got %s\n", f.File, name, f.Expected, f.Actual)
+			rep.add(Item{File: f.File, Name: name, Reason: f.Reason, Expected: f.Expected, Actual: f.Actual})
+		}
+		if root == "" || copyTo == "" {
 			continue
 		}
-		dst := filepath.Join(o.copyInputs, filepath.FromSlash(filepath.ToSlash(filepath.Clean(f.File))))
+		dst := filepath.Join(copyTo, filepath.FromSlash(filepath.ToSlash(filepath.Clean(f.File))))
 		if err := copyInput(root, rel, dst); err != nil {
-			fmt.Printf("note: input %s not copied: %v\n", f.File, err)
+			fmt.Println("note: an input was not copied")
 			continue
 		}
-		copied = true
+		copied = copied || copyTo == o.copyInputs
 	}
 	if copied {
 		rep.artifact(filepath.Base(o.copyInputs))
 	}
-	if !slices.ContainsFunc(findings, func(f ExternalFinding) bool {
+	switch {
+	case len(private) > 0:
+		rep.setCategory(categorySecurity)
+		if err := writePrivate(o.privateDir, seed, private); err != nil {
+			return err
+		}
+		return errGate
+	case !slices.ContainsFunc(findings, func(f ExternalFinding) bool {
 		return f.Reason != "outcome_changed" && f.Reason != "reference_unavailable"
-	}) {
+	}):
 		rep.setCategory(categoryInfrastructure)
 	}
+	if err := markPlain(o); err != nil {
+		return err
+	}
 	return errGate
+}
+
+// markPlain writes the file -plain-ok: the run has no finding that must
+// stay private, so the workflow may publish its events and inputs. Without
+// the file, the workflow encrypts them.
+func markPlain(o externalOptions) error {
+	if o.plainOK == "" {
+		return nil
+	}
+	return os.WriteFile(o.plainOK, []byte("only reference mismatches and infrastructure findings\n"), 0o600)
+}
+
+// writePrivate writes findings.json with the details of the private
+// findings into dir.
+func writePrivate(dir string, seed uint64, findings []privateFinding) error {
+	if dir == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(struct {
+		Seed     uint64           `json:"seed"`
+		Findings []privateFinding `json:"findings"`
+	}{seed, findings}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "findings.json"), append(data, '\n'), 0o600)
 }

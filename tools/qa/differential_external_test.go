@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,6 +101,18 @@ func TestEvaluateExternalEvents(t *testing.T) {
 			want: []ExternalFinding{{Test: "TestExtendedCorpus/ext002", Reason: "test_failed", Actual: "extended_test.go:50: open: unexpected EOF"}},
 		},
 		{
+			name: "panic and timeout",
+			lines: []string{
+				"run TestExternalCorpus", "output TestExternalCorpus panic: runtime error: index out of range [recovered]\\n", "fail TestExternalCorpus",
+				"run TestExtendedCorpus", "run TestExtendedCorpus/ext003",
+				"output TestExtendedCorpus/ext003 panic: test timed out after 45m0s\\n", "fail TestExtendedCorpus/ext003", "fail TestExtendedCorpus", "fail -",
+			},
+			want: []ExternalFinding{
+				{Test: "TestExternalCorpus", Reason: "test_panicked", Actual: "panic: runtime error: index out of range [recovered]"},
+				{Test: "TestExtendedCorpus/ext003", Reason: "test_timed_out", Actual: "panic: test timed out after 45m0s"},
+			},
+		},
+		{
 			name: "skipped test",
 			lines: []string{
 				"run TestExternalCorpus", "output TestExternalCorpus     external_test.go:30: gdalinfo not installed\\n", "skip TestExternalCorpus",
@@ -171,7 +184,7 @@ func TestEvaluateExternalEvents(t *testing.T) {
 // corpus with seed 7 and one case, versions that match the reference
 // environment, and the events of the run.
 type externalRun struct {
-	dir, want, extended, versions, env, events, copies, report string
+	dir, want, extended, versions, env, events, copies, private, plainOK, report string
 }
 
 func newExternalRun(t *testing.T, eventLines ...string) externalRun {
@@ -179,7 +192,8 @@ func newExternalRun(t *testing.T, eventLines ...string) externalRun {
 	dir := t.TempDir()
 	r := externalRun{dir: dir, want: filepath.Join(dir, "repo"), extended: filepath.Join(dir, "extended"),
 		versions: filepath.Join(dir, "versions.json"), env: filepath.Join(dir, "reference-env.txt"),
-		events: filepath.Join(dir, "events.json"), copies: filepath.Join(dir, "inputs"), report: filepath.Join(dir, "report-differential.json")}
+		events: filepath.Join(dir, "events.json"), copies: filepath.Join(dir, "inputs"), private: filepath.Join(dir, "private"),
+		plainOK: filepath.Join(dir, "plain-ok"), report: filepath.Join(dir, "report-differential.json")}
 	writeTree(t, r.want, "testdata/external/gdal/a.tif", "external input")
 	writeTree(t, r.extended, "manifest.json", `{"seed": 7, "extended": true, "cases": [{"file": "ext000.tif"}]}`)
 	writeTree(t, r.extended, "ext000.tif", "extended input")
@@ -191,7 +205,7 @@ func newExternalRun(t *testing.T, eventLines ...string) externalRun {
 
 func (r externalRun) args(extra ...string) []string {
 	return append([]string{"-mode", "external", "-want", r.want, "-events", r.events, "-extended", r.extended, "-seed", "7",
-		"-versions", r.versions, "-expect-env", r.env, "-copy-inputs", r.copies,
+		"-versions", r.versions, "-expect-env", r.env, "-copy-inputs", r.copies, "-private-dir", r.private, "-plain-ok", r.plainOK,
 		"-report", r.report, "-commit", strings.Repeat("a", 40)}, extra...)
 }
 
@@ -281,6 +295,84 @@ func TestDifferentialExternal(t *testing.T) {
 		}
 		if !slices.Contains(rep.Artifacts, "inputs") || !slices.Contains(rep.Artifacts, "events.json") {
 			t.Errorf("artifacts %q", rep.Artifacts)
+		}
+		// Reference mismatches alone may be published in plain.
+		if _, err := os.Stat(r.plainOK); err != nil {
+			t.Errorf("no plain-ok after reference mismatches only: %v", err)
+		}
+		if _, err := os.Stat(r.private); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("private directory written without a sensitive finding: %v", err)
+		}
+	})
+
+	t.Run("sensitive findings are sealed", func(t *testing.T) {
+		r := newExternalRun(t)
+		writeTree(t, r.dir, "events.json", events(t,
+			"run TestExternalCorpus",
+			"output TestExternalCorpus "+marker("testdata/external/gdal/a.tif", "a.tif", "read", "readable (GDAL reads it)", "geotiff: invalid strip offset 123"),
+			"output TestExternalCorpus "+marker("testdata/external/gdal/b.tif", "b.tif", "checksum band 1", "1", "2"),
+			"fail TestExternalCorpus",
+			"run TestExtendedCorpus", "run TestExtendedCorpus/ext000",
+			"output TestExtendedCorpus/ext000 panic: runtime error: slice bounds out of range\\n",
+			"output TestExtendedCorpus/ext000 goroutine 7 [running]: geotiff.decodeStrip(...) extended/ext000.tif\\n",
+			"fail TestExtendedCorpus/ext000", "fail TestExtendedCorpus", "fail -"))
+		writeTree(t, r.want, "testdata/external/gdal/b.tif", "plain input")
+		out := captureStdout(t, func() {
+			if err := runDifferential(r.args()); !errors.Is(err, errGate) {
+				t.Fatalf("error %v", err)
+			}
+		})
+		rep := r.readReport(t)
+		if rep.Status != statusFailed || rep.Category != categorySecurity {
+			t.Errorf("status %s category %s, want failed security", rep.Status, rep.Category)
+		}
+		data, _ := os.ReadFile(r.report)
+		for _, secret := range []string{"a.tif", "invalid strip offset", "panic:", "goroutine", "decodeStrip", "ext000"} {
+			if strings.Contains(string(data), secret) {
+				t.Errorf("the report quotes %q:\n%s", secret, data)
+			}
+			if strings.Contains(out, secret) {
+				t.Errorf("the output quotes %q:\n%s", secret, out)
+			}
+		}
+		var names []string
+		for _, it := range rep.Items {
+			names = append(names, it.Name+" "+it.Reason)
+		}
+		want := []string{"finding-1 library_error", "TestExternalCorpus b.tif checksum band 1 reference_mismatch", "finding-2 test_panicked"}
+		if !slices.Equal(names, want) {
+			t.Errorf("items %q, want %q", names, want)
+		}
+		if _, err := os.Stat(r.plainOK); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("plain-ok written for a run with a sensitive finding: %v", err)
+		}
+		// The private manifest maps the identifiers to the details and
+		// holds the input of the library error.
+		pm, err := os.ReadFile(filepath.Join(r.private, "findings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range []string{`"id": "finding-1"`, "invalid strip offset", `"id": "finding-2"`, "slice bounds out of range"} {
+			if !strings.Contains(string(pm), s) {
+				t.Errorf("the private manifest lacks %q:\n%s", s, pm)
+			}
+		}
+		if got, err := os.ReadFile(filepath.Join(r.private, "inputs/testdata/external/gdal/a.tif")); err != nil || string(got) != "external input" {
+			t.Errorf("private input: %q, %v", got, err)
+		}
+		// The plain inputs hold only that of the reference mismatch.
+		if _, err := os.Stat(filepath.Join(r.copies, "testdata/external/gdal/a.tif")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the input of a library error is copied in plain: %v", err)
+		}
+	})
+
+	t.Run("evaluation error writes no plain-ok", func(t *testing.T) {
+		r := newExternalRun(t, "run TestExternalCorpus", "output TestExternalCorpus panic: boom\\n")
+		if err := runDifferential(r.args()); err == nil || errors.Is(err, errGate) {
+			t.Fatalf("error %v", err)
+		}
+		if _, err := os.Stat(r.plainOK); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("plain-ok written after an evaluation error: %v", err)
 		}
 	})
 
@@ -429,4 +521,25 @@ func TestReportMode(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+}
+
+// captureStdout returns what f prints on standard output.
+func captureStdout(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	done := make(chan string)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- string(b)
+	}()
+	defer func() { os.Stdout = old }()
+	f()
+	_ = w.Close()
+	os.Stdout = old
+	return <-done
 }

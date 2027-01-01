@@ -853,6 +853,8 @@ func runDifferential(args []string) (err error) {
 	extended := fs.String("extended", "", "external: the extended corpus of testdata/gen.py --extended (required)")
 	seed := fs.String("seed", "", "external: the seed of the extended corpus (required)")
 	copyInputs := fs.String("copy-inputs", "", "external: directory to copy the input file of every deviation into")
+	privateDir := fs.String("private-dir", "", "external: directory for the details and inputs of findings that must stay private (G5)")
+	plainOK := fs.String("plain-ok", "", "external: file written only when the run has no finding that must stay private")
 	if err := rep.parse(fs, args); err != nil {
 		return err
 	}
@@ -862,8 +864,8 @@ func runDifferential(args []string) (err error) {
 	}
 	switch *mode {
 	case "regenerate":
-		if *events != "" || *extended != "" || *seed != "" || *copyInputs != "" {
-			return errors.New("differential: -events, -extended, -seed and -copy-inputs need -mode external")
+		if *events != "" || *extended != "" || *seed != "" || *copyInputs != "" || *privateDir != "" || *plainOK != "" {
+			return errors.New("differential: -events, -extended, -seed, -copy-inputs, -private-dir and -plain-ok need -mode external")
 		}
 	case "external":
 		rep.rep.Mode = "external"
@@ -871,7 +873,7 @@ func runDifferential(args []string) (err error) {
 			return errors.New("differential: -got and -config do not apply to -mode external")
 		}
 		return runDifferentialExternal(rep, externalOptions{want: *want, events: *events, extended: *extended, seed: *seed,
-			versions: *versionsPath, expectEnv: *expectEnv, copyInputs: *copyInputs})
+			versions: *versionsPath, expectEnv: *expectEnv, copyInputs: *copyInputs, privateDir: *privateDir, plainOK: *plainOK})
 	default:
 		return fmt.Errorf("differential: unknown -mode %q, want regenerate or external", *mode)
 	}

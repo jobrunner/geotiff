@@ -97,7 +97,7 @@ carries the category that a failure of the same gate would have.
 | `mutation` with a missing or unusable measurement of the current run | `infrastructure` |
 | `policy`, `ruleset`, `breaking` | `policy` |
 | `fuzz` | `security` |
-| `differential` | `code` for a difference from the regenerated references; `policy` when the only findings are unreferenced fixtures; in the mode `external` `code`, or `infrastructure` when the only findings are `outcome_changed` and `reference_unavailable` |
+| `differential` | `code` for a difference from the regenerated references; `policy` when the only findings are unreferenced fixtures; in the mode `external` `security` when a finding must stay private (G5), otherwise `code`, or `infrastructure` when the only findings are `outcome_changed` and `reference_unavailable` |
 | `mergegate` | `policy`; `infrastructure` when the gate fails only because completed runs lack an expected job |
 | `report` | `infrastructure` |
 | any gate with status `error` | `infrastructure` |
@@ -116,7 +116,7 @@ qa writes it yet.
 | `mutdiff` | `mutant_lived` and `mutant_not_covered` (violations: the gate fails), `mutant_timed_out`, `mutant_not_viable` and `mutant_skipped` (not blocking), `equivalent` (listed by an entry that the pull request adds or changes) and `stale_equivalent` (an entry of the equivalents file matches no mutant; not blocking). `name` is the mutator type, `actual` the status, column, ordinal and line text of the mutant; a violation that an unchanged entry matches carries the note "re-approve the entry". |
 | `listed` | `floors_missing` |
 | `fuzz` | `crash` (the fuzzer found a failing input; `actual` names the inputs by identifiers such as `crash-1`), `corpus_failure` (an entry of the seed corpus fails: a committed reproducer or a value of `f.Add`) and `bundle_failed` (next to a crash: the encrypted crash bundle is missing, so the reproducer and the log are lost; the category stays `security`) |
-| `differential` | `reference_mismatch` (a value, a manifest field or the SHA-256 of a file differs from the regenerated one), `not_regenerated` (a committed case, field, row or file that the regeneration no longer writes, including an unlisted file in a directory that `scripts/regen.sh` writes), `not_committed` (a regenerated case, field, row or file that is not committed), `unreferenced_fixture` (a committed fixture that no generator writes and no `unreferenced` line of `differential.txt` names; `actual` gives its SHA-256 for the line) and `stale_unreferenced` (an `unreferenced` line whose path is no longer a committed fixture outside the regenerated ones; not blocking). A listed fixture whose content differs from the hash of its line is a `reference_mismatch` of its SHA-256. `file` is the repository-relative path, `name` the domain (`tiff`, `crs`, `lerc`, `ccitt`), the case and the field or tolerance; a missing side reads `(absent)`. In the mode `external`: `reference_mismatch` (a value of the library differs from the reference; `file` is the input, below `testdata/external` or `extended/` for the extended corpus, `name` the test, the case and the field, `expected` the GDAL value and `actual` that of the library) `test_failed` (a failed test without a deviation; `actual` is its first line of output), `outcome_changed` (a file of the external corpus whose outcome differs from `testdata/external.expected`, is missing or is not listed there; a missing side reads `(absent)`) and `reference_unavailable` (the test found a reference tool or data missing, or no external file identical to GDAL). |
+| `differential` | `reference_mismatch` (a value, a manifest field or the SHA-256 of a file differs from the regenerated one), `not_regenerated` (a committed case, field, row or file that the regeneration no longer writes, including an unlisted file in a directory that `scripts/regen.sh` writes), `not_committed` (a regenerated case, field, row or file that is not committed), `unreferenced_fixture` (a committed fixture that no generator writes and no `unreferenced` line of `differential.txt` names; `actual` gives its SHA-256 for the line) and `stale_unreferenced` (an `unreferenced` line whose path is no longer a committed fixture outside the regenerated ones; not blocking). A listed fixture whose content differs from the hash of its line is a `reference_mismatch` of its SHA-256. `file` is the repository-relative path, `name` the domain (`tiff`, `crs`, `lerc`, `ccitt`), the case and the field or tolerance; a missing side reads `(absent)`. In the mode `external`: `reference_mismatch` (a value of the library differs from the reference; `file` is the input, below `testdata/external` or `extended/` for the extended corpus, `name` the test, the case and the field, `expected` the GDAL value and `actual` that of the library) `library_error` (the library failed on an input; `open`, `read` or `decode`), `test_panicked`, `test_timed_out` and `test_failed` (a failed test without a deviation: a panic, the timeout of `go test`, any other failure), which are never public: their items carry only `name` (`finding-1`, `finding-2`, in the order of the run) and `reason`, `outcome_changed` (a file of the external corpus whose outcome differs from `testdata/external.expected`, is missing or is not listed there; a missing side reads `(absent)`) and `reference_unavailable` (the test found a reference tool or data missing, or no external file identical to GDAL). |
 | `policy` | the reason of each finding that needs an approval, as in the policy report: `control_surface_changed`, `floor_lowered`, `exception_added` and others |
 | `mergegate` | `check_failed`, `check_pending`, `job_missing` |
 | `ruleset` | `ruleset_drift` |
@@ -177,9 +177,14 @@ workflow `differential.yml` (`docs/ci-policy.md`, External corpus):
 `TestExtendedCorpus`, `-extended` the extended corpus with its manifest,
 `-seed` the seed of the run, `-versions` the output of
 `scripts/reference-versions.sh` and `-expect-env` `reference-env.txt`;
-`-copy-inputs DIR` copies the input file of every deviation into DIR,
-but only regular files below `testdata/external` of the checkout
-(`-want`) or in the extended corpus. A tool version that differs from the
+`-copy-inputs DIR` copies the input file of every public deviation into
+DIR, but only regular files below `testdata/external` of the checkout
+(`-want`) or in the extended corpus, reached without a symbolic link.
+The details of the private findings go to `findings.json` in
+`-private-dir DIR`, their inputs below `DIR/inputs`; `-plain-ok FILE` is
+written only when there is no private finding and no evaluation error,
+and `differential.yml` encrypts the events and DIR without it
+(`docs/ci-policy.md`, External corpus). A tool version that differs from the
 reference environment, a test that was skipped or did not run, events
 without a result for the package, a package that failed without a failed
 test, a missing manifest and a seed other than that of the manifest are
@@ -285,7 +290,8 @@ Besides the reports, CI keeps the raw data as artifacts:
 | `mutation-pr-<package>`, `mutation-<package>` | The gremlins reports and logs, and `mutation-<package>.meta.json` with `package`, `commit_sha`, `gremlins_version`, `config_sha256`, `complete` and `category` of the measurement. The reports of full runs are kept for 90 days, since the ratchet of later runs reads them. |
 | `policy-report` | The policy report with all findings. |
 | `differential-regen` | Only after a failed job `differential`: the output of `scripts/regen.sh` with `versions.json`, and `report-differential.json`. Kept for 7 days. |
-| `differential-external` | Only after a failed job `external` of `differential.yml`: the test events, `versions.json`, the input files of the deviations, the manifest of the extended corpus with the seed and the expected values, and `report-differential.json`. Kept for 7 days. |
+| `differential-external` | Only after a failed job `external` of `differential.yml`: `versions.json`, the manifest of the extended corpus with the seed and the expected values and `report-differential.json`; the test events and the input files of the deviations only when no finding must stay private. Kept for 7 days. |
+| `differential-external-sealed` | Only after a failed job `external` with a finding that must stay private or an evaluation error: `sealed.cms`, the test events, `findings.json` and the inputs of the private findings, encrypted to `.github/quality/fuzz-recipient.pem` by `scripts/seal.sh`. Kept for 7 days. |
 | `fuzz-crash-<package>-<target>` | Only after a failed fuzz job: `crash.cms`, the new failing inputs, the output of `go test -fuzz` and a manifest that maps the identifiers of the gate report to paths and SHA-256, encrypted to `.github/quality/fuzz-recipient.pem` (`docs/ci-policy.md`, Fuzzing). Kept for 7 days. No fuzz job uploads its log or a reproducer in plain text. |
 
 ## Example
