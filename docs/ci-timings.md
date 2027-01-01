@@ -75,3 +75,12 @@ case of the selection.
 |---|---:|
 | `make check-fast` | 8 s |
 | `make check-changed BASE=main` | 57 s |
+
+## Job differential (2027-01-01)
+
+The job `differential` of `ci.yml` (CI-004) has not run in CI yet; its
+duration will be measured on its first runs and added here. For
+comparison, `scripts/reference-env.sh scripts/regen.sh .regen` took 12 min
+on an Apple M5 with the prepared image, and 13 min 34 s including the
+preparation of the image. The image runs there under `linux/amd64`
+emulation, so the native runner of the job is expected to be faster.
