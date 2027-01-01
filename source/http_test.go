@@ -358,3 +358,26 @@ func TestHTTPWholeFileLengthChange(t *testing.T) {
 		t.Fatalf("whole-file length change not detected: %v", err)
 	}
 }
+
+// TestEvictedBlocksRefetched reads through a cache smaller than one block:
+// every fetched block is evicted at once, so ReadAt fetches each block
+// again on its own, including the short last block of the file. The bytes
+// and the exact number of requests and fetched bytes are checked.
+func TestEvictedBlocksRefetched(t *testing.T) {
+	data := testData(950)
+	srv, reqs := rangeServer(t, data, nil)
+	h, err := NewHTTP(context.Background(), srv.URL, &HTTPOptions{BlockSize: 100, CacheSize: 1, InitialSize: 100, MaxRetries: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, len(data))
+	if n, err := h.ReadAt(buf, 0); n != len(data) || err != nil || !bytes.Equal(buf, data) {
+		t.Fatalf("ReadAt = %d, %v, equal %v", n, err, bytes.Equal(buf, data))
+	}
+	// The first request (100 bytes), one request for the whole file, then
+	// one request per block: 9 full blocks and the last 50 bytes.
+	st := h.Stats()
+	if st.Requests != 12 || reqs.Load() != 12 || st.BytesFetched != 100+950+950 {
+		t.Fatalf("requests %d (server %d), bytes fetched %d; want 12 and 2000", st.Requests, reqs.Load(), st.BytesFetched)
+	}
+}
