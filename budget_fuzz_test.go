@@ -79,14 +79,54 @@ func FuzzBudget(f *testing.F) {
 			t.Fatalf("window output of %d bytes, operation budget %d: %v, want ErrTooLarge", out, maxOp, err)
 		}
 
-		// A window of at most 16 x 16 pixels of one band touches at most
-		// 16 block rows and 16 block columns of the image, and as many of
-		// the alpha plane and the mask. Each block costs its decoded and
-		// raw size, the stored bytes and the decoder scratch, all bounded
-		// by the block cap.
-		const blocks = 3 * 16 * 16
-		if got, limit := heapAllocs()-before, uint64(blocks*4*blockCap+16<<20); got > limit {
-			t.Fatalf("reads allocated %d bytes, limit %d (block cap %d, operation budget %d)", got, limit, blockCap, maxOp)
+		// The reads may allocate, per block they touch, its decoded and raw
+		// size, the stored bytes and the decoder scratch, each bounded by
+		// the block cap, plus a fixed allowance for decoder state and
+		// pools. Open is not measured: its tag values have their own
+		// budget (see WithMaxOperationBytes), which the caps do not set.
+		blocks := budgetBlocks(ds, win)
+		if got, limit := heapAllocs()-before, uint64(blocks)*4*uint64(blockCap)+budgetAllowance; got > limit {
+			t.Fatalf("reads allocated %d bytes, limit %d (%d blocks, block cap %d, operation budget %d)", got, limit, blocks, blockCap, maxOp)
 		}
 	})
+}
+
+// budgetAllowance is the allocation allowance of FuzzBudget that does not
+// depend on the number of blocks: decoder state such as the zstd and LZMA
+// decoders and the pools of package codec.
+const budgetAllowance = 4 << 20
+
+// budgetBlocks returns the number of blocks FuzzBudget's reads touch at
+// most: the blocks of pixel (0, 0) in every plane, and the blocks of band 0
+// that win covers, with those of the alpha plane and of the mask.
+func budgetBlocks(ds *Dataset, win Window) int64 {
+	img := ds.Image()
+	planes := int64(1)
+	if img.PlanarConfiguration() == 2 {
+		planes = int64(img.SamplesPerPixel())
+	}
+	winPlanes := int64(1)
+	if img.PlanarConfiguration() == 2 && ds.AlphaBand() > 0 {
+		winPlanes = 2
+	}
+	n := planes + winPlanes*windowBlocks(img, win)
+	if m := ds.Mask(); m != nil {
+		n += 1 + windowBlocks(m, win)
+	}
+	return n
+}
+
+// windowBlocks returns the number of blocks of img that win covers, for an
+// image of the size of the full resolution image.
+func windowBlocks(img *Image, win Window) int64 {
+	bw, bh := img.BlockSize()
+	if bw <= 0 || bh <= 0 {
+		return 0
+	}
+	lastCol := min(win.Col+win.Width, img.Width()) - 1
+	lastRow := min(win.Row+win.Height, img.Height()) - 1
+	if lastCol < win.Col || lastRow < win.Row {
+		return 0
+	}
+	return int64(lastCol/bw-win.Col/bw+1) * int64(lastRow/bh-win.Row/bh+1)
 }
