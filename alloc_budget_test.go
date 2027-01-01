@@ -83,11 +83,23 @@ func TestAllocsReadWindowCached(t *testing.T) {
 // TestAllocsReadWindowUncached pins the workload of
 // BenchmarkReadWindowUncached, which the benchmark gate excludes because
 // parallel prefetch makes its allocs/op vary (267 to 288 locally, 207 to 215
-// on the CI runner). AllocsPerRun measures with GOMAXPROCS 1, which
-// serialises the block reads, so this test does not cover that spread. The
-// count was 188 in each of 5 x 100 runs with Go 1.26.0, 1.26.11 and 1.27.4,
-// and in 20 repetitions of this test.
+// on the CI runner).
+//
+// The test loads one block at a time. GOMAXPROCS 1 alone does not serialise
+// the block reads: the scheduler preempts a goroutine that has run for 10 ms,
+// also in the middle of a DEFLATE decode, and the next block then takes a
+// second zlib reader from the pool. The new reader and the Huffman link
+// tables it grows for the blocks it has not decoded yet cost 20 to 120
+// allocations, spread over the following calls in the random order in which
+// prefetch ranges over the blocks. Such a preemption turned 188 into 189 in
+// about 1 of 100 runs of a fresh test binary, more often on a loaded CI
+// runner. With one block at a time, the single reader's tables are complete
+// after the warm-up call; the same 200 fresh runs measured 18804 to 18833
+// allocations per 100 calls, where 18900 would fail. The goroutine, channel
+// and WaitGroup of the parallel path are still measured.
 func TestAllocsReadWindowUncached(t *testing.T) {
+	defer func(f func() int) { prefetchWorkers = f }(prefetchWorkers)
+	prefetchWorkers = func() int { return 1 }
 	ds := openTest(t, "cog_uint16_deflate.tif", WithCache(NewCache(0)))
 	win := Window{Width: ds.Width(), Height: ds.Height()}
 	checkAllocs(t, 188, func() { _, _ = ds.ReadWindow(bg, win) }) // measured 188

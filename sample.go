@@ -425,6 +425,13 @@ func (ds *Dataset) SampleBatch(ctx context.Context, pts []Point) ([]PixelValue, 
 	return out, nil
 }
 
+// prefetchWorkers returns the number of blocks prefetch loads at the same
+// time. It is a variable so that the allocation tests can load one block at
+// a time: blocks loaded at the same time need one pooled decoder each, and
+// how many that is depends on when the scheduler preempts a goroutine, even
+// with GOMAXPROCS 1.
+var prefetchWorkers = func() int { return max(4, runtime.GOMAXPROCS(0)) }
+
 // prefetch loads blocks in parallel and returns them keyed like the input.
 // Negative keys -1-i denote block i of the mask.
 func (ds *Dataset) prefetch(ctx context.Context, img *Image, blocks map[int]struct{}) (map[int]*block, error) {
@@ -442,7 +449,7 @@ func (ds *Dataset) prefetch(ctx context.Context, img *Image, blocks map[int]stru
 	var gotMu sync.Mutex
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	sem := make(chan struct{}, max(4, runtime.GOMAXPROCS(0)))
+	sem := make(chan struct{}, prefetchWorkers())
 	var (
 		wg       sync.WaitGroup
 		once     sync.Once
