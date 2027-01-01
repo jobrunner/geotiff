@@ -575,7 +575,7 @@ func TestIsFixture(t *testing.T) {
 		"codec/testdata/gen.py": true, "testdata/gdal/README.md": true, "lerc/testdata/gen/gen.py": true,
 		"testdata/gen.py": false, "crs/testdata/gen.sh": false, "testdata/fetch.sh": false,
 		"lerc/testdata/README.md": false, "testdata/requirements.txt": false, "testdata/gen.json": true,
-		"testdata/external.sha256": false, "testdata/external/gdal/a.tif": true,
+		"testdata/external.sha256": false, "testdata/external.expected": false, "testdata/external/gdal/a.tif": true,
 		"codec/lzw.go": false, "testdata": false, "a/testdata.go": false,
 	} {
 		if got := isFixture(rel); got != want {
@@ -614,7 +614,7 @@ func TestGeneratorSourcesComplete(t *testing.T) {
 		base := d.Name()
 		if isFixture(rel) || slices.Contains(generatorSources, rel) {
 			if strings.HasSuffix(base, ".py") || strings.HasSuffix(base, ".sh") || strings.HasPrefix(base, "README") || base == "requirements.txt" ||
-				strings.HasSuffix(base, ".sha256") {
+				strings.HasSuffix(base, ".sha256") || strings.HasSuffix(base, ".expected") {
 				found = append(found, rel)
 			}
 		}

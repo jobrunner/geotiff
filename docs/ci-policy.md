@@ -850,7 +850,19 @@ the contents only.
   which no external file matches GDAL and a missing extended corpus then
   fail the tests instead of skipping them. Each difference from the
   reference is one deviation line with the input file, the field and the
-  GDAL and library values.
+  GDAL and library values; each of these infrastructure problems is an
+  infrastructure line instead.
+- Every file of the external corpus has one outcome: `identical`, `lossy`
+  (JPEG data, not compared), `unsupported` or `skip:<reason>` with the
+  reason `gdal_failed`, `gdal_error`, `too_large` or `timeout` (of GDAL).
+  Corpus and environment are pinned, so the outcomes are fixed:
+  `testdata/external.expected` lists them, and any file in another
+  outcome, missing or not listed is an infrastructure line. Without this
+  list, files could move from `identical` into a skip bucket unnoticed.
+  The test logs the outcome of every file that is not identical. The
+  list is a control surface of the kind `policy`; a change needs an
+  approval. Comparing the lossy files with GDAL within the JPEG tolerance
+  is a planned follow-up.
 - `qa differential -mode external` evaluates the test events and writes
   the gate report `differential` with the mode `external`
   (`docs/qa-report-schema.md`). A deviation fails the gate with the
@@ -870,9 +882,13 @@ The GDAL commit and the checksums change only in a pull request of their
 own: set `GDAL_AUTOTEST_COMMIT` and replace the list with the output of
 `sh testdata/fetch.sh --dir "$(mktemp -d)/external" --print-sums`, which
 lists the GDAL files through the GitHub API at that commit and verifies
-every download against its git blob id. `testdata/external.sha256` and
-`testdata/fetch.sh` are fixtures and scripts, so the change needs an
-approval ([Approval path](#approval-path)). `CONTRIBUTING.md` (External
+every download against its git blob id. Then regenerate
+`testdata/external.expected` as `CONTRIBUTING.md` (External corpus)
+describes. `testdata/external.sha256` and `testdata/fetch.sh` both lie
+under the control surface `fixtures testdata/**`, the scripts that use
+them under `script`, and `testdata/external.expected` is of the kind
+`policy`, so the change needs an approval
+([Approval path](#approval-path)). `CONTRIBUTING.md` (External
 corpus) describes a local run.
 
 Floating-point LERC cases of the extended corpus are always

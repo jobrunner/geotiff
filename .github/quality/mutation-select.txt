@@ -64,6 +64,7 @@ skip internal/ccitt/testdata/gen.sh
 # reads only the downloaded files, which are not committed
 skip testdata/fetch.sh
 skip testdata/external.sha256
+skip testdata/external.expected # read only by TestExternalCorpus with GEOTIFF_REQUIRE_EXTERNAL=1
 skip scripts/fetch_test.sh
 skip scripts/reference-versions.sh
 skip .github/workflows/differential.yml

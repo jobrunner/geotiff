@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,14 +24,38 @@ import (
 // missing data then fails the external tests instead of skipping them.
 func requireExternal() bool { return os.Getenv("GEOTIFF_REQUIRE_EXTERNAL") == "1" }
 
-// skipUnlessRequired skips t, or fails it when the external data is
-// required.
+// skipUnlessRequired skips t, or fails it with an infrastructure marker
+// when the external data is required.
 func skipUnlessRequired(t *testing.T, msg string) {
 	t.Helper()
 	if requireExternal() {
-		t.Fatal(msg + " (GEOTIFF_REQUIRE_EXTERNAL=1)")
+		infrastructure(t, "", "reference", "available (GEOTIFF_REQUIRE_EXTERNAL=1)", msg)
+		t.FailNow()
 	}
 	t.Skip(msg)
+}
+
+// infrastructureMarker starts the line with which infrastructure reports
+// a missing reference tool, missing data or an outcome of the external
+// corpus other than testdata/external.expected. qa differential -mode
+// external maps it to the category infrastructure, not code.
+const infrastructureMarker = "differential-infrastructure: "
+
+// infrastructure fails t with one infrastructure problem, as a JSON object
+// on one line after infrastructureMarker.
+func infrastructure(t testing.TB, file, field, expected, actual string) {
+	t.Helper()
+	marker(t, infrastructureMarker, file, "", field, expected, actual)
+}
+
+// marker fails t with the JSON object of one finding after prefix.
+func marker(t testing.TB, prefix, file, kase, field, expected, actual string) {
+	t.Helper()
+	b, err := json.Marshal(map[string]string{"file": file, "case": kase, "field": field, "expected": expected, "actual": actual})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Errorf("%s%s", prefix, b)
 }
 
 // deviationMarker starts the line with which deviation reports a result
@@ -41,11 +68,7 @@ const deviationMarker = "differential-deviation: "
 // JSON object on one line after deviationMarker.
 func deviation(t testing.TB, file, kase, field, expected, actual string) {
 	t.Helper()
-	b, err := json.Marshal(map[string]string{"file": file, "case": kase, "field": field, "expected": expected, "actual": actual})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Errorf("%s%s", deviationMarker, b)
+	marker(t, deviationMarker, file, kase, field, expected, actual)
 }
 
 // TestExternalCorpus decodes every TIFF downloaded by testdata/fetch.sh (GDAL
@@ -53,11 +76,17 @@ func deviation(t testing.TB, file, kase, field, expected, actual string) {
 // the per-band checksums with what the installed GDAL computes. It is
 // skipped when the corpus or GDAL is missing, unless GEOTIFF_REQUIRE_EXTERNAL
 // is 1: then it fails, and it also fails when a file of
-// testdata/external.sha256 is missing or no file matches GDAL.
+// testdata/external.sha256 is missing, no file matches GDAL, or the
+// outcome of a file differs from testdata/external.expected.
 //
-// Files GDAL cannot read are ignored. Files using features this package
-// reports as ErrUnsupported are listed but do not fail the test, nor do
-// checksum differences for lossy JPEG data (different IDCT implementations).
+// Every file has one outcome: identical, lossy (JPEG data, whose checksums
+// differ between IDCT implementations; not compared), unsupported (a
+// feature this package reports as ErrUnsupported) or skip:<reason> for a
+// file GDAL does not read (gdal_failed, gdal_error), that is too large
+// (too_large) or that GDAL does not read in time (timeout). A difference
+// from GDAL is a deviation. The test logs the outcome of every file that
+// is not identical. With GEOTIFF_EXTERNAL_EXPECTED_OUT=FILE it writes the
+// outcomes to FILE, the way testdata/external.expected is made.
 func TestExternalCorpus(t *testing.T) {
 	if testing.Short() {
 		skipUnlessRequired(t, "short mode")
@@ -66,7 +95,7 @@ func TestExternalCorpus(t *testing.T) {
 		skipUnlessRequired(t, "gdalinfo not installed")
 	}
 	var files []string
-	filepath.WalkDir("testdata/external", func(p string, d os.DirEntry, err error) error {
+	filepath.WalkDir(externalDir, func(p string, d os.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
 			ext := strings.ToLower(filepath.Ext(p))
 			if ext == ".tif" || ext == ".tiff" {
@@ -84,9 +113,9 @@ func TestExternalCorpus(t *testing.T) {
 	}
 
 	var (
-		mu                                  sync.Mutex
-		matched, unsupported, lossy, gdalNo int
-		unsupportedList                     []string
+		mu       sync.Mutex
+		outcomes = map[string]string{} // by path relative to externalDir
+		deviates = map[string]bool{}
 	)
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
@@ -97,34 +126,145 @@ func TestExternalCorpus(t *testing.T) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			res, d := checkAgainstGDAL(f)
+			rel := strings.TrimPrefix(filepath.ToSlash(f), externalDir+"/")
 			mu.Lock()
 			defer mu.Unlock()
 			switch res {
 			case resMatch:
-				matched++
-			case resGDALFail:
-				gdalNo++
+				outcomes[rel] = "identical"
+			case resSkip:
+				outcomes[rel] = "skip:" + d.actual
 			case resUnsupported:
-				unsupported++
-				unsupportedList = append(unsupportedList, filepath.Base(f)+": "+d.actual)
+				outcomes[rel] = "unsupported"
+				t.Logf("%s: unsupported: %s", rel, d.actual)
 			case resLossy:
-				lossy++
+				outcomes[rel] = "lossy"
 			default:
+				deviates[rel] = true
 				deviation(t, filepath.ToSlash(f), filepath.Base(f), d.field, d.expected, d.actual)
 			}
 		}(f)
 	}
 	wg.Wait()
-	sort.Strings(unsupportedList)
-	for _, u := range unsupportedList {
-		t.Logf("unsupported: %s", u)
+	counts := map[string]int{}
+	for _, rel := range slices.Sorted(maps.Keys(outcomes)) {
+		o := outcomes[rel]
+		counts[strings.SplitN(o, ":", 2)[0]]++
+		if o != "identical" && o != "unsupported" {
+			t.Logf("%s: %s", rel, o)
+		}
 	}
-	t.Logf("%d files: %d identical to GDAL, %d lossy JPEG (not compared), %d unsupported, %d skipped (too large or unreadable by GDAL)",
-		len(files), matched, lossy, unsupported, gdalNo)
-	if requireExternal() && matched == 0 {
-		t.Fatal("no file is identical to GDAL; GDAL or the corpus is unusable (GEOTIFF_REQUIRE_EXTERNAL=1)")
+	t.Logf("%d files: %d identical to GDAL, %d lossy JPEG (not compared), %d unsupported, %d skipped, %d deviating",
+		len(files), counts["identical"], counts["lossy"], counts["unsupported"], counts["skip"], len(deviates))
+	if out := os.Getenv("GEOTIFF_EXTERNAL_EXPECTED_OUT"); out != "" {
+		writeExpectedOutcomes(t, out, outcomes, deviates)
+	}
+	if !requireExternal() {
+		return
+	}
+	if counts["identical"] == 0 {
+		infrastructure(t, "", "identical", "at least one file identical to GDAL", "none; GDAL or the corpus is unusable")
+	}
+	compareExpectedOutcomes(t, outcomes, deviates)
+}
+
+// externalDir is the directory of the external corpus, externalExpected
+// the expected outcome of each of its files.
+const (
+	externalDir      = "testdata/external"
+	externalExpected = "testdata/external.expected"
+)
+
+// outcomeRE matches the outcomes of testdata/external.expected.
+var outcomeRE = regexp.MustCompile(`^(identical|lossy|unsupported|skip:(gdal_failed|gdal_error|too_large|timeout))$`)
+
+// readExpectedOutcomes parses testdata/external.expected: lines
+// "<path> <outcome>" with the path relative to testdata/external; blank
+// lines and lines starting with "#" are ignored.
+func readExpectedOutcomes(t *testing.T) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(externalExpected)
+	if err != nil {
+		infrastructure(t, externalExpected, "expected outcomes", "readable", err.Error())
+		t.FailNow()
+	}
+	want := map[string]string{}
+	for n, line := range strings.Split(string(data), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) != 2 || !outcomeRE.MatchString(f[1]) || want[f[0]] != "" {
+			infrastructure(t, externalExpected, "expected outcomes", "<path> <outcome>, once per path", fmt.Sprintf("line %d: %q", n+1, line))
+			t.FailNow()
+		}
+		want[f[0]] = f[1]
+	}
+	return want
+}
+
+// compareExpectedOutcomes reports every difference of diffOutcomes
+// between testdata/external.expected and the outcomes of the run.
+func compareExpectedOutcomes(t *testing.T, got map[string]string, deviates map[string]bool) {
+	t.Helper()
+	for _, d := range diffOutcomes(readExpectedOutcomes(t), got, deviates) {
+		infrastructure(t, externalDir+"/"+d[0], "outcome", d[1], d[2])
 	}
 }
+
+// diffOutcomes returns (path, expected, actual) for every file whose
+// outcome differs from want, is missing from got or is not listed in
+// want, sorted by path; a missing side reads (absent). A file with a
+// deviation is reported as a deviation only and left out here.
+func diffOutcomes(want, got map[string]string, deviates map[string]bool) [][3]string {
+	var out [][3]string
+	for _, rel := range slices.Sorted(maps.Keys(want)) {
+		g, ok := got[rel]
+		switch {
+		case deviates[rel]:
+		case !ok:
+			out = append(out, [3]string{rel, want[rel], "(absent)"})
+		case g != want[rel]:
+			out = append(out, [3]string{rel, want[rel], g})
+		}
+	}
+	for _, rel := range slices.Sorted(maps.Keys(got)) {
+		if _, ok := want[rel]; !ok && !deviates[rel] {
+			out = append(out, [3]string{rel, "(absent)", got[rel]})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b [3]string) int { return strings.Compare(a[0], b[0]) })
+	return out
+}
+
+// writeExpectedOutcomes writes the outcomes in the form of
+// testdata/external.expected. A run with a deviation writes nothing.
+func writeExpectedOutcomes(t *testing.T, path string, outcomes map[string]string, deviates map[string]bool) {
+	t.Helper()
+	if len(deviates) > 0 {
+		t.Fatalf("not writing %s: %d files deviate from GDAL", path, len(deviates))
+	}
+	var b strings.Builder
+	b.WriteString(expectedHeader)
+	for _, rel := range slices.Sorted(maps.Keys(outcomes)) {
+		fmt.Fprintf(&b, "%s %s\n", rel, outcomes[rel])
+	}
+	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// expectedHeader starts testdata/external.expected.
+const expectedHeader = `# Expected outcome of every file of the external corpus (CI-004), as
+# TestExternalCorpus determines it in the reference environment of
+# .github/quality/reference-env.txt with the files of
+# testdata/external.sha256: identical, lossy, unsupported or
+# skip:<gdal_failed|gdal_error|too_large|timeout>. With
+# GEOTIFF_REQUIRE_EXTERNAL=1 every difference fails the test with the
+# category infrastructure. Written by the test with
+# GEOTIFF_EXTERNAL_EXPECTED_OUT (CONTRIBUTING.md, External corpus); a
+# change needs an approval.
+`
 
 // requireListedFiles fails t unless every file of testdata/external.sha256
 // is among the files found below testdata/external.
@@ -146,11 +286,12 @@ func requireListedFiles(t *testing.T, files []string) {
 		}
 		n++
 		if !found["testdata/external/"+rel] {
-			t.Errorf("%s is missing from testdata/external; run testdata/fetch.sh", rel)
+			infrastructure(t, "testdata/external/"+rel, "file", "present (testdata/external.sha256)", "missing; run testdata/fetch.sh")
 		}
 	}
 	if n == 0 {
-		t.Fatal("testdata/external.sha256 lists no files")
+		infrastructure(t, "testdata/external.sha256", "file", "a list of files", "empty")
+		t.FailNow()
 	}
 }
 
@@ -166,8 +307,21 @@ const (
 	resMismatch
 	resUnsupported
 	resLossy
-	resGDALFail
+	resSkip // gdalDiff.actual holds the reason
 )
+
+// gdalSkip is the skip result with its reason: timeout when ctx expired,
+// reason otherwise.
+func gdalSkip(ctx context.Context, reason string) (checkResult, gdalDiff) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		reason = "timeout"
+	}
+	return resSkip, gdalDiff{actual: reason}
+}
+
+// damagedTimeout bounds the decode of a file GDAL reports errors for. It
+// is generous, since the reference environment may run emulated.
+const damagedTimeout = 2 * time.Minute
 
 func checkAgainstGDAL(path string) (checkResult, gdalDiff) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -181,27 +335,35 @@ func checkAgainstGDAL(path string) (checkResult, gdalDiff) {
 		}
 		if json.Unmarshal(out, &sz) != nil || len(sz.Size) != 2 ||
 			int64(sz.Size[0])*int64(sz.Size[1])*int64(len(sz.Bands)) > 60_000_000 {
-			return resGDALFail, gdalDiff{}
+			return resSkip, gdalDiff{actual: "too_large"}
 		}
 	} else {
-		return resGDALFail, gdalDiff{}
+		return gdalSkip(ctx, "gdal_failed")
 	}
 	cmd := exec.CommandContext(ctx, "gdalinfo", "-json", "-checksum", "-nomd", path)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return resGDALFail, gdalDiff{}
+		return gdalSkip(ctx, "gdal_failed")
 	}
 	if strings.Contains(stderr.String(), "ERROR") {
 		// A deliberately damaged file that GDAL cannot read either. Decode
 		// it anyway: it must fail or succeed cleanly, without hanging or
 		// panicking.
+		// The decode has a context of its own, so that its time never
+		// turns the outcome into a GDAL timeout; a decode that does not
+		// end in damagedTimeout is a finding.
+		dctx, dcancel := context.WithTimeout(context.Background(), damagedTimeout)
+		defer dcancel()
 		if ds, err := OpenFile(path, WithCache(NewCache(8<<20))); err == nil {
-			ds.ReadWindow(ctx, Window{Width: ds.Width(), Height: ds.Height()}, FromOverview(0))
+			ds.ReadWindow(dctx, Window{Width: ds.Width(), Height: ds.Height()}, FromOverview(0))
 			ds.Close()
 		}
-		return resGDALFail, gdalDiff{}
+		if errors.Is(dctx.Err(), context.DeadlineExceeded) {
+			return resMismatch, gdalDiff{field: "decode", expected: "fails or succeeds within " + damagedTimeout.String(), actual: "timed out"}
+		}
+		return resSkip, gdalDiff{actual: "gdal_error"}
 	}
 	var info struct {
 		Driver string `json:"driverShortName"`
@@ -212,7 +374,7 @@ func checkAgainstGDAL(path string) (checkResult, gdalDiff) {
 		} `json:"bands"`
 	}
 	if json.Unmarshal(out, &info) != nil || info.Driver != "GTiff" || len(info.Bands) == 0 {
-		return resGDALFail, gdalDiff{}
+		return resSkip, gdalDiff{actual: "gdal_failed"}
 	}
 	ds, err := OpenFile(path, WithCache(NewCache(64<<20)))
 	if err != nil {
@@ -234,7 +396,7 @@ func checkAgainstGDAL(path string) (checkResult, gdalDiff) {
 		return resMismatch, gdalDiff{field: "bands", expected: strconv.Itoa(len(info.Bands)), actual: strconv.Itoa(ds.BandCount())}
 	}
 	if int64(ds.Width())*int64(ds.Height())*int64(ds.BandCount()) > 60_000_000 {
-		return resGDALFail, gdalDiff{}
+		return resSkip, gdalDiff{actual: "too_large"}
 	}
 	rctx, rcancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer rcancel()
@@ -308,6 +470,25 @@ func TestExternalCorpusRequired(t *testing.T) {
 			if !strings.Contains(string(out), c.want) {
 				t.Errorf("output lacks %q:\n%s", c.want, out)
 			}
+			if c.fail && !strings.Contains(string(out), infrastructureMarker) {
+				t.Errorf("the failure is not marked as infrastructure:\n%s", out)
+			}
 		})
+	}
+}
+
+// TestDiffOutcomes checks the comparison with testdata/external.expected:
+// another bucket, a missing file and an extra file are differences, a
+// deviating file is not.
+func TestDiffOutcomes(t *testing.T) {
+	want := map[string]string{"a.tif": "identical", "b.tif": "skip:too_large", "c.tif": "lossy", "d.tif": "identical"}
+	got := map[string]string{"a.tif": "identical", "b.tif": "skip:timeout", "e.tif": "unsupported"}
+	diff := diffOutcomes(want, got, map[string]bool{"d.tif": true})
+	wantDiff := [][3]string{{"b.tif", "skip:too_large", "skip:timeout"}, {"c.tif", "lossy", "(absent)"}, {"e.tif", "(absent)", "unsupported"}}
+	if !slices.Equal(diff, wantDiff) {
+		t.Errorf("diff %q, want %q", diff, wantDiff)
+	}
+	if diff := diffOutcomes(want, map[string]string{"a.tif": "identical", "b.tif": "skip:too_large", "c.tif": "lossy", "d.tif": "identical"}, nil); len(diff) != 0 {
+		t.Errorf("equal outcomes differ: %q", diff)
 	}
 }

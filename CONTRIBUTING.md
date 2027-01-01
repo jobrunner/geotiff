@@ -82,6 +82,16 @@ scripts/reference-env.sh env GEOTIFF_REQUIRE_EXTERNAL=1 GEOTIFF_EXTENDED_DIR=/re
 A deviation in the gate report of the workflow names its seed; the same
 seed in the same environment gives the same extended corpus.
 
+`testdata/external.expected` holds the outcome of every file of the
+external corpus in the reference environment. After a change of the
+corpus or of the library that changes an outcome, regenerate it with the
+same test binary and explain every change in the pull request:
+
+```sh
+scripts/reference-env.sh env GEOTIFF_EXTERNAL_EXPECTED_OUT=/repo/testdata/external.expected \
+    .refenv-bin/geotiff.test -test.run '^TestExternalCorpus$'
+```
+
 ## Staged checks
 
 The Makefile groups the checks in four tiers, from fast to thorough. CI

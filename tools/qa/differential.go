@@ -115,6 +115,7 @@ var generatorSources = []string{
 	"internal/ccitt/testdata/gen.sh",
 	"lerc/testdata/README.md",
 	"lerc/testdata/gen.py",
+	"testdata/external.expected",
 	"testdata/external.sha256",
 	"testdata/fetch.sh",
 	"testdata/gen.py",

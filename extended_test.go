@@ -34,16 +34,17 @@ func TestExtendedCorpus(t *testing.T) {
 	if dir == "" {
 		skipUnlessRequired(t, "GEOTIFF_EXTENDED_DIR is not set; see CONTRIBUTING.md, External corpus")
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	var m extendedManifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		t.Fatalf("%s: %v", filepath.Join(dir, "manifest.json"), err)
+	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err == nil {
+		err = json.Unmarshal(data, &m)
 	}
-	if !m.Extended || m.Seed == nil || len(m.Cases) == 0 {
-		t.Fatalf("%s is not the manifest of an extended corpus with cases", filepath.Join(dir, "manifest.json"))
+	if err == nil && (!m.Extended || m.Seed == nil || len(m.Cases) == 0) {
+		err = fmt.Errorf("%s is not the manifest of an extended corpus with cases", filepath.Join(dir, "manifest.json"))
+	}
+	if err != nil {
+		infrastructure(t, "extended/manifest.json", "manifest", "the manifest of testdata/gen.py --extended", err.Error())
+		t.FailNow()
 	}
 	t.Logf("extended corpus: seed %d, %d cases, %s", *m.Seed, len(m.Cases), m.GDAL)
 	for _, c := range m.Cases {
