@@ -8,7 +8,7 @@
 #
 # Sources:
 #   - GDAL autotest data (MIT/X), at the commit GDAL_AUTOTEST_COMMIT below:
-#     the files *.tif and *.tiff of autotest/gcore/data,
+#     the files *.tif and *.tiff, in any case, of autotest/gcore/data,
 #     autotest/gcore/data/gtiff and autotest/gdrivers/data/gtiff
 #   - libtiff test images:   https://download.osgeo.org/libtiff/pics-3.8.0.tar.gz
 #   - OSGeo GeoTIFF samples: https://download.osgeo.org/geotiff/samples/
@@ -19,7 +19,8 @@
 # it fails when a file differs from its checksum, when a listed entry is
 # not a regular file, and when DIR holds a TIFF file that the list does not
 # name, since TestExternalCorpus would test it without a pin. A download
-# that fails is an error, never a smaller corpus.
+# that fails is an error, never a smaller corpus; HTTP 429, a 5xx status
+# and a network error are retried three times with exponential backoff.
 #
 # --print-sums downloads the corpus afresh into DIR, which must be absent
 # or empty, and prints the checksum list. It lists the GDAL files through
@@ -67,6 +68,8 @@ import os
 import re
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 
 commit, root, sums_path, print_sums, dl_cache = sys.argv[1:]
@@ -97,13 +100,25 @@ def is_tiff(name):
     return name.lower().endswith((".tif", ".tiff"))
 
 
+RETRIES = 3  # after the first attempt, with a backoff of 2, 4 and 8 seconds
+
+
 def fetch(url):
+    """Download url. HTTP 429, a 5xx status and a network error are retried
+    RETRIES times with exponential backoff; any other error is final. A
+    checksum mismatch is detected by the caller and never retried."""
     req = urllib.request.Request(url, headers={"User-Agent": "geotiff-fetch"})
-    try:
-        with urllib.request.urlopen(req, timeout=120) as r:
-            return r.read()
-    except OSError as e:
-        fail(2, f"download of {url} failed: {e}")
+    for attempt in range(RETRIES + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            err, transient = e, e.code == 429 or e.code >= 500
+        except OSError as e:
+            err, transient = e, True
+        if not transient or attempt == RETRIES:
+            fail(2, f"download of {url} failed: {err}")
+        time.sleep(2 ** (attempt + 1))
 
 
 def store(rel, data):
@@ -145,7 +160,7 @@ def gdal_listing():
         if tree.get("truncated"):
             fail(2, f"the GitHub API truncated the listing of {d}")
         for e in tree["tree"]:
-            if e["type"] == "blob" and e["mode"] == "100644" and re.fullmatch(r"[^/]*\.tiff?", e["path"]):
+            if e["type"] == "blob" and e["mode"] == "100644" and re.fullmatch(r"[^/]*\.tiff?", e["path"], re.IGNORECASE):
                 out[d + "/" + e["path"]] = e["sha"]
     return out
 

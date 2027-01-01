@@ -827,11 +827,14 @@ script as the job `differential`, without secrets and with read access to
 the contents only.
 
 - `testdata/fetch.sh` downloads the external corpus into
-  `testdata/external`: the TIFF files of three GDAL autotest directories
+  `testdata/external`: the TIFF files (`.tif` and `.tiff` in any case) of
+  three GDAL autotest directories
   at the commit `GDAL_AUTOTEST_COMMIT` in the script, the libtiff test
   images and eleven OSGeo GeoTIFF samples. Every file must match its
   SHA-256 in `testdata/external.sha256`; a differing file, a TIFF file
-  that the list does not name and a failed download fail the script.
+  that the list does not name and a failed download fail the script. HTTP
+  429, a 5xx status and a network error are retried three times with
+  exponential backoff; a checksum mismatch is never retried.
   `TestExternalCorpus` compares every file with `gdalinfo -checksum`.
 - `testdata/gen.py --extended --seed N` writes the extended corpus: 48
   random variants of data type, band count, size, byte order, lossless
