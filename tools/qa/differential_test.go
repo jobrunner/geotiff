@@ -1,0 +1,542 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// diffConfig is a differential.txt for the tree of newDiffTree.
+const diffConfig = `# tolerances
+tolerance crs projected_m 0.001 # a millimetre
+tolerance crs geographic_deg 1e-8 # about a millimetre
+tolerance crs roundtrip_deg 1e-8 # about a millimetre
+tolerance jpeg max_sample_delta 2 # libjpeg rounding
+unreferenced lerc/testdata/esri/*.lerc2 # Esri samples
+unreferenced **/testdata/gen.* # generators
+`
+
+const diffVersions = `{"gdal": "3.13.2", "proj": "9.8.1", "python": "3.14.4", "pylerc": "4.3.1", "libtiff": "4.7.0", "malloc_perturb": "165"}`
+
+const diffEnv = `# reference environment
+image ghcr.io/osgeo/gdal:ubuntu-small-3.13.2@sha256:49b1b7a9779340ad66e7f87ea78ea632e923867df24e68c6d17f0079220e16b3
+gdal 3.13.2
+proj 9.8.1
+python 3.14.4
+pylerc 4.3.1
+libtiff 4.7.0
+libtiff-tools 4.7.0-3ubuntu4
+`
+
+const diffCSV = "epsg,lon,lat,x,y,ilon,ilat\n" +
+	"4326,1.000000,2.000000,1.0000000000,2.0000000000,1.00000000000,2.00000000000\n" +
+	"32632,9.000000,48.000000,500000.0000000000,5316000.0000000000,9.00000000000,48.00000000000\n"
+
+// diffCorpus holds the files that scripts/regen.sh would write, as paths
+// relative to OUTDIR.
+var diffCorpus = map[string]string{
+	"testdata/gdal/manifest.json": `{"gdal": "3.13.2", "cases": [{"file": "a.tif", "sha256": "aa", "probe": {"lon": 9.0}}]}`,
+	"testdata/gdal/a.tif":         "tiff a",
+	"crs/testdata/reference.csv":  diffCSV,
+	"lerc/testdata/gen/cases.json": `[{"file": "v.lerc2", "maxZError": 0.5,
+ "ref": {"bands": [{"dataSha256": "d1"}]}}]`,
+	"lerc/testdata/gen/v.lerc2":              "lerc v",
+	"lerc/testdata/esri/expected.json":       `[{"file": "e.lerc2", "ref": {"bands": []}}]`,
+	"internal/ccitt/testdata/manifest.json":  `[{"file": "f.tif", "sha256": "ff"}]`,
+	"internal/ccitt/testdata/f.tif":          "ccitt f",
+	"internal/ccitt/testdata/ximage/x.png":   "png",
+	"internal/ccitt/testdata/ximage/y.ccitt": "ccitt y",
+}
+
+// diffTree is a repository (want) and a regeneration output (got) with
+// the configuration files next to them.
+type diffTree struct {
+	want, got, config, versions, env, report string
+}
+
+func newDiffTree(t *testing.T) diffTree {
+	t.Helper()
+	dir := t.TempDir()
+	tr := diffTree{
+		want: filepath.Join(dir, "repo"), got: filepath.Join(dir, "regen"),
+		config: filepath.Join(dir, "differential.txt"), versions: filepath.Join(dir, "regen", "versions.json"),
+		env: filepath.Join(dir, "reference-env.txt"), report: filepath.Join(dir, "report.json"),
+	}
+	for p, c := range diffCorpus {
+		writeTree(t, tr.want, p, c)
+		writeTree(t, tr.got, p, c)
+	}
+	// Committed files that no generator writes.
+	writeTree(t, tr.want, "lerc/testdata/esri/e.lerc2", "esri e")
+	writeTree(t, tr.want, "crs/testdata/gen.sh", "#!/bin/sh\n")
+	writeTree(t, tr.want, "codec/lzw.go", "package codec\n")
+	writeTree(t, tr.want, ".git/testdata/x", "not a fixture")
+	writeFiles(t, dir, "differential.txt", diffConfig, "reference-env.txt", diffEnv)
+	writeTree(t, tr.got, "versions.json", diffVersions)
+	return tr
+}
+
+func writeTree(t *testing.T, root, rel, content string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (tr diffTree) args(extra ...string) []string {
+	return append([]string{"-want", tr.want, "-got", tr.got, "-config", tr.config, "-versions", tr.versions,
+		"-expect-env", tr.env, "-report", tr.report, "-commit", testSHA}, extra...)
+}
+
+// evaluate runs EvaluateDifferential on the tree.
+func (tr diffTree) evaluate(t *testing.T) DiffResult {
+	t.Helper()
+	cfg, err := readDifferentialConfig(tr.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, err := readVersions(tr.versions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected, err := readReferenceEnv(tr.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := EvaluateDifferential(tr.want, tr.got, cfg, versions, expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// exitOf maps the error of a command to its exit status.
+func exitOf(err error) int {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, errGate):
+		return 1
+	default:
+		return 2
+	}
+}
+
+func TestDifferential(t *testing.T) {
+	const gdalManifest = "testdata/gdal/manifest.json"
+	tests := []struct {
+		name   string
+		mutate func(t *testing.T, tr diffTree)
+		want   []DiffMismatch
+		exit   int
+	}{
+		{name: "identical", exit: 0},
+		{name: "manifest_pixel_hash_differs", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, gdalManifest, `{"gdal": "3.13.2", "cases": [{"file": "a.tif", "sha256": "bb", "probe": {"lon": 9.0}}]}`)
+			},
+			want: []DiffMismatch{{Domain: "tiff", File: gdalManifest, Case: "a.tif", Metric: "sha256", Expected: `"aa"`, Actual: `"bb"`}}},
+		{name: "manifest_number_formatting", exit: 0,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, gdalManifest, `{"gdal": "3.13.2", "cases": [{"file": "a.tif", "sha256": "aa", "probe": {"lon": 9}}]}`)
+			}},
+		{name: "manifest_header_differs", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, gdalManifest, `{"gdal": "3.13.3", "cases": [{"file": "a.tif", "sha256": "aa", "probe": {"lon": 9.0}}]}`)
+			},
+			want: []DiffMismatch{{Domain: "tiff", File: gdalManifest, Metric: "gdal", Expected: `"3.13.2"`, Actual: `"3.13.3"`}}},
+		{name: "case_not_committed", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, gdalManifest, `{"gdal": "3.13.2", "cases": [{"file": "a.tif", "sha256": "aa", "probe": {"lon": 9.0}}, {"file": "b.tif", "sha256": "bb"}]}`)
+			},
+			want: []DiffMismatch{{Domain: "tiff", File: gdalManifest, Case: "b.tif", Metric: "case", Expected: absent, Actual: "present"}}},
+		{name: "case_not_regenerated", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, gdalManifest, `{"gdal": "3.13.2", "cases": []}`)
+			},
+			want: []DiffMismatch{{Domain: "tiff", File: gdalManifest, Case: "a.tif", Metric: "case", Expected: "present", Actual: absent}}},
+		{name: "fixture_content_differs", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) { writeTree(t, tr.got, "testdata/gdal/a.tif", "tiff A") },
+			want: []DiffMismatch{{Domain: "tiff", File: "testdata/gdal/a.tif", Metric: "sha256",
+				Expected: sha256Hex([]byte("tiff a")), Actual: sha256Hex([]byte("tiff A"))}}},
+		{name: "fixture_not_committed", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) { writeTree(t, tr.got, "internal/ccitt/testdata/ximage/z.png", "z") },
+			want:   []DiffMismatch{{Domain: "ccitt", File: "internal/ccitt/testdata/ximage/z.png", Metric: "file", Expected: absent, Actual: "present"}}},
+		{name: "crs_within_tolerance", exit: 0,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, "500000.0000000000", "500000.0009000000", 1))
+			}},
+		{name: "crs_beyond_tolerance", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, "500000.0000000000", "500000.0011000000", 1))
+			},
+			want: []DiffMismatch{{Domain: "crs", File: "crs/testdata/reference.csv", Case: "32632,9.000000,48.000000", Metric: "projected_m"}}},
+		{name: "crs_geographic_beyond_tolerance", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, "2.0000000000,", "2.0000000200,", 1))
+			},
+			want: []DiffMismatch{{Domain: "crs", File: "crs/testdata/reference.csv", Case: "4326,1.000000,2.000000", Metric: "geographic_deg"}}},
+		{name: "crs_geographic_wraps", exit: 0,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, ",1.0000000000,", ",-359.0000000000,", 1))
+			}},
+		{name: "crs_roundtrip_beyond_tolerance", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, "48.00000000000", "48.00000010000", 1))
+			},
+			want: []DiffMismatch{{Domain: "crs", File: "crs/testdata/reference.csv", Case: "32632,9.000000,48.000000", Metric: "roundtrip_deg"}}},
+		{name: "crs_row_not_regenerated", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.SplitAfterN(diffCSV, "\n", 3)[0]+strings.SplitAfterN(diffCSV, "\n", 3)[1])
+			},
+			want: []DiffMismatch{{Domain: "crs", File: "crs/testdata/reference.csv", Case: "32632,9.000000,48.000000", Metric: "case", Expected: "present", Actual: absent}}},
+		{name: "crs_not_finite", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, "500000.0000000000", "inf", 1))
+			},
+			want: []DiffMismatch{{Domain: "crs", File: "crs/testdata/reference.csv", Case: "32632,9.000000,48.000000", Metric: "projected_m"}}},
+		{name: "lerc_cases_differ", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, "lerc/testdata/gen/cases.json", `[{"file": "v.lerc2", "maxZError": 0.5, "ref": {"bands": [{"dataSha256": "d2"}]}}]`)
+			},
+			want: []DiffMismatch{{Domain: "lerc", File: "lerc/testdata/gen/cases.json", Case: "v.lerc2", Metric: "ref.bands[0].dataSha256", Expected: `"d1"`, Actual: `"d2"`}}},
+		{name: "lerc_band_added", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, "lerc/testdata/esri/expected.json", `[{"file": "e.lerc2", "ref": {"bands": [1]}}]`)
+			},
+			want: []DiffMismatch{{Domain: "lerc", File: "lerc/testdata/esri/expected.json", Case: "e.lerc2", Metric: "ref.bands[0]", Expected: absent, Actual: "1"}}},
+		{name: "ccitt_manifest_differs", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, "internal/ccitt/testdata/manifest.json", `[{"file": "f.tif", "sha256": "fe"}]`)
+			},
+			want: []DiffMismatch{{Domain: "ccitt", File: "internal/ccitt/testdata/manifest.json", Case: "f.tif", Metric: "sha256", Expected: `"ff"`, Actual: `"fe"`}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newDiffTree(t)
+			if tc.mutate != nil {
+				tc.mutate(t, tr)
+			}
+			res := tr.evaluate(t)
+			if len(res.Unreferenced) != 0 || len(res.Infrastructure) != 0 {
+				t.Errorf("unreferenced %q, infrastructure %q", res.Unreferenced, res.Infrastructure)
+			}
+			if len(res.Mismatches) != len(tc.want) {
+				t.Fatalf("mismatches %+v, want %+v", res.Mismatches, tc.want)
+			}
+			for i, w := range tc.want {
+				g := res.Mismatches[i]
+				if w.Expected == "" && w.Actual == "" {
+					g.Expected, g.Actual = "", ""
+				}
+				if g != w {
+					t.Errorf("mismatch %d: %+v, want %+v", i, res.Mismatches[i], w)
+				}
+			}
+			err := runDifferential(tr.args())
+			if got := exitOf(err); got != tc.exit {
+				t.Fatalf("exit %d (%v), want %d", got, err, tc.exit)
+			}
+			status := statusPassed
+			if tc.exit == 1 {
+				status = statusFailed
+			}
+			r := wantReport(t, tr.report, "differential", status, categoryCode)
+			if len(r.Items) != len(tc.want) {
+				t.Errorf("items %+v", r.Items)
+			}
+			for _, it := range r.Items {
+				if !slices.Contains([]string{"reference_mismatch", "not_committed", "not_regenerated"}, it.Reason) || it.File == "" {
+					t.Errorf("item %+v", it)
+				}
+			}
+			if !slices.Contains(r.Artifacts, "versions.json") {
+				t.Errorf("artifacts %q", r.Artifacts)
+			}
+		})
+	}
+}
+
+// TestDifferentialReportItem checks how a mismatch appears in the report.
+func TestDifferentialReportItem(t *testing.T) {
+	tr := newDiffTree(t)
+	writeTree(t, tr.got, "lerc/testdata/gen/cases.json", `[{"file": "v.lerc2", "maxZError": 0.5, "ref": {"bands": [{"dataSha256": "d2"}]}}]`)
+	writeTree(t, tr.got, "testdata/gdal/manifest.json", `{"gdal": "3.13.2", "cases": []}`)
+	if err := runDifferential(tr.args()); !errors.Is(err, errGate) {
+		t.Fatalf("error %v", err)
+	}
+	r := wantReport(t, tr.report, "differential", statusFailed, categoryCode)
+	want := []Item{
+		{File: "lerc/testdata/gen/cases.json", Name: "lerc v.lerc2 ref.bands[0].dataSha256", Reason: "reference_mismatch", Expected: `"d1"`, Actual: `"d2"`},
+		{File: "testdata/gdal/manifest.json", Name: "tiff a.tif case", Reason: "not_regenerated", Expected: "present", Actual: absent},
+	}
+	if !slices.Equal(r.Items, want) {
+		t.Errorf("items %+v\nwant %+v", r.Items, want)
+	}
+	if !r.Complete || r.Reproduce == "" {
+		t.Errorf("complete %t, reproduce %q", r.Complete, r.Reproduce)
+	}
+}
+
+// TestFixturesUnreferenced checks that a committed fixture that no
+// generator writes fails the gate unless an unreferenced line names it.
+func TestFixturesUnreferenced(t *testing.T) {
+	for _, rel := range []string{"testdata/gdal/extra.tif", "codec/testdata/extra.bin", "testdata/extra.tif"} {
+		t.Run(rel, func(t *testing.T) {
+			tr := newDiffTree(t)
+			writeTree(t, tr.want, rel, "extra")
+			res := tr.evaluate(t)
+			if !slices.Equal(res.Unreferenced, []string{rel}) || len(res.Mismatches) != 0 || len(res.Infrastructure) != 0 {
+				t.Fatalf("result %+v", res)
+			}
+			if err := runDifferential(tr.args()); !errors.Is(err, errGate) {
+				t.Fatalf("error %v, want the gate to fail", err)
+			}
+			r := wantReport(t, tr.report, "differential", statusFailed, categoryPolicy)
+			if len(r.Items) != 1 || r.Items[0].Reason != "unreferenced_fixture" || r.Items[0].File != rel {
+				t.Errorf("items %+v", r.Items)
+			}
+
+			cfg, err := os.ReadFile(tr.config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFiles(t, filepath.Dir(tr.config), filepath.Base(tr.config), string(cfg)+"unreferenced "+rel+" # copied from elsewhere\n")
+			if err := runDifferential(tr.args()); err != nil {
+				t.Fatalf("listed: error %v", err)
+			}
+			wantReport(t, tr.report, "differential", statusPassed, categoryCode)
+		})
+	}
+
+	// A mismatch outranks an unreferenced fixture in the category.
+	tr := newDiffTree(t)
+	writeTree(t, tr.want, "testdata/gdal/extra.tif", "extra")
+	writeTree(t, tr.got, "testdata/gdal/a.tif", "tiff A")
+	if err := runDifferential(tr.args()); !errors.Is(err, errGate) {
+		t.Fatalf("error %v", err)
+	}
+	r := wantReport(t, tr.report, "differential", statusFailed, categoryCode)
+	if !slices.Equal(reasons(r), []string{"reference_mismatch", "unreferenced_fixture"}) {
+		t.Errorf("reasons %q", reasons(r))
+	}
+}
+
+// TestDifferentialToolVersionMismatch checks that a wrong or missing tool
+// of the reference environment is an infrastructure error, never a pass.
+func TestDifferentialToolVersionMismatch(t *testing.T) {
+	tr := newDiffTree(t)
+	writeTree(t, tr.got, "versions.json", strings.Replace(diffVersions, "9.8.1", "9.7.0", 1))
+	res := tr.evaluate(t)
+	if !slices.Equal(res.Infrastructure, []string{"proj 9.7.0, want 9.8.1"}) || len(res.Mismatches) != 0 {
+		t.Fatalf("result %+v", res)
+	}
+	err := runDifferential(tr.args())
+	if exitOf(err) != 2 {
+		t.Fatalf("error %v, want exit status 2", err)
+	}
+	r := wantReport(t, tr.report, "differential", statusError, categoryInfrastructure)
+	if r.Complete || len(r.Items) != 1 || !strings.Contains(r.Items[0].Actual, "proj 9.7.0, want 9.8.1") {
+		t.Errorf("report %+v", r)
+	}
+
+	// A tool missing from versions.json.
+	tr = newDiffTree(t)
+	writeTree(t, tr.got, "versions.json", `{"gdal": "3.13.2", "proj": "9.8.1", "python": "3.14.4", "pylerc": "4.3.1"}`)
+	if res := tr.evaluate(t); !slices.Equal(res.Infrastructure, []string{"libtiff not recorded in versions.json, want 4.7.0"}) {
+		t.Errorf("missing tool: %+v", res)
+	}
+	if err := runDifferential(tr.args()); exitOf(err) != 2 {
+		t.Errorf("missing tool: error %v", err)
+	}
+
+	// No versions.json at all.
+	tr = newDiffTree(t)
+	if err := os.Remove(tr.versions); err != nil {
+		t.Fatal(err)
+	}
+	if err := runDifferential(tr.args()); exitOf(err) != 2 {
+		t.Errorf("no versions.json: error %v", err)
+	}
+	wantReport(t, tr.report, "differential", statusError, categoryInfrastructure)
+
+	// A reference environment without an expected tool version.
+	tr = newDiffTree(t)
+	writeFiles(t, filepath.Dir(tr.env), filepath.Base(tr.env), strings.Replace(diffEnv, "pylerc 4.3.1\n", "", 1))
+	if err := runDifferential(tr.args()); exitOf(err) != 2 {
+		t.Errorf("incomplete reference environment: error %v", err)
+	}
+
+	for name, content := range map[string]string{
+		"not an object": `["gdal"]`,
+		"not a string":  `{"gdal": 3}`,
+		"trailing":      `{"gdal": "3"} {}`,
+	} {
+		tr := newDiffTree(t)
+		writeTree(t, tr.got, "versions.json", content)
+		if err := runDifferential(tr.args()); exitOf(err) != 2 {
+			t.Errorf("versions.json %s: error %v", name, err)
+		}
+	}
+}
+
+func TestDifferentialMissingGotCorpus(t *testing.T) {
+	t.Run("missing_got_corpus", func(t *testing.T) {
+		tr := newDiffTree(t)
+		if err := os.Remove(filepath.Join(tr.got, "crs", "testdata", "reference.csv")); err != nil {
+			t.Fatal(err)
+		}
+		if res := tr.evaluate(t); !slices.Equal(res.Infrastructure, []string{"crs/testdata/reference.csv not regenerated"}) || len(res.Mismatches) != 0 {
+			t.Errorf("result %+v", res)
+		}
+		if err := runDifferential(tr.args()); exitOf(err) != 2 {
+			t.Fatalf("error %v, want exit status 2", err)
+		}
+		wantReport(t, tr.report, "differential", statusError, categoryInfrastructure)
+	})
+	t.Run("missing_got_dir", func(t *testing.T) {
+		tr := newDiffTree(t)
+		versions := filepath.Join(filepath.Dir(tr.config), "versions.json")
+		writeFiles(t, filepath.Dir(tr.config), "versions.json", diffVersions)
+		if err := os.RemoveAll(tr.got); err != nil {
+			t.Fatal(err)
+		}
+		tr.versions = versions
+		if err := runDifferential(tr.args()); exitOf(err) != 2 {
+			t.Fatalf("error %v, want exit status 2", err)
+		}
+	})
+	t.Run("missing_want_dir", func(t *testing.T) {
+		tr := newDiffTree(t)
+		if err := os.RemoveAll(tr.want); err != nil {
+			t.Fatal(err)
+		}
+		if err := runDifferential(tr.args()); exitOf(err) != 2 {
+			t.Fatalf("error %v, want exit status 2", err)
+		}
+	})
+}
+
+// TestDifferentialInputErrors checks that malformed inputs are errors
+// (exit status 2), not findings.
+func TestDifferentialInputErrors(t *testing.T) {
+	for name, mutate := range map[string]func(t *testing.T, tr diffTree){
+		"manifest not json": func(t *testing.T, tr diffTree) {
+			writeTree(t, tr.got, "testdata/gdal/manifest.json", "{")
+		},
+		"manifest without cases": func(t *testing.T, tr diffTree) {
+			writeTree(t, tr.want, "testdata/gdal/manifest.json", `{"gdal": "3.13.2"}`)
+		},
+		"case without file": func(t *testing.T, tr diffTree) {
+			writeTree(t, tr.got, "internal/ccitt/testdata/manifest.json", `[{"sha256": "ff"}]`)
+		},
+		"duplicate case": func(t *testing.T, tr diffTree) {
+			writeTree(t, tr.got, "internal/ccitt/testdata/manifest.json", `[{"file": "f.tif"}, {"file": "f.tif"}]`)
+		},
+		"csv header": func(t *testing.T, tr diffTree) {
+			writeTree(t, tr.got, "crs/testdata/reference.csv", "epsg,lon\n")
+		},
+		"csv duplicate row": func(t *testing.T, tr diffTree) {
+			writeTree(t, tr.want, "crs/testdata/reference.csv", diffCSV+strings.SplitAfterN(diffCSV, "\n", 3)[1])
+		},
+		"csv bad epsg": func(t *testing.T, tr diffTree) {
+			writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, "32632,", "x,", 1))
+		},
+		"missing tolerance": func(t *testing.T, tr diffTree) {
+			writeFiles(t, filepath.Dir(tr.config), filepath.Base(tr.config), strings.Replace(diffConfig, "tolerance crs roundtrip_deg 1e-8 # about a millimetre\n", "", 1))
+		},
+		"bad config": func(t *testing.T, tr diffTree) {
+			writeFiles(t, filepath.Dir(tr.config), filepath.Base(tr.config), "bogus 1 # x\n")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := newDiffTree(t)
+			mutate(t, tr)
+			if err := runDifferential(tr.args()); exitOf(err) != 2 {
+				t.Fatalf("error %v, want exit status 2", err)
+			}
+			wantReport(t, tr.report, "differential", statusError, categoryInfrastructure)
+		})
+	}
+	tr := newDiffTree(t)
+	for name, args := range map[string][]string{
+		"no want":   {"-got", tr.got, "-config", tr.config, "-versions", tr.versions, "-expect-env", tr.env},
+		"extra arg": append(tr.args(), "x"),
+	} {
+		if err := runDifferential(args); exitOf(err) != 2 {
+			t.Errorf("%s: error %v", name, err)
+		}
+	}
+}
+
+func TestParseDifferentialConfig(t *testing.T) {
+	cfg, err := parseDifferentialConfig("x", strings.NewReader(diffConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tolerances["crs projected_m"] != 0.001 || cfg.Tolerances["jpeg max_sample_delta"] != 2 || len(cfg.Tolerances) != 4 {
+		t.Errorf("tolerances %v", cfg.Tolerances)
+	}
+	if !slices.Equal(cfg.Unreferenced, []string{"lerc/testdata/esri/*.lerc2", "**/testdata/gen.*"}) {
+		t.Errorf("unreferenced %q", cfg.Unreferenced)
+	}
+	for _, bad := range []string{
+		"bogus crs projected_m 1 # x\n",
+		"tolerance crs projected_m 1\n",
+		"tolerance crs projected_m 1 #   \n",
+		"tolerance crs 1 # x\n",
+		"tolerance crs projected_m 1 2 # x\n",
+		"tolerance crs pixels 1 # x\n",
+		"tolerance png max_sample_delta 1 # x\n",
+		"tolerance crs projected_m -1 # x\n",
+		"tolerance crs projected_m NaN # x\n",
+		"tolerance crs projected_m +Inf # x\n",
+		"tolerance crs projected_m x # x\n",
+		"tolerance crs projected_m 1 # x\ntolerance crs projected_m 2 # y\n",
+		"unreferenced # x\n",
+		"unreferenced a b # x\n",
+		"unreferenced testdata/[ # x\n",
+		"unreferenced a # x\nunreferenced a # y\n",
+		"unreferenced a\n",
+	} {
+		if _, err := parseDifferentialConfig("x", strings.NewReader(bad)); err == nil {
+			t.Errorf("%q: no error", bad)
+		}
+	}
+}
+
+func TestParseReferenceEnv(t *testing.T) {
+	env, err := parseReferenceEnv("x", strings.NewReader(diffEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env["proj"] != "9.8.1" || env["libtiff-tools"] != "4.7.0-3ubuntu4" {
+		t.Errorf("env %v", env)
+	}
+	for _, bad := range []string{"gdal\n", "gdal 1 2\n", "gdal 1\ngdal 2\n"} {
+		if _, err := parseReferenceEnv("x", strings.NewReader(bad)); err == nil {
+			t.Errorf("%q: no error", bad)
+		}
+	}
+}
+
+// TestRepoReferenceEnv checks that the reference environment of the
+// repository names a version for every tool that the gate compares.
+func TestRepoReferenceEnv(t *testing.T) {
+	env, err := readReferenceEnv("../../.github/quality/reference-env.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range referenceTools {
+		if env[tool] == "" {
+			t.Errorf("reference-env.txt has no version of %s", tool)
+		}
+	}
+}
