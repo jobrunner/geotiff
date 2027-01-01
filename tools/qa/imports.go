@@ -7,12 +7,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io"
 	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -22,11 +25,24 @@ const qualityImports = ".github/quality/imports.txt"
 // GoPackage is one package of the output of go list -json: its import
 // path, the imports of its non-test files and its cgo files. Test imports
 // are not part of it: the rules govern the library code, and tests may
-// import freely, for example os/exec to run a reference tool.
+// import freely, for example os/exec to run a reference tool. Ignored
+// are the non-test Go files that build constraints exclude, with their
+// imports, and NativeFiles the assembly, C, C++, Objective-C, Fortran,
+// header, SWIG and object files, whether a build includes them or not.
 type GoPackage struct {
-	ImportPath string
-	Imports    []string
-	CgoFiles   []string
+	ImportPath  string
+	Imports     []string
+	CgoFiles    []string
+	Ignored     []IgnoredFile
+	NativeFiles []string
+}
+
+// IgnoredFile is a Go file that the build constraints of the go list run
+// exclude, such as crs_plan9.go on linux, a file with //go:build cgo
+// under CGO_ENABLED=0 or one with //go:build ignore, and its imports.
+type IgnoredFile struct {
+	Name    string
+	Imports []string
 }
 
 // ImportEdge permits the packages matching From to import the packages
@@ -45,10 +61,11 @@ type ImportDeny struct {
 // path that makes an import internal and that package patterns are
 // relative to; it comes from the command line, not from the file.
 type ImportRules struct {
-	Module  string
-	Allow   []ImportEdge
-	Deny    []ImportDeny
-	DenyCgo bool
+	Module     string
+	Allow      []ImportEdge
+	Deny       []ImportDeny
+	DenyCgo    bool
+	DenyNative bool
 }
 
 // key returns the canonical text of the rule, without its reason; the
@@ -76,6 +93,9 @@ func (c ImportRules) ruleSets() (relaxing, tightening map[string]bool) {
 	}
 	if c.DenyCgo {
 		tightening["deny-cgo"] = true
+	}
+	if c.DenyNative {
+		tightening["deny-native"] = true
 	}
 	return relaxing, tightening
 }
@@ -132,7 +152,7 @@ func readImportRules(p string) (ImportRules, error) {
 
 // parseImportRules parses lines "allow <from> -> <to> # <reason>",
 // "deny-import <pkg> <import> [except <pkg>...] # <reason>" and
-// "deny-cgo # <reason>". from, to, pkg and the except patterns are
+// "deny-cgo # <reason>" and "deny-native # <reason>". from, to, pkg and the except patterns are
 // package patterns (validPackagePattern); import is a pattern of full
 // import paths. Every line needs a reason; blank lines and lines of only
 // a comment are ignored. An unknown key, a malformed line or pattern, a
@@ -187,12 +207,13 @@ func parseImportRules(name string, r io.Reader) (ImportRules, error) {
 				}
 				key = d.key()
 				cfg.Deny = append(cfg.Deny, d)
-			case "deny-cgo":
+			case "deny-cgo", "deny-native":
 				if len(f) != 1 {
-					return errors.New("want \"deny-cgo\"")
+					return fmt.Errorf("want \"%s\"", f[0])
 				}
-				key = "deny-cgo"
-				cfg.DenyCgo = true
+				key = f[0]
+				cfg.DenyCgo = cfg.DenyCgo || f[0] == "deny-cgo"
+				cfg.DenyNative = cfg.DenyNative || f[0] == "deny-native"
 			default:
 				return fmt.Errorf("unknown key %q", f[0])
 			}
@@ -220,16 +241,37 @@ func relPackage(p, module string) (string, bool) {
 }
 
 // EvaluateImports checks the packages against the rules and returns the
-// violations, sorted by package and then in the order of the imports:
-// cgo_forbidden for a package with cgo files or an import of "C" when the
-// rules have deny-cgo, import_denied for an import that a deny-import
-// line forbids and import_not_allowed for an import of another package
-// of the module that no allow line permits. Packages outside the module
-// are skipped; parseGoList rejects them. Path is the module-relative
-// package and Detail the import, module-relative when it is internal, or
-// the cgo files.
+// findings, sorted by package and then in the order of the imports:
+//
+//   - cgo_forbidden for a package with cgo files or an import of "C",
+//     also in an ignored file, when the rules have deny-cgo;
+//   - native_code_forbidden for each native file when the rules have
+//     deny-native;
+//   - import_denied for an import that a deny-import line forbids, also
+//     in an ignored file;
+//   - import_not_allowed for an import of another package of the module
+//     that no allow line permits;
+//   - import_target_unlisted for an import of a path inside the module
+//     that is not a listed package, such as a directory below testdata;
+//   - stale_rule, last and not blocking, for an allow line whose from or
+//     to pattern and a deny-import line whose pattern matches no listed
+//     package.
+//
+// The allow lines govern the imports of the files a build includes; the
+// deny lines, deny-cgo and deny-native apply to every non-test file
+// regardless of build constraints. Packages outside the module are
+// skipped; parseGoList rejects them. Path is the module-relative package,
+// empty for stale_rule, and Detail the import, module-relative when it is
+// internal, followed by " in <file>" for an ignored file, the file, or
+// the rule.
 func EvaluateImports(pkgs []GoPackage, cfg ImportRules) []Finding {
 	sorted := slices.SortedFunc(slices.Values(pkgs), func(a, b GoPackage) int { return strings.Compare(a.ImportPath, b.ImportPath) })
+	listed := map[string]bool{}
+	for _, p := range sorted {
+		if rel, ok := relPackage(p.ImportPath, cfg.Module); ok {
+			listed[rel] = true
+		}
+	}
 	var out []Finding
 	for _, p := range sorted {
 		from, ok := relPackage(p.ImportPath, cfg.Module)
@@ -246,6 +288,19 @@ func EvaluateImports(pkgs []GoPackage, cfg ImportRules) []Finding {
 			case slices.Contains(p.Imports, "C"):
 				f("cgo_forbidden", "C")
 			}
+			for _, ig := range p.Ignored {
+				if slices.Contains(ig.Imports, "C") {
+					f("cgo_forbidden", ig.Name)
+				}
+			}
+		}
+		if cfg.DenyNative {
+			for _, n := range p.NativeFiles {
+				f("native_code_forbidden", n)
+			}
+		}
+		denied := func(imp string) bool {
+			return slices.ContainsFunc(cfg.Deny, func(d ImportDeny) bool { return d.denies(from, imp) })
 		}
 		for _, imp := range p.Imports {
 			to, internal := relPackage(imp, cfg.Module)
@@ -253,12 +308,44 @@ func EvaluateImports(pkgs []GoPackage, cfg ImportRules) []Finding {
 			if internal {
 				detail = to
 			}
-			if slices.ContainsFunc(cfg.Deny, func(d ImportDeny) bool { return d.denies(from, imp) }) {
+			if denied(imp) {
 				f("import_denied", detail)
 			}
 			if internal && !slices.ContainsFunc(cfg.Allow, func(e ImportEdge) bool { return matchPackage(e.From, from) && matchPackage(e.To, to) }) {
 				f("import_not_allowed", detail)
 			}
+			if internal && !listed[to] {
+				f("import_target_unlisted", detail)
+			}
+		}
+		for _, ig := range p.Ignored {
+			for _, imp := range ig.Imports {
+				if denied(imp) {
+					detail := imp
+					if to, internal := relPackage(imp, cfg.Module); internal {
+						detail = to
+					}
+					f("import_denied", detail+" in "+ig.Name)
+				}
+			}
+		}
+	}
+	anyListed := func(pattern string, except []string) bool {
+		for pkg := range listed {
+			if matchPackage(pattern, pkg) && !slices.ContainsFunc(except, func(e string) bool { return matchPackage(e, pkg) }) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, e := range cfg.Allow {
+		if !anyListed(e.From, nil) || !anyListed(e.To, nil) {
+			out = append(out, Finding{Kind: "import", Reason: "stale_rule", Detail: e.key()})
+		}
+	}
+	for _, d := range cfg.Deny {
+		if !anyListed(d.Pkg, d.Except) {
+			out = append(out, Finding{Kind: "import", Reason: "stale_rule", Detail: d.key()})
 		}
 	}
 	return out
@@ -275,22 +362,82 @@ func (d ImportDeny) denies(pkg, imp string) bool {
 
 // goListPackage holds the fields of go list -json that qa reads.
 type goListPackage struct {
-	ImportPath string
-	ForTest    string
-	Module     *struct{ Path string }
-	Imports    []string
-	CgoFiles   []string
-	Incomplete bool
-	Error      *struct{ Err string }
-	DepsErrors []struct{ Err string }
+	Dir               string
+	ImportPath        string
+	ForTest           string
+	Module            *struct{ Path string }
+	Imports           []string
+	CgoFiles          []string
+	IgnoredGoFiles    []string
+	IgnoredOtherFiles []string
+	SFiles            []string
+	SysoFiles         []string
+	CFiles            []string
+	CXXFiles          []string
+	MFiles            []string
+	FFiles            []string
+	HFiles            []string
+	SwigFiles         []string
+	SwigCXXFiles      []string
+	Incomplete        bool
+	Error             *struct{ Err string }
+	DepsErrors        []struct{ Err string }
+}
+
+// nativeExts are the extensions of the files that go list reports as
+// SFiles, SysoFiles, CFiles, CXXFiles, MFiles, FFiles, HFiles, SwigFiles
+// and SwigCXXFiles; an ignored file with one of them is native as well.
+var nativeExts = []string{
+	".s", ".S", ".sx", ".syso", ".c", ".cc", ".cpp", ".cxx", ".m",
+	".f", ".F", ".for", ".f90", ".h", ".hh", ".hpp", ".hxx", ".swig", ".swigcxx",
+}
+
+// ignoredFiles parses the imports of the ignored non-test Go files of p
+// in its directory, whatever their build constraints, and returns them
+// with the ignored native files. A file that cannot be read or parsed is
+// an error.
+func ignoredFiles(p goListPackage) ([]IgnoredFile, []string, error) {
+	var out []IgnoredFile
+	var native []string
+	for _, name := range p.IgnoredGoFiles {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if name != filepath.Base(name) || strings.ContainsAny(name, `/\`) {
+			return nil, nil, fmt.Errorf("package %s: ignored file %q is not a base name", p.ImportPath, name)
+		}
+		if !filepath.IsAbs(p.Dir) {
+			return nil, nil, fmt.Errorf("package %s: ignored file %s without an absolute Dir", p.ImportPath, name)
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(p.Dir, name), nil, parser.ImportsOnly)
+		if err != nil {
+			return nil, nil, fmt.Errorf("package %s: ignored file: %w", p.ImportPath, err)
+		}
+		ig := IgnoredFile{Name: name}
+		for _, spec := range file.Imports {
+			imp, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				return nil, nil, fmt.Errorf("package %s: ignored file %s: import %s: %w", p.ImportPath, name, spec.Path.Value, err)
+			}
+			ig.Imports = append(ig.Imports, imp)
+		}
+		out = append(out, ig)
+	}
+	for _, name := range p.IgnoredOtherFiles {
+		if slices.Contains(nativeExts, filepath.Ext(name)) {
+			native = append(native, name)
+		}
+	}
+	return out, native, nil
 }
 
 // parseGoList reads the concatenated JSON objects of go list -json. A
 // package that go list could not load, a test variant, a package outside
 // module and an empty list are errors, so that a failed go list never
-// passes. A package listed more than once, as when the lists of several
-// GOOS values are concatenated, is merged: its imports and cgo files are
-// the union of all entries.
+// passes. The ignored Go files are read from the directory of the
+// package (ignoredFiles). A package listed more than once, as when the
+// lists of several GOOS values are concatenated, is merged: its imports,
+// cgo files, ignored files and native files are the union of all entries.
 func parseGoList(r io.Reader, module string) ([]GoPackage, error) {
 	byPath := map[string]*GoPackage{}
 	dec := json.NewDecoder(r)
@@ -310,7 +457,7 @@ func parseGoList(r io.Reader, module string) ([]GoPackage, error) {
 			return nil, fmt.Errorf("go list output: package %s: dependency error: %s", p.ImportPath, p.DepsErrors[0].Err)
 		case p.Incomplete:
 			return nil, fmt.Errorf("go list output: package %s is incomplete", p.ImportPath)
-		case p.ForTest != "" || strings.ContainsAny(p.ImportPath, " ["):
+		case p.ForTest != "" || strings.ContainsAny(p.ImportPath, " [") || strings.HasSuffix(p.ImportPath, ".test"):
 			return nil, fmt.Errorf("go list output: %s is a test variant; list without -test", p.ImportPath)
 		case p.Module != nil && p.Module.Path != module:
 			return nil, fmt.Errorf("go list output: package %s is in module %s, not %s", p.ImportPath, p.Module.Path, module)
@@ -325,6 +472,19 @@ func parseGoList(r io.Reader, module string) ([]GoPackage, error) {
 		}
 		g.Imports = slices.Compact(slices.Sorted(slices.Values(append(g.Imports, p.Imports...))))
 		g.CgoFiles = slices.Compact(slices.Sorted(slices.Values(append(g.CgoFiles, p.CgoFiles...))))
+		ignored, native, err := ignoredFiles(p)
+		if err != nil {
+			return nil, fmt.Errorf("go list output: %w", err)
+		}
+		for _, ig := range ignored {
+			if !slices.ContainsFunc(g.Ignored, func(x IgnoredFile) bool { return x.Name == ig.Name }) {
+				g.Ignored = append(g.Ignored, ig)
+			}
+		}
+		for _, l := range [][]string{native, p.SFiles, p.SysoFiles, p.CFiles, p.CXXFiles, p.MFiles, p.FFiles, p.HFiles, p.SwigFiles, p.SwigCXXFiles} {
+			g.NativeFiles = append(g.NativeFiles, l...)
+		}
+		g.NativeFiles = slices.Compact(slices.Sorted(slices.Values(g.NativeFiles)))
 	}
 	if len(byPath) == 0 {
 		return nil, errors.New("go list output is empty; did go list fail?")
@@ -371,21 +531,30 @@ func runImports(args []string) (err error) {
 		return err
 	}
 	rep.artifact(filepath.Base(*list))
-	findings := EvaluateImports(pkgs, cfg)
-	for _, f := range findings {
+	failed := false
+	for _, f := range EvaluateImports(pkgs, cfg) {
 		it := Item{Package: f.Path, Name: f.Detail, Reason: f.Reason}
 		switch f.Reason {
 		case "import_not_allowed":
 			it.Expected = "an allow line for " + f.Path + " -> " + f.Detail
 		case "import_denied":
-			it.Expected = "no import of " + f.Detail
+			it.Expected = "no such import"
 		case "cgo_forbidden":
 			it.Expected = "no cgo"
+		case "native_code_forbidden":
+			it.Expected = "no native code"
+		case "import_target_unlisted":
+			it.Expected = "an import of a package that go list lists"
+		case "stale_rule":
+			rep.add(it)
+			fmt.Printf("note: %s matches no package\n", f.Detail)
+			continue
 		}
 		rep.add(it)
+		failed = true
 		fmt.Printf("FAIL %s: %s %s\n", f.Path, f.Reason, f.Detail)
 	}
-	if len(findings) > 0 {
+	if failed {
 		return errGate
 	}
 	fmt.Printf("ok: %d packages follow %s\n", len(pkgs), filepath.Base(*config))

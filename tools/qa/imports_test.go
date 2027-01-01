@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,6 +29,7 @@ deny-import ** C # a
 deny-import ** unsafe # a
 deny-import ** os/exec except cmd/** examples/** # a
 deny-cgo # a
+deny-native # a
 `
 
 func mustImportRules(t *testing.T, s string) ImportRules {
@@ -57,6 +62,21 @@ func pkg(rel string, imports ...string) GoPackage {
 	return p
 }
 
+// modulePackages lists the packages of the test module without imports,
+// so that every internal import target of a test case is listed.
+func modulePackages() []GoPackage {
+	var out []GoPackage
+	for _, p := range []string{".", "codec", "crs", "source", "internal/ccitt", "lerc", "tile", "cmd/geotiffinfo", "examples/pointserver"} {
+		out = append(out, pkg(p))
+	}
+	return out
+}
+
+// withoutStale drops the stale_rule findings.
+func withoutStale(fs []Finding) []Finding {
+	return slices.DeleteFunc(fs, func(f Finding) bool { return f.Reason == "stale_rule" })
+}
+
 func TestEvaluateImports(t *testing.T) {
 	cgo := pkg("codec", "fmt")
 	cgo.CgoFiles = []string{"zlib_cgo.go"}
@@ -84,6 +104,29 @@ func TestEvaluateImports(t *testing.T) {
 		{"os_exec_in_examples", []GoPackage{pkg("examples/pointserver", "os/exec")}, nil},
 		{"unsafe_in_cmd", []GoPackage{pkg("cmd/geotiffinfo", "unsafe")},
 			[]Finding{{Path: "cmd/geotiffinfo", Kind: "import", Reason: "import_denied", Detail: "unsafe"}}},
+		{"import_target_unlisted", []GoPackage{pkg(".", "./testdata/helper")},
+			[]Finding{
+				{Path: ".", Kind: "import", Reason: "import_not_allowed", Detail: "testdata/helper"},
+				{Path: ".", Kind: "import", Reason: "import_target_unlisted", Detail: "testdata/helper"},
+			}},
+		{"import_target_unlisted_allowed", []GoPackage{pkg("tile", "./_internal")},
+			[]Finding{
+				{Path: "tile", Kind: "import", Reason: "import_not_allowed", Detail: "_internal"},
+				{Path: "tile", Kind: "import", Reason: "import_target_unlisted", Detail: "_internal"},
+			}},
+		{"ignored_unsafe", []GoPackage{{ImportPath: testModule + "/crs", Ignored: []IgnoredFile{{Name: "crs_plan9.go", Imports: []string{"math", "unsafe"}}}}},
+			[]Finding{{Path: "crs", Kind: "import", Reason: "import_denied", Detail: "unsafe in crs_plan9.go"}}},
+		{"ignored_C", []GoPackage{{ImportPath: testModule + "/lerc", Ignored: []IgnoredFile{{Name: "lerc_cgo.go", Imports: []string{"C"}}}}},
+			[]Finding{
+				{Path: "lerc", Kind: "import", Reason: "cgo_forbidden", Detail: "lerc_cgo.go"},
+				{Path: "lerc", Kind: "import", Reason: "import_denied", Detail: "C in lerc_cgo.go"},
+			}},
+		{"ignored_internal_edge_not_checked", []GoPackage{{ImportPath: testModule + "/crs", Ignored: []IgnoredFile{{Name: "x.go", Imports: []string{testModule}}}}}, nil},
+		{"native_code", []GoPackage{{ImportPath: testModule + "/codec", NativeFiles: []string{"a_amd64.s", "blob.syso"}}},
+			[]Finding{
+				{Path: "codec", Kind: "import", Reason: "native_code_forbidden", Detail: "a_amd64.s"},
+				{Path: "codec", Kind: "import", Reason: "native_code_forbidden", Detail: "blob.syso"},
+			}},
 		{"unknown_package", []GoPackage{pkg("newpkg", "./crs", "./lerc", "fmt")},
 			[]Finding{
 				{Path: "newpkg", Kind: "import", Reason: "import_not_allowed", Detail: "crs"},
@@ -101,7 +144,7 @@ func TestEvaluateImports(t *testing.T) {
 	cfg := mustImportRules(t, testImportRules)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := EvaluateImports(tc.pkgs, cfg)
+			got := withoutStale(EvaluateImports(append(tc.pkgs, modulePackages()...), cfg))
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("got %+v\nwant %+v", got, tc.want)
 			}
@@ -147,7 +190,7 @@ func TestMatchPackage(t *testing.T) {
 
 func TestParseImportRules(t *testing.T) {
 	cfg := mustImportRules(t, testImportRules)
-	if len(cfg.Allow) != 9 || len(cfg.Deny) != 3 || !cfg.DenyCgo {
+	if len(cfg.Allow) != 9 || len(cfg.Deny) != 3 || !cfg.DenyCgo || !cfg.DenyNative {
 		t.Fatalf("got %+v", cfg)
 	}
 	if d := cfg.Deny[2]; d.Pkg != "**" || d.Import != "os/exec" || !slices.Equal(d.Except, []string{"cmd/**", "examples/**"}) {
@@ -173,6 +216,8 @@ func TestParseImportRulesErrors(t *testing.T) {
 		"except_repeated":    "deny-import ** os/exec except cmd/** cmd/** # a\n",
 		"cgo_fields":         "deny-cgo yes # a\n",
 		"cgo_repeated":       "deny-cgo # a\ndeny-cgo # b\n",
+		"native_fields":      "deny-native all # a\n",
+		"native_repeated":    "deny-native # a\ndeny-native # b\n",
 		"absolute":           "allow /crs -> lerc # a\n",
 		"dot_dot":            "allow ../crs -> lerc # a\n",
 		"unclean":            "allow crs/ -> lerc # a\n",
@@ -246,6 +291,10 @@ func TestParseGoListErrors(t *testing.T) {
 		"outside_module": `{"ImportPath": "github.com/jobrunner/geotiffx"}`,
 		"other_module":   `{"ImportPath": "github.com/jobrunner/geotiff/x", "Module": {"Path": "github.com/jobrunner/geotiff/x"}}`,
 		"test_variant":   `{"ImportPath": "github.com/jobrunner/geotiff [github.com/jobrunner/geotiff.test]", "ForTest": "github.com/jobrunner/geotiff"}`,
+		"test_binary":    `{"ImportPath": "github.com/jobrunner/geotiff/crs.test"}`,
+		"ignored_no_dir": `{"ImportPath": "github.com/jobrunner/geotiff/crs", "IgnoredGoFiles": ["x.go"]}`,
+		"ignored_path":   `{"ImportPath": "github.com/jobrunner/geotiff/crs", "Dir": "/tmp", "IgnoredGoFiles": ["../x.go"]}`,
+		"ignored_absent": `{"ImportPath": "github.com/jobrunner/geotiff/crs", "Dir": "/nonexistent-qa-dir", "IgnoredGoFiles": ["x.go"]}`,
 		"no_import_path": `{"Imports": ["fmt"]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -258,7 +307,7 @@ func TestParseGoListErrors(t *testing.T) {
 
 func TestRunImports(t *testing.T) {
 	dir := t.TempDir()
-	f := writeFiles(t, dir, "imports.txt", testImportRules, "packages.json", goListOutput)
+	f := writeFiles(t, dir, "imports.txt", "allow . -> crs # a\ndeny-import ** unsafe # b\ndeny-cgo # c\n", "packages.json", goListOutput)
 	rp := filepath.Join(dir, "report.json")
 	if err := runImports([]string{"-config", f[0], "-list", f[1], "-report", rp, "-commit", testSHA}); err != nil {
 		t.Fatal(err)
@@ -277,7 +326,7 @@ func TestRunImports(t *testing.T) {
 	r = wantReport(t, rp, "architecture", statusFailed, categoryCode)
 	want := []Item{
 		{Package: "crs", Name: ".", Reason: "import_not_allowed", Expected: "an allow line for crs -> ."},
-		{Package: "crs", Name: "unsafe", Reason: "import_denied", Expected: "no import of unsafe"},
+		{Package: "crs", Name: "unsafe", Reason: "import_denied", Expected: "no such import"},
 	}
 	if !slices.Equal(r.Items, want) {
 		t.Errorf("items %+v\nwant %+v", r.Items, want)
@@ -304,5 +353,97 @@ func TestRunImportsErrors(t *testing.T) {
 			}
 			wantReport(t, rp, "architecture", statusError, categoryInfrastructure)
 		})
+	}
+}
+
+// TestEvaluateImportsStale checks that an allow or deny-import line that
+// matches no listed package is a stale_rule, last and without a package.
+func TestEvaluateImportsStale(t *testing.T) {
+	cfg := mustImportRules(t, "allow . -> crs # a\nallow . -> gone # b\nallow old/** -> . # c\ndeny-import ** unsafe # d\ndeny-import cmd/** os/exec # e\ndeny-import ** os/exec except crs . # f\n")
+	got := EvaluateImports([]GoPackage{pkg(".", "./crs"), pkg("crs")}, cfg)
+	want := []Finding{
+		{Kind: "import", Reason: "stale_rule", Detail: "allow . -> gone"},
+		{Kind: "import", Reason: "stale_rule", Detail: "allow old/** -> ."},
+		{Kind: "import", Reason: "stale_rule", Detail: "deny-import cmd/** os/exec"},
+		{Kind: "import", Reason: "stale_rule", Detail: "deny-import ** os/exec except . crs"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+}
+
+// TestRunImportsStaleNotBlocking checks that a stale rule is reported but
+// does not fail the gate.
+func TestRunImportsStaleNotBlocking(t *testing.T) {
+	dir := t.TempDir()
+	f := writeFiles(t, dir, "imports.txt", "allow . -> crs # a\nallow . -> gone # b\n", "packages.json", goListOutput)
+	rp := filepath.Join(dir, "report.json")
+	if err := runImports([]string{"-config", f[0], "-list", f[1], "-report", rp, "-commit", testSHA}); err != nil {
+		t.Fatal(err)
+	}
+	r := wantReport(t, rp, "architecture", statusPassed, categoryCode)
+	if want := []Item{{Name: "allow . -> gone", Reason: "stale_rule"}}; !slices.Equal(r.Items, want) {
+		t.Errorf("items %+v, want %+v", r.Items, want)
+	}
+}
+
+// TestImportsBuildConstraints reproduces the files that a go list run
+// does not build: crs_plan9.go with import "unsafe", a file with
+// //go:build cgo and import "C" under CGO_ENABLED=0, a file with
+// //go:build ignore, assembly and an object file. go list reports them
+// as ignored or native files, and qa imports finds each of them.
+func TestImportsBuildConstraints(t *testing.T) {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":            "module example.org/m\n\ngo 1.24\n",
+		"crs/crs.go":        "package crs\n",
+		"crs/crs_plan9.go":  "package crs\n\nimport _ \"unsafe\"\n",
+		"crs/crs_test.go":   "package crs\n",
+		"lerc/lerc.go":      "package lerc\n",
+		"lerc/lerc_cgo.go":  "//go:build cgo\n\npackage lerc\n\n// int x;\nimport \"C\"\n",
+		"lerc/gen.go":       "//go:build ignore\n\npackage main\n\nimport _ \"os/exec\"\n",
+		"codec/codec.go":    "package codec\n",
+		"codec/a_amd64.s":   "",
+		"codec/a_amd64.go":  "package codec\n\nfunc f()\n",
+		"codec/blob.syso":   "",
+		"codec/x_windows.s": "",
+	}
+	for name, content := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.CommandContext(context.Background(), goBin, "list", "-e", "-json", "./...")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "GOWORK=off", "GOFLAGS=")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	pkgs, err := parseGoList(bytes.NewReader(out), "example.org/m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := mustImportRules(t, "deny-import ** unsafe # a\ndeny-import ** os/exec # b\ndeny-cgo # c\ndeny-native # d\n")
+	cfg.Module = "example.org/m"
+	got := withoutStale(EvaluateImports(pkgs, cfg))
+	want := []Finding{
+		{Path: "codec", Kind: "import", Reason: "native_code_forbidden", Detail: "a_amd64.s"},
+		{Path: "codec", Kind: "import", Reason: "native_code_forbidden", Detail: "blob.syso"},
+		{Path: "codec", Kind: "import", Reason: "native_code_forbidden", Detail: "x_windows.s"},
+		{Path: "crs", Kind: "import", Reason: "import_denied", Detail: "unsafe in crs_plan9.go"},
+		{Path: "lerc", Kind: "import", Reason: "cgo_forbidden", Detail: "lerc_cgo.go"},
+		{Path: "lerc", Kind: "import", Reason: "import_denied", Detail: "os/exec in gen.go"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 }

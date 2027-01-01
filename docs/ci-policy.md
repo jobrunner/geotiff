@@ -128,7 +128,8 @@ tolerance be added or removed. A new hash on an existing `unreferenced`
 line counts as an added exclusion. An added `differential.txt` is parsed and
 needs an approval, because its first version sets the tolerances
 ([Differential testing](#differential-testing)). In `imports.txt` an
-added `allow` line and a removed `deny-import` or `deny-cgo` line relax
+added `allow` line and a removed `deny-import`, `deny-cgo` or
+`deny-native` line relax
 a rule, the opposite tightens one. A changed line counts as a removed
 and an added rule, so a changed `deny-import` line needs an approval. An
 added `imports.txt` is parsed and needs an approval, because its first
@@ -1122,7 +1123,7 @@ When a target crashes:
 `qa imports` checks the imports of the library against
 `.github/quality/imports.txt`, a file of kind `quality`. Its input is the
 output of `go list -json ./...` of the root module; the nested module
-`tools/qa` is not part of it. The file has three kinds of lines, each
+`tools/qa` is not part of it. The file has four kinds of lines, each
 with a reason after `#`:
 
 | Line | Meaning |
@@ -1130,6 +1131,7 @@ with a reason after `#`:
 | `allow <from> -> <to>` | Packages matching `<from>` may import packages of the module matching `<to>`. |
 | `deny-import <pkg> <import> [except <pkg>...]` | Packages matching `<pkg>`, except those matching an `except` pattern, must not import a path matching `<import>`, such as `unsafe`, `C` or `os/exec`. |
 | `deny-cgo` | No package may have cgo files or import `C`. |
+| `deny-native` | No package may have assembly, C, C++, Objective-C, Fortran, header, SWIG or object (`.syso`) files. |
 
 Packages are named relative to the module root, `.` for the root
 package. A pattern is matched segment by segment; `*` matches within one
@@ -1141,12 +1143,30 @@ therefore fails as soon as it imports another package of the module, and
 one without such imports yields nothing. The rules cover the imports of
 the non-test files only: tests may import freely, for example `os/exec`
 to run a reference tool. `go list` lists the files of the current
-`GOOS`, `GOARCH` and build tags, and a file with `import "C"` only while
-cgo is enabled; the list must therefore be produced with
-`CGO_ENABLED=1`, and lists of several platforms can be concatenated.
+`GOOS`, `GOARCH` and build tags. The Go files it excludes, such as
+`crs_plan9.go` on Linux, a file with `//go:build cgo` under
+`CGO_ENABLED=0` or one with `//go:build ignore`, appear as ignored files:
+`qa imports` parses their imports and applies `deny-import` and
+`deny-cgo` to them whatever their build constraints, and `deny-native`
+covers ignored native files as well. The `allow` lines govern the files
+of the listed build only. An import of a path inside the module that is
+not a listed package, such as a directory below `testdata` or one whose
+name starts with `_`, is a finding of its own. An `allow` or
+`deny-import` line that matches no listed package is reported as stale
+but does not fail the gate.
 
-The findings are `import_not_allowed`, `import_denied` and
-`cgo_forbidden` in the report `architecture`
+The rules cover the direct imports of the packages of the module. What
+a dependency imports is governed by the review of `go.mod`: a `require`
+change goes through dependency review, and an added or changed
+`replace` directive in any `go.mod`, including that of a nested module,
+is an `exception_added` that needs an approval
+([Exception markers](#exception-markers)). A call that starts a process
+without importing `os/exec`, such as `os.StartProcess`, cannot be
+expressed as an import rule.
+
+The findings are `import_not_allowed`, `import_denied`,
+`import_target_unlisted`, `cgo_forbidden`, `native_code_forbidden` and
+`stale_rule` in the report `architecture`
 ([Gate report schema](qa-report-schema.md)).
 
 ## Recovery
