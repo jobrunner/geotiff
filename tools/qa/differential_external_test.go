@@ -37,8 +37,17 @@ func events(t *testing.T, lines ...string) string {
 // marker is the output line of a deviation as the tests of the library
 // print it.
 func marker(file, kase, field, expected, actual string) string {
+	return markerLine(deviationMarker, file, kase, field, expected, actual)
+}
+
+// infraMarker is the output line of an infrastructure problem.
+func infraMarker(file, field, expected, actual string) string {
+	return markerLine(infrastructureMarker, file, "", field, expected, actual)
+}
+
+func markerLine(prefix, file, kase, field, expected, actual string) string {
 	data, _ := json.Marshal(map[string]string{"file": file, "case": kase, "field": field, "expected": expected, "actual": actual})
-	return "    extended_test.go:42: " + deviationMarker + string(data) + `\n`
+	return "    external_test.go:42: " + prefix + string(data) + `\n`
 }
 
 func TestEvaluateExternalEvents(t *testing.T) {
@@ -97,6 +106,20 @@ func TestEvaluateExternalEvents(t *testing.T) {
 				"run TestExtendedCorpus", "pass TestExtendedCorpus", "pass -",
 			},
 			err: "TestExternalCorpus was skipped: external_test.go:30: gdalinfo not installed",
+		},
+		{
+			name: "infrastructure markers",
+			lines: []string{
+				"run TestExternalCorpus",
+				"output TestExternalCorpus " + infraMarker("testdata/external/a.tif", "outcome", "identical", "skip:gdal_failed"),
+				"output TestExternalCorpus " + infraMarker("", "reference", "available", "gdalinfo not installed"),
+				"fail TestExternalCorpus",
+				"run TestExtendedCorpus", "pass TestExtendedCorpus", "fail -",
+			},
+			want: []ExternalFinding{
+				{Test: "TestExternalCorpus", Reason: "outcome_changed", File: "testdata/external/a.tif", Field: "outcome", Expected: "identical", Actual: "skip:gdal_failed"},
+				{Test: "TestExternalCorpus", Reason: "reference_unavailable", Field: "reference", Expected: "available", Actual: "gdalinfo not installed"},
+			},
 		},
 		{
 			name:  "missing test",
@@ -275,6 +298,29 @@ func TestDifferentialExternal(t *testing.T) {
 		}
 		if _, err := os.Lstat(filepath.Join(r.copies, "testdata/external/gdal/link.tif")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("link copied: %v", err)
+		}
+	})
+
+	t.Run("infrastructure category", func(t *testing.T) {
+		r := newExternalRun(t)
+		writeTree(t, r.dir, "events.json", events(t,
+			"run TestExternalCorpus", "output TestExternalCorpus "+infraMarker("testdata/external/gdal/a.tif", "outcome", "identical", "lossy"),
+			"fail TestExternalCorpus", "run TestExtendedCorpus", "pass TestExtendedCorpus", "fail -"))
+		if err := runDifferential(r.args()); !errors.Is(err, errGate) {
+			t.Fatalf("error %v", err)
+		}
+		rep := r.readReport(t)
+		if rep.Status != statusFailed || rep.Category != categoryInfrastructure || len(rep.Items) != 1 || rep.Items[0].Reason != "outcome_changed" {
+			t.Errorf("report %+v", rep)
+		}
+		// A deviation next to it makes the category code.
+		writeTree(t, r.dir, "events.json", events(t,
+			"run TestExternalCorpus", "output TestExternalCorpus "+infraMarker("testdata/external/gdal/a.tif", "outcome", "identical", "lossy"),
+			"output TestExternalCorpus "+marker("testdata/external/gdal/b.tif", "b.tif", "checksum band 1", "1", "2"),
+			"fail TestExternalCorpus", "run TestExtendedCorpus", "pass TestExtendedCorpus", "fail -"))
+		_ = runDifferential(r.args())
+		if rep := r.readReport(t); rep.Category != categoryCode {
+			t.Errorf("category %s with a deviation, want code", rep.Category)
 		}
 	})
 

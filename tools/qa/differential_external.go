@@ -19,6 +19,13 @@ import (
 // case, field, expected and actual follows on the same line.
 const deviationMarker = "differential-deviation: "
 
+// infrastructureMarker starts the output line with which the tests report
+// an infrastructure problem (func infrastructure in external_test.go): a
+// missing reference tool or missing data, or an outcome of the external
+// corpus other than testdata/external.expected. The object has the same
+// keys as that of a deviation.
+const infrastructureMarker = "differential-infrastructure: "
+
 // externalTests are the tests that a run of the external corpus must
 // pass: both must run, neither may be skipped.
 var externalTests = []string{"TestExternalCorpus", "TestExtendedCorpus"}
@@ -131,7 +138,9 @@ func hasFailedChild(name string, final map[string]string) bool {
 	return false
 }
 
-// deviations parses the deviation markers in the output of one test.
+// deviations parses the deviation and infrastructure markers in the
+// output of one test. An infrastructure marker becomes outcome_changed
+// for the field outcome and reference_unavailable otherwise.
 func deviations(b *strings.Builder) ([]ExternalFinding, error) {
 	if b == nil {
 		return nil, nil
@@ -139,6 +148,12 @@ func deviations(b *strings.Builder) ([]ExternalFinding, error) {
 	var out []ExternalFinding
 	for line := range strings.Lines(b.String()) {
 		_, rest, ok := strings.Cut(line, deviationMarker)
+		infra := false
+		if !ok {
+			_, rest, ok = strings.Cut(line, infrastructureMarker)
+			infra = ok
+		}
+		reason := "reference_mismatch"
 		if !ok {
 			continue
 		}
@@ -148,7 +163,13 @@ func deviations(b *strings.Builder) ([]ExternalFinding, error) {
 		if err := dec.Decode(&d); err != nil {
 			return nil, fmt.Errorf("malformed deviation %q: %w", strings.TrimSpace(rest), err)
 		}
-		out = append(out, ExternalFinding{Reason: "reference_mismatch", File: d.File, Case: d.Case, Field: d.Field,
+		if infra {
+			reason = "reference_unavailable"
+			if d.Field == "outcome" {
+				reason = "outcome_changed"
+			}
+		}
+		out = append(out, ExternalFinding{Reason: reason, File: d.File, Case: d.Case, Field: d.Field,
 			Expected: d.Expected, Actual: d.Actual})
 	}
 	return out, nil
@@ -326,6 +347,11 @@ func runDifferentialExternal(rep *gateReport, o externalOptions) error {
 	}
 	if copied {
 		rep.artifact(filepath.Base(o.copyInputs))
+	}
+	if !slices.ContainsFunc(findings, func(f ExternalFinding) bool {
+		return f.Reason != "outcome_changed" && f.Reason != "reference_unavailable"
+	}) {
+		rep.setCategory(categoryInfrastructure)
 	}
 	return errGate
 }

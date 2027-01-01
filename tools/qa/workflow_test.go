@@ -1305,13 +1305,17 @@ func TestDifferentialExternalWorkflow(t *testing.T) {
 }
 
 // TestDeviationMarker checks that the tests of the library print the
-// deviation marker that qa differential -mode external looks for.
+// deviation and infrastructure markers that qa differential -mode
+// external looks for.
 func TestDeviationMarker(t *testing.T) {
 	data, err := os.ReadFile("../../external_test.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "const deviationMarker = " + strconv.Quote(deviationMarker) + "\n"; !strings.Contains(string(data), want) {
-		t.Errorf("external_test.go lacks %q", want)
+	for _, want := range []string{"const deviationMarker = " + strconv.Quote(deviationMarker) + "\n",
+		"const infrastructureMarker = " + strconv.Quote(infrastructureMarker) + "\n"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("external_test.go lacks %q", want)
+		}
 	}
 }
