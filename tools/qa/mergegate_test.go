@@ -199,7 +199,7 @@ func TestRequiredChecksMatchWorkflows(t *testing.T) {
 // requests: the first adds the job and the line, the second records the
 // ruleset change of the owner in ruleset.json and removes the check from
 // this list (docs/ci-policy.md, Origin rule).
-var awaitingRuleset = map[string]bool{"differential": true, "differential (tree)": true}
+var awaitingRuleset = map[string]bool{}
 
 // TestRequiredChecksMatchRuleset keeps required-checks.txt and the required
 // status checks of the recorded ruleset in step: every required check needs
