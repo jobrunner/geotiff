@@ -52,6 +52,7 @@ skip scripts/scancode_report.py
 # the fixtures they produce
 skip .github/quality/reference-env.txt
 skip scripts/reference-env.sh
+skip scripts/reference-env-setup.sh
 skip scripts/regen.sh
 skip testdata/requirements.txt
 skip testdata/gen.py
