@@ -1051,9 +1051,10 @@ seconds and records the input.
 
 A residual risk remains at the end of a run: `go test -fuzz` can fail
 with only `context deadline exceeded` when `-fuzztime` expires while a
-worker is busy, without a failing input. A local run of `FuzzWindow` for
-10 minutes ended this way once, with a steady execution rate until the
-end, and passed when repeated. Such a run is reported as a failure of
+worker is busy, without a failing input. Local runs ended this way once
+for `FuzzWindow` after 10 minutes, with a steady execution rate until the
+end, and once for `FuzzLZW`, which uses no context, after 30 seconds;
+both passed when repeated. Such a run is reported as a failure of
 category `security` without a reproducer; whoever triages it repeats the
 run of that target before treating it as a finding.
 
