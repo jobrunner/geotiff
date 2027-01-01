@@ -63,6 +63,9 @@ type rangeScript struct {
 	ops  []byte
 	next int
 	cr   string // Content-Range of operation rangeRawCR
+	// firstChanged records that the first request, which sets the ETag
+	// the reader keeps, was answered with the changed file.
+	firstChanged bool
 }
 
 // Server operations of FuzzRangeReader.
@@ -75,7 +78,7 @@ const (
 	rangeNotSat           // 416
 	rangeServerErr        // 500
 	rangeNotFound         // 404
-	rangeNewETag          // 206 with another ETag
+	rangeNewETag          // 206 with the bytes of a changed file under another ETag
 	rangeNewTotal         // 206 with another total size
 	rangeNoCR             // 206 without Content-Range
 	rangeStarTotal        // 206 with an unknown total size
@@ -91,12 +94,26 @@ const extraByte = 0xee
 func (s *rangeScript) op() (op, arg int, file []byte, cr string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.ops) == 0 {
-		return rangeHonest, 0, s.file, s.cr
+	op = rangeHonest
+	if len(s.ops) > 0 {
+		b := s.ops[s.next%len(s.ops)]
+		op, arg = int(b)%rangeOps, int(b)/rangeOps
 	}
-	b := s.ops[s.next%len(s.ops)]
+	if s.next == 0 {
+		s.firstChanged = op == rangeNewETag
+	}
 	s.next++
-	return int(b) % rangeOps, int(b) / rangeOps, s.file, s.cr
+	return op, arg, s.file, s.cr
+}
+
+// changedFile returns the file that rangeNewETag serves: every byte of
+// file inverted.
+func changedFile(file []byte) []byte {
+	out := make([]byte, len(file))
+	for i, c := range file {
+		out[i] = ^c
+	}
+	return out
 }
 
 func (s *rangeScript) serve(w http.ResponseWriter, r *http.Request) {
@@ -132,6 +149,7 @@ func (s *rangeScript) serve(w http.ResponseWriter, r *http.Request) {
 		body = append(append([]byte(nil), body...), bytes.Repeat([]byte{extraByte}, arg+1)...)
 	case rangeNewETag:
 		w.Header().Set("ETag", `"b"`)
+		body = changedFile(file)[a : e+1]
 	case rangeNewTotal:
 		cr = fmt.Sprintf("bytes %d-%d/%d", a, e, size+1+arg)
 	case rangeNoCR:
@@ -176,7 +194,8 @@ const (
 // changed validators and sizes. It reads at fuzzed offsets, twice at the
 // same time to exercise shared requests. Nothing may panic or hang, a read
 // without error must fill the buffer, and every byte a read returns must
-// be the byte of the file at that offset.
+// be the byte at that offset of the version of the file the reader opened:
+// the changed file served under another ETag must never reach a read.
 func FuzzRangeReader(f *testing.F) {
 	var script rangeScript
 	l := newPipeListener()
@@ -245,6 +264,14 @@ func FuzzRangeReader(f *testing.F) {
 			}()
 		}
 		wg.Wait()
+		// The reader keeps the version of its first response and must
+		// detect every later change of the ETag.
+		want := data
+		script.mu.Lock()
+		if script.firstChanged {
+			want = changedFile(data)
+		}
+		script.mu.Unlock()
 		for i := range offs {
 			n, p := counts[i], bufs[i]
 			if n < 0 || n > len(p) {
@@ -259,7 +286,7 @@ func FuzzRangeReader(f *testing.F) {
 			if offs[i] < 0 || offs[i] > int64(len(data)) || int64(n) > int64(len(data))-offs[i] {
 				t.Fatalf("ReadAt(%d bytes, %d) = %d beyond the file of %d bytes", len(p), offs[i], n, len(data))
 			}
-			if !bytes.Equal(p[:n], data[offs[i]:offs[i]+int64(n)]) {
+			if !bytes.Equal(p[:n], want[offs[i]:offs[i]+int64(n)]) {
 				t.Fatalf("ReadAt(%d bytes, %d) returned bytes that differ from the file", len(p), offs[i])
 			}
 		}
