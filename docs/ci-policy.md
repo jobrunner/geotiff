@@ -423,8 +423,8 @@ lists the check in `awaitingRuleset` in `tools/qa/mergegate_test.go`;
 after the owner has changed the ruleset, the second records it in
 `ruleset.json` and removes the check from that list. The line takes
 effect as soon as the first pull request is merged, since `merge-gate`
-reads `required-checks.txt` from `main`. `differential` awaits the
-ruleset.
+reads `required-checks.txt` from `main`. `differential` and
+`differential (tree)` await the ruleset.
 
 ### Evaluation
 
@@ -705,12 +705,15 @@ The image has no git, so the job checks out a GitHub tarball of the
 commit. A tarball honours the attributes `export-ignore` and
 `export-subst`, a git checkout does not, so such an attribute could hide a
 fixture from the comparison or change its content. The tarball tree must
-therefore equal the git tree: `differential` needs the job
-`differential (tree)`, which rejects both attributes in every
-`.gitattributes` and compares `git archive` of the commit with its git
-checkout, and `differential` repeats the attribute check on the tarball
-before the regeneration. Every `.gitattributes` is a control surface of
-the kind `policy`.
+therefore equal the git tree. The authoritative check is the job
+`differential (tree)`, a required check of its own, which `differential`
+also needs: it rejects both attributes in every `.gitattributes` and
+compares `git archive` of the commit with its git checkout. `differential`
+repeats the attribute check on the tarball before the regeneration as
+defence in depth only, since it cannot see a `.gitattributes` that
+excludes itself with `export-ignore`. Both checks fail when `grep` reports
+an error, not only on a match. Every `.gitattributes` is a control surface
+of the kind `policy`.
 
 Network access differs between CI and a local run. Locally,
 `scripts/reference-env.sh` runs the generators with `--network none`. A job

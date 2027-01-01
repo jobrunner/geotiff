@@ -1179,6 +1179,7 @@ func TestDifferentialJob(t *testing.T) {
 	}
 	treeText := strings.Join(tree, "\n") + "\n"
 	for _, want := range []string{
+		"    name: differential (tree)\n",
 		"    permissions:\n      contents: read\n",
 		"git archive --format=tar HEAD",
 		"diff -r",
@@ -1186,6 +1187,37 @@ func TestDifferentialJob(t *testing.T) {
 	} {
 		if !strings.Contains(treeText, want) {
 			t.Errorf("ci.yml: job differential-tree lacks %q", strings.TrimSpace(want))
+		}
+	}
+	// Both attribute checks fail unless grep reports a clear no match
+	// (status 1): a grep error must not count as a pass. xargs would turn
+	// a no match into status 123 as well, so grep runs once on all files.
+	for name, body := range map[string]string{"differential": text, "differential-tree": treeText} {
+		for _, want := range []string{`grep -nE 'export-ignore|export-subst' "${files[@]}"`, `case "$status" in`, "    1) ;;", `*) echo "::error::grep failed`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("ci.yml: the attribute check of job %s lacks %q", name, strings.TrimSpace(want))
+			}
+		}
+		if strings.Contains(body, "xargs") {
+			t.Errorf("ci.yml: job %s uses xargs, whose status hides that of grep", name)
+		}
+	}
+
+	// Both jobs are required checks of their own, and neither may be
+	// skipped: a failed differential (tree) must block by itself.
+	exps := readExpectations(t, "../../.github/policy/required-checks.txt")
+	for _, job := range []string{"differential", "differential (tree)"} {
+		found := false
+		for _, e := range exps {
+			if e.Check == job {
+				found = true
+				if e.Workflow != ".github/workflows/ci.yml" || e.Job != job || e.MaySkip {
+					t.Errorf("required-checks.txt: %+v, want %s from ci.yml without may-skip", e, job)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("required-checks.txt has no line for %s", job)
 		}
 	}
 }

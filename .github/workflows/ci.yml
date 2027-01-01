@@ -246,9 +246,18 @@ jobs:
       - name: Check that the tarball tree equals the git tree
         run: |
           set -euo pipefail
-          if git ls-files -z -- .gitattributes '*/.gitattributes' | xargs -0 -r grep -nE 'export-ignore|export-subst'; then
-            echo "::error::a .gitattributes file uses export-ignore or export-subst, which changes the tarball that the job differential checks out"
-            exit 1
+          # grep runs once on all files: status 0 is a match, 1 no match,
+          # anything else an error, which must not count as a pass.
+          git ls-files -z -- .gitattributes '*/.gitattributes' > "$RUNNER_TEMP/attributes"
+          mapfile -d '' files < "$RUNNER_TEMP/attributes"
+          if [ "${#files[@]}" -gt 0 ]; then
+            status=0
+            grep -nE 'export-ignore|export-subst' "${files[@]}" || status=$?
+            case "$status" in
+              0) echo "::error::a .gitattributes file uses export-ignore or export-subst, which changes the tarball that the job differential checks out"; exit 1 ;;
+              1) ;;
+              *) echo "::error::grep failed with status $status"; exit 1 ;;
+            esac
           fi
           archive="$RUNNER_TEMP/archive"
           mkdir "$archive"
@@ -291,18 +300,28 @@ jobs:
 
       # The image has no git, so the checkout downloads the tree of the
       # commit through the REST API. The tarball tree must equal the git
-      # tree; differential-tree checks this with git, and the next step
-      # repeats the attribute check on the tarball.
+      # tree; differential-tree, a required check of its own, is the
+      # authoritative check.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # Defence in depth only: this check cannot see a .gitattributes that
+      # export-ignores itself, since the tarball lacks it. grep runs once on
+      # all files: status 0 is a match, 1 no match, anything else an error.
       - name: Reject export attributes
         run: |
           set -euo pipefail
-          if find . -name .gitattributes -type f -print0 | xargs -0 -r grep -nE 'export-ignore|export-subst'; then
-            echo "::error::a .gitattributes file uses export-ignore or export-subst; the tarball would differ from the git tree"
-            exit 1
+          find . -name .gitattributes -type f -print0 > "$RUNNER_TEMP/attributes"
+          mapfile -d '' files < "$RUNNER_TEMP/attributes"
+          if [ "${#files[@]}" -gt 0 ]; then
+            status=0
+            grep -nE 'export-ignore|export-subst' "${files[@]}" || status=$?
+            case "$status" in
+              0) echo "::error::a .gitattributes file uses export-ignore or export-subst; the tarball would differ from the git tree"; exit 1 ;;
+              1) ;;
+              *) echo "::error::grep failed with status $status"; exit 1 ;;
+            esac
           fi
 
       # The only step with downloads: packages, pylerc and the CCITT

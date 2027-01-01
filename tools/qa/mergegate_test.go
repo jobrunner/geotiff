@@ -199,7 +199,7 @@ func TestRequiredChecksMatchWorkflows(t *testing.T) {
 // requests: the first adds the job and the line, the second records the
 // ruleset change of the owner in ruleset.json and removes the check from
 // this list (docs/ci-policy.md, Origin rule).
-var awaitingRuleset = map[string]bool{"differential": true}
+var awaitingRuleset = map[string]bool{"differential": true, "differential (tree)": true}
 
 // TestRequiredChecksMatchRuleset keeps required-checks.txt and the required
 // status checks of the recorded ruleset in step: every required check needs
@@ -288,12 +288,13 @@ func loadGateInputs(t *testing.T) gateInputs {
 }
 
 // The files in testdata/mergegate are recorded API responses, except the
-// two jobs named differential in jobs.json (check runs 152623160964 and
-// 152623093283): they are synthetic, added when differential became a
-// required check, so that every line of required-checks.txt has a job.
+// jobs named differential (check runs 152623160964 and 152623093283) and
+// differential (tree) (check runs 152623160965 and 152623093284) in
+// jobs.json: they are synthetic, added when these jobs became required
+// checks, so that every line of required-checks.txt has a job.
 func TestParseGateInputs(t *testing.T) {
 	in := loadGateInputs(t)
-	if len(in.runs) != 10 || len(in.jobs) != 41 || len(in.checks) != 1 {
+	if len(in.runs) != 10 || len(in.jobs) != 43 || len(in.checks) != 1 {
 		t.Fatalf("got %d runs, %d jobs, %d check runs", len(in.runs), len(in.jobs), len(in.checks))
 	}
 	wantRun := Run{ID: 49567368214, Path: ".github/workflows/ci.yml", Event: "pull_request", HeadSHA: mgHead, Attempt: 1, Status: "completed", Conclusion: "success"}
