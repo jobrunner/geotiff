@@ -116,6 +116,9 @@ func (p *projected) ToWGS84(x, y float64) (lon, lat float64, err error) {
 	}
 	lam = wrapPi(lam + p.lon0)
 	lam, phi = p.shift.toWGS84(lam, phi)
+	if !finite(lam) || !finite(phi) {
+		return 0, 0, ErrOutOfDomain
+	}
 	return wrapPi(lam) * rad2deg, phi * rad2deg, nil
 }
 
@@ -156,7 +159,7 @@ func (g *geographic) FromWGS84(lon, lat float64) (x, y float64, err error) {
 		return lon - g.pm, lat, nil
 	}
 	lam, phi := g.shift.fromWGS84(lon*deg2rad, lat*deg2rad)
-	return lam*rad2deg - g.pm, phi * rad2deg, nil
+	return shiftedDegrees(lam*rad2deg-g.pm, phi*rad2deg)
 }
 
 func (g *geographic) ToWGS84(x, y float64) (lon, lat float64, err error) {
@@ -171,5 +174,14 @@ func (g *geographic) ToWGS84(x, y float64) (lon, lat float64, err error) {
 		return x, y, nil
 	}
 	lam, phi := g.shift.toWGS84(x*deg2rad, y*deg2rad)
-	return lam * rad2deg, phi * rad2deg, nil
+	return shiftedDegrees(lam*rad2deg, phi*rad2deg)
+}
+
+// shiftedDegrees returns the coordinates a datum shift produced, or
+// ErrOutOfDomain when they are not finite (a degenerate ellipsoid).
+func shiftedDegrees(lon, lat float64) (float64, float64, error) {
+	if !finite(lon) || !finite(lat) {
+		return 0, 0, ErrOutOfDomain
+	}
+	return lon, lat, nil
 }
