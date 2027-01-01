@@ -12,6 +12,7 @@ full tools/qa/**
 full .github/quality/mutation.txt
 full .github/quality/mutation-select.txt
 full .github/workflows/mutation.yml
+full .github/quality/differential.txt # its tolerances set how strictly the tests of ., crs and lerc check
 # skip: files that no package test reads
 skip *.md
 skip docs/**
