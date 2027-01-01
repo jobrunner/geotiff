@@ -61,10 +61,16 @@ expect_status() {
 	fi
 }
 
-known='{"package":".","target":"FuzzOpen"}
+known='{"package":".","target":"FuzzBudget"}
+{"package":".","target":"FuzzOpen"}
+{"package":".","target":"FuzzGeoKeys"}
+{"package":".","target":"FuzzPredictor"}
+{"package":".","target":"FuzzWindow"}
 {"package":"codec","target":"FuzzLZW"}
+{"package":"crs","target":"FuzzCRS"}
 {"package":"internal/ccitt","target":"FuzzDecode"}
-{"package":"lerc","target":"FuzzDecode"}'
+{"package":"lerc","target":"FuzzDecode"}
+{"package":"source","target":"FuzzRangeReader"}'
 
 expect_targets "module" "$root" "$known"
 
