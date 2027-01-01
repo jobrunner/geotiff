@@ -287,6 +287,10 @@ func loadGateInputs(t *testing.T) gateInputs {
 	return gateInputs{runs, jobs, checks}
 }
 
+// The files in testdata/mergegate are recorded API responses, except the
+// two jobs named differential in jobs.json (check runs 152623160964 and
+// 152623093283): they are synthetic, added when differential became a
+// required check, so that every line of required-checks.txt has a job.
 func TestParseGateInputs(t *testing.T) {
 	in := loadGateInputs(t)
 	if len(in.runs) != 10 || len(in.jobs) != 41 || len(in.checks) != 1 {

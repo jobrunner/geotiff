@@ -78,9 +78,10 @@ case of the selection.
 
 ## Job differential (2027-01-01)
 
-The job `differential` of `ci.yml` (CI-004) has not run in CI yet; its
-duration will be measured on its first runs and added here. For
+The first run of the job `differential` of `ci.yml` (CI-004), run
+53082316184 on 2027-01-01, took 2 min on `ubuntu-latest`, including the
+setup of the reference environment and the regeneration of all four
+corpora. That is one run, not a median; later refreshes replace it. For
 comparison, `scripts/reference-env.sh scripts/regen.sh .regen` took 12 min
 on an Apple M5 with the prepared image, and 13 min 34 s including the
-preparation of the image. The image runs there under `linux/amd64`
-emulation, so the native runner of the job is expected to be faster.
+preparation of the image, under `linux/amd64` emulation.

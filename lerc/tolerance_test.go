@@ -20,7 +20,10 @@ const differentialFile = "../.github/quality/differential.txt"
 // <metric> <value> # <reason>" in data. A missing or repeated line and a
 // value that is not a finite, non-negative number are errors. The full
 // syntax is checked by qa differential in tools/qa, a module of its own
-// that the tests of the library do not import.
+// that the tests of the library do not import. The parser and its test
+// are copied in tolerance_test.go, crs/tolerance_test.go and
+// lerc/tolerance_test.go, since a test cannot import the test code of
+// another package; keep the three copies equal.
 func parseTolerance(data []byte, domain, metric string) (float64, error) {
 	var (
 		v     float64
@@ -70,17 +73,24 @@ func differentialTolerance(t *testing.T, domain, metric string) float64 {
 func TestParseTolerance(t *testing.T) {
 	for _, c := range []struct {
 		name, data string
+		want       float64
 		wantErr    bool
 	}{
-		{"present", "tolerance lerc max_error 1 # reason\n", false},
-		{"missing", "tolerance jpeg max_sample_delta 4 # reason\n", true},
-		{"repeated", "tolerance lerc max_error 1 # r\ntolerance lerc max_error 2 # r\n", true},
-		{"negative", "tolerance lerc max_error -1 # r\n", true},
+		{"present", "tolerance jpeg max_sample_delta 4 # reason\n", 4, false},
+		{"among others", "# comment\n\ntolerance webp max_sample_delta 1 # r\ntolerance jpeg max_sample_delta 2.5 # r\n", 2.5, false},
+		{"missing", "tolerance webp max_sample_delta 4 # reason\n", 0, true},
+		{"only in a comment", "# tolerance jpeg max_sample_delta 4\n", 0, true},
+		{"empty", "", 0, true},
+		{"repeated", "tolerance jpeg max_sample_delta 4 # r\ntolerance jpeg max_sample_delta 3 # r\n", 0, true},
+		{"negative", "tolerance jpeg max_sample_delta -1 # r\n", 0, true},
+		{"infinite", "tolerance jpeg max_sample_delta +Inf # r\n", 0, true},
+		{"not a number", "tolerance jpeg max_sample_delta NaN # r\n", 0, true},
+		{"garbage", "tolerance jpeg max_sample_delta four # r\n", 0, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := parseTolerance([]byte(c.data), "lerc", "max_error")
-			if (err != nil) != c.wantErr || (err == nil && got != 1) {
-				t.Errorf("got %v, %v; want 1, error %v", got, err, c.wantErr)
+			got, err := parseTolerance([]byte(c.data), "jpeg", "max_sample_delta")
+			if (err != nil) != c.wantErr || got != c.want {
+				t.Errorf("got %v, %v; want %v, error %v", got, err, c.want, c.wantErr)
 			}
 		})
 	}

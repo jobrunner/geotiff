@@ -20,7 +20,10 @@ const differentialFile = ".github/quality/differential.txt"
 // <metric> <value> # <reason>" in data. A missing or repeated line and a
 // value that is not a finite, non-negative number are errors. The full
 // syntax is checked by qa differential in tools/qa, a module of its own
-// that the tests of the library do not import.
+// that the tests of the library do not import. The parser and its test
+// are copied in tolerance_test.go, crs/tolerance_test.go and
+// lerc/tolerance_test.go, since a test cannot import the test code of
+// another package; keep the three copies equal.
 func parseTolerance(data []byte, domain, metric string) (float64, error) {
 	var (
 		v     float64

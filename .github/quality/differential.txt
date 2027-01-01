@@ -4,11 +4,13 @@
 #   tolerance <domain> <metric> <value> # <reason>
 #   unreferenced <path> sha256:<64 lowercase hex digits> # <reason>
 #
-# qa differential applies the crs tolerances to a regeneration of
-# crs/testdata/reference.csv. The tests of the library read every tolerance
-# from this file and fail when a line they need is missing. Widening or
-# adding a tolerance, adding an unreferenced line and changing its hash need
-# an approval; narrowing or removing one does not.
+# qa differential applies crs projected_m and crs geographic_deg to a
+# regeneration of crs/testdata/reference.csv: projected_m to the forward
+# results of projected CRSs, geographic_deg to those of geographic CRSs and
+# to the PROJ inverse of every CRS. The tests of the library read every
+# tolerance from this file and fail when a line they need is missing.
+# Widening or adding a tolerance, adding an unreferenced line and changing
+# its hash need an approval; narrowing or removing one does not.
 
 # Measured on 2027-01-01 against the committed references: the package
 # deviates from PROJ by at most 1.6e-9 m (forward and inverse), its round
