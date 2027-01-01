@@ -734,11 +734,15 @@ tolerance <domain> <metric> <value> # <reason>
 unreferenced <path> sha256:<64 lowercase hex digits> # <reason>
 ```
 
-The known tolerances are `crs projected_m` (metres), `crs geographic_deg`
-and `crs roundtrip_deg` (degrees), which `qa differential` applies to the
-forward results and to the inverse of `reference.csv`, and
-`jpeg max_sample_delta`, `webp max_sample_delta` and `lerc max_error`,
-which the tests of the library apply to the lossy codecs. An unknown key,
+The known tolerances are `crs projected_m` (metres) and
+`crs geographic_deg` (degrees), which `qa differential` applies to
+`reference.csv`: `projected_m` to the forward result (`x`, `y`) of a
+projected CRS, `geographic_deg` to that of a geographic CRS and to the
+inverse (`ilon`, `ilat`) of every CRS, which is PROJ's inverse and not a
+round trip through the Go code. `crs roundtrip_deg` (degrees) is the
+tolerance of that round trip in the tests of the library, and
+`jpeg max_sample_delta`, `webp max_sample_delta` and `lerc max_error` are
+those of the lossy codecs. An unknown key,
 domain or metric, a glob character or an unclean path, a repeated entry,
 or an entry without a reason, is an error. The file is a quality file:
 widening or adding a tolerance, adding an `unreferenced` line and changing

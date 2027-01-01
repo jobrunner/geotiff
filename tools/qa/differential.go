@@ -59,14 +59,19 @@ type DiffMismatch struct {
 const absent = "(absent)"
 
 // differentialMetrics are the known tolerances of differential.txt, by
-// domain. The crs tolerances are used by qa differential, the others by
-// the tests of the library.
+// domain. qa differential uses crs projected_m and crs geographic_deg
+// (csvMetrics); the tests of the library use the others, among them crs
+// roundtrip_deg for the round trip through the Go code.
 var differentialMetrics = map[string][]string{
 	"crs":  {"projected_m", "geographic_deg", "roundtrip_deg"},
 	"jpeg": {"max_sample_delta"},
 	"webp": {"max_sample_delta"},
 	"lerc": {"max_error"},
 }
+
+// csvMetrics are the crs tolerances that the comparison of reference.csv
+// needs.
+var csvMetrics = []string{"projected_m", "geographic_deg"}
 
 // referenceTools are the tools whose versions in versions.json must equal
 // those in reference-env.txt.
@@ -769,12 +774,13 @@ func parseReferenceCSV(name string, data []byte) (map[string]csvRow, error) {
 
 // diffReferenceCSV compares reference.csv row by row. The forward result
 // (x, y) may deviate by crs projected_m metres, or crs geographic_deg
-// degrees for a geographic CRS; the inverse (ilon, ilat) by crs
-// roundtrip_deg degrees. A deviation is the Euclidean distance of the
+// degrees for a geographic CRS; the inverse (ilon, ilat), which is PROJ's
+// inverse regenerated and not a round trip through the Go code, by crs
+// geographic_deg degrees. A deviation is the Euclidean distance of the
 // differences, with longitudes wrapped to [-180, 180]. A value that is not
 // finite matches only the same text.
 func diffReferenceCSV(rel string, want, got []byte, tol map[string]float64) ([]DiffMismatch, error) {
-	for _, m := range differentialMetrics["crs"] {
+	for _, m := range csvMetrics {
 		if _, ok := tol["crs "+m]; !ok {
 			return nil, fmt.Errorf("differential configuration has no tolerance crs %s", m)
 		}
@@ -817,7 +823,7 @@ func diffReferenceCSV(rel string, want, got []byte, tol map[string]float64) ([]D
 		// NaN fails dev <= t, so a non-finite value differs unless its
 		// text is the same.
 		check(metric, math.Hypot(dx, g.y-w.y), w.xs+" "+w.ys, g.xs+" "+g.ys)
-		check("roundtrip_deg", math.Hypot(wrap(g.ilon-w.ilon), g.ilat-w.ilat), w.ilons+" "+w.ilas, g.ilons+" "+g.ilas)
+		check("geographic_deg", math.Hypot(wrap(g.ilon-w.ilon), g.ilat-w.ilat), w.ilons+" "+w.ilas, g.ilons+" "+g.ilas)
 	}
 	return out, nil
 }

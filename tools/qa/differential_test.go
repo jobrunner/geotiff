@@ -12,8 +12,8 @@ import (
 // diffConfig is a differential.txt for the tree of newDiffTree.
 const diffConfig = `# tolerances
 tolerance crs projected_m 0.001 # a millimetre
-tolerance crs geographic_deg 1e-8 # about a millimetre
-tolerance crs roundtrip_deg 1e-8 # about a millimetre
+tolerance crs geographic_deg 1e-9 # about 0.1 mm
+tolerance crs roundtrip_deg 2e-7 # about 2 cm
 tolerance jpeg max_sample_delta 2 # libjpeg rounding
 unreferenced lerc/testdata/esri/e.lerc2 sha256:f7ef98df7efc6b877b35312d8c15fc9a717d65c923da751397effd1725004da0 # Esri sample
 `
@@ -205,11 +205,26 @@ func TestDifferential(t *testing.T) {
 			mutate: func(t *testing.T, tr diffTree) {
 				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, ",1.0000000000,", ",-359.0000000000,", 1))
 			}},
-		{name: "crs_roundtrip_beyond_tolerance", exit: 1,
+		// The inverse columns are PROJ's inverse, compared with
+		// geographic_deg, not with the wider roundtrip_deg.
+		{name: "crs_inverse_beyond_tolerance", exit: 1,
 			mutate: func(t *testing.T, tr diffTree) {
-				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, "48.00000000000", "48.00000010000", 1))
+				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, ",9.00000000000,", ",9.00000001000,", 1))
 			},
-			want: []DiffMismatch{{Domain: "crs", File: "crs/testdata/reference.csv", Case: "32632,9.000000,48.000000", Metric: "roundtrip_deg"}}},
+			want: []DiffMismatch{{Domain: "crs", File: "crs/testdata/reference.csv", Case: "32632,9.000000,48.000000", Metric: "geographic_deg"}}},
+		{name: "crs_inverse_within_tolerance", exit: 0,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, ",9.00000000000,", ",9.00000000010,", 1))
+			}},
+		{name: "crs_inverse_lat_beyond_tolerance", exit: 1,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, "48.00000000000", "48.00000001000", 1))
+			},
+			want: []DiffMismatch{{Domain: "crs", File: "crs/testdata/reference.csv", Case: "32632,9.000000,48.000000", Metric: "geographic_deg"}}},
+		{name: "crs_without_roundtrip_tolerance", exit: 0,
+			mutate: func(t *testing.T, tr diffTree) {
+				writeFiles(t, filepath.Dir(tr.config), filepath.Base(tr.config), strings.Replace(diffConfig, "tolerance crs roundtrip_deg 2e-7 # about 2 cm\n", "", 1))
+			}},
 		{name: "crs_row_not_regenerated", exit: 1,
 			mutate: func(t *testing.T, tr diffTree) {
 				writeTree(t, tr.got, "crs/testdata/reference.csv", strings.SplitAfterN(diffCSV, "\n", 3)[0]+strings.SplitAfterN(diffCSV, "\n", 3)[1])
@@ -738,7 +753,7 @@ func TestDifferentialInputErrors(t *testing.T) {
 			writeTree(t, tr.got, "crs/testdata/reference.csv", strings.Replace(diffCSV, "32632,", "x,", 1))
 		},
 		"missing tolerance": func(t *testing.T, tr diffTree) {
-			writeFiles(t, filepath.Dir(tr.config), filepath.Base(tr.config), strings.Replace(diffConfig, "tolerance crs roundtrip_deg 1e-8 # about a millimetre\n", "", 1))
+			writeFiles(t, filepath.Dir(tr.config), filepath.Base(tr.config), strings.Replace(diffConfig, "tolerance crs geographic_deg 1e-9 # about 0.1 mm\n", "", 1))
 		},
 		"bad config": func(t *testing.T, tr diffTree) {
 			writeFiles(t, filepath.Dir(tr.config), filepath.Base(tr.config), "bogus 1 # x\n")
