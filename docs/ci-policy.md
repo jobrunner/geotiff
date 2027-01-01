@@ -1148,19 +1148,25 @@ to run a reference tool. `go list` lists the files of the current
 `CGO_ENABLED=0` or one with `//go:build ignore`, appear as ignored files:
 `qa imports` parses their imports and applies `deny-import` and
 `deny-cgo` to them whatever their build constraints, and `deny-native`
-covers ignored native files as well. The `allow` lines govern the files
-of the listed build only. An import of a path inside the module that is
+covers ignored native files as well. The `allow` lines and the check
+for unlisted targets apply to the ignored files too, except to a file
+whose constraint is exactly `//go:build ignore`, such as a generator
+that is never part of the package. An import of a path inside the module that is
 not a listed package, such as a directory below `testdata` or one whose
 name starts with `_`, is a finding of its own. An `allow` or
 `deny-import` line that matches no listed package is reported as stale
 but does not fail the gate.
 
-The rules cover the direct imports of the packages of the module. What
-a dependency imports is governed by the review of `go.mod`: a `require`
-change goes through dependency review, and an added or changed
-`replace` directive in any `go.mod`, including that of a nested module,
-is an `exception_added` that needs an approval
-([Exception markers](#exception-markers)). A call that starts a process
+The rules cover the direct imports of the packages of the module, not
+the code of their dependencies. Two ways of changing that code need an
+approval: a file below `vendor/`, which the go command builds instead of
+the module cache once `vendor/modules.txt` exists, is a `build` control
+surface, and an added or changed `replace` directive in any `go.mod`,
+including that of a nested module, is an `exception_added`
+([Exception markers](#exception-markers)). Adding a plain `require`
+line needs no approval; it is covered only by dependency review and by
+the import rules of the module packages that import the new
+dependency. A call that starts a process
 without importing `os/exec`, such as `os.StartProcess`, cannot be
 expressed as an import rule.
 

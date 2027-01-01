@@ -564,6 +564,38 @@ func TestDifferentialFileAdded(t *testing.T) {
 	}
 }
 
+// TestVendorIsBuild checks with the surfaces file of the repository that
+// adding a vendor directory needs an approval: with vendor/modules.txt the
+// go command builds the vendored code, which the import rules of the
+// module packages do not see (docs/ci-policy.md, Architecture rules).
+func TestVendorIsBuild(t *testing.T) {
+	f, err := os.Open("../../.github/policy/surfaces.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	surfaces, err := ParseSurfaces(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := []Change{{'A', "vendor/modules.txt", ""}, {'A', "vendor/x.org/a/a.go", ""}}
+	files := map[string]string{
+		"H:vendor/modules.txt":  "# x.org/a v1.0.0\n## explicit\nx.org/a\n",
+		"H:vendor/x.org/a/a.go": "package a\n\nimport _ \"unsafe\"\n",
+	}
+	got, err := EvaluatePolicy(changes, memRead(files), regularMode, surfaces, "B", "H")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Finding{
+		{Path: "vendor/modules.txt", Kind: "build", Reason: "control_surface_changed", Detail: "build", NeedsAuth: true},
+		{Path: "vendor/x.org/a/a.go", Kind: "build", Reason: "control_surface_changed", Detail: "build", NeedsAuth: true},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+}
+
 // TestGitattributesIsPolicy checks with the surfaces file of the repository
 // that adding or changing a .gitattributes file anywhere needs an approval:
 // export-ignore and export-subst change the tarball that the job

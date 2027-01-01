@@ -7,6 +7,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io"
@@ -40,9 +42,12 @@ type GoPackage struct {
 // IgnoredFile is a Go file that the build constraints of the go list run
 // exclude, such as crs_plan9.go on linux, a file with //go:build cgo
 // under CGO_ENABLED=0 or one with //go:build ignore, and its imports.
+// BuildIgnore marks a file whose constraint is exactly //go:build ignore,
+// a program such as a generator that is never part of the package.
 type IgnoredFile struct {
-	Name    string
-	Imports []string
+	Name        string
+	Imports     []string
+	BuildIgnore bool
 }
 
 // ImportEdge permits the packages matching From to import the packages
@@ -250,16 +255,17 @@ func relPackage(p, module string) (string, bool) {
 //   - import_denied for an import that a deny-import line forbids, also
 //     in an ignored file;
 //   - import_not_allowed for an import of another package of the module
-//     that no allow line permits;
+//     that no allow line permits, also in an ignored file;
 //   - import_target_unlisted for an import of a path inside the module
-//     that is not a listed package, such as a directory below testdata;
+//     that is not a listed package, such as a directory below testdata,
+//     also in an ignored file;
 //   - stale_rule, last and not blocking, for an allow line whose from or
 //     to pattern and a deny-import line whose pattern matches no listed
 //     package.
 //
-// The allow lines govern the imports of the files a build includes; the
-// deny lines, deny-cgo and deny-native apply to every non-test file
-// regardless of build constraints. Packages outside the module are
+// The rules apply to every non-test file regardless of build
+// constraints, except that allow and import_target_unlisted skip the
+// files with //go:build ignore. Packages outside the module are
 // skipped; parseGoList rejects them. Path is the module-relative package,
 // empty for stale_rule, and Detail the import, module-relative when it is
 // internal, followed by " in <file>" for an ignored file, the file, or
@@ -302,31 +308,32 @@ func EvaluateImports(pkgs []GoPackage, cfg ImportRules) []Finding {
 		denied := func(imp string) bool {
 			return slices.ContainsFunc(cfg.Deny, func(d ImportDeny) bool { return d.denies(from, imp) })
 		}
-		for _, imp := range p.Imports {
+		check := func(imp, suffix string, graph bool) {
 			to, internal := relPackage(imp, cfg.Module)
 			detail := imp
 			if internal {
 				detail = to
 			}
+			detail += suffix
 			if denied(imp) {
 				f("import_denied", detail)
 			}
-			if internal && !slices.ContainsFunc(cfg.Allow, func(e ImportEdge) bool { return matchPackage(e.From, from) && matchPackage(e.To, to) }) {
+			if !internal || !graph {
+				return
+			}
+			if !slices.ContainsFunc(cfg.Allow, func(e ImportEdge) bool { return matchPackage(e.From, from) && matchPackage(e.To, to) }) {
 				f("import_not_allowed", detail)
 			}
-			if internal && !listed[to] {
+			if !listed[to] {
 				f("import_target_unlisted", detail)
 			}
 		}
+		for _, imp := range p.Imports {
+			check(imp, "", true)
+		}
 		for _, ig := range p.Ignored {
 			for _, imp := range ig.Imports {
-				if denied(imp) {
-					detail := imp
-					if to, internal := relPackage(imp, cfg.Module); internal {
-						detail = to
-					}
-					f("import_denied", detail+" in "+ig.Name)
-				}
+				check(imp, " in "+ig.Name, !ig.BuildIgnore)
 			}
 		}
 	}
@@ -365,7 +372,7 @@ type goListPackage struct {
 	Dir               string
 	ImportPath        string
 	ForTest           string
-	Module            *struct{ Path string }
+	Module            *struct{ Path, Dir string }
 	Imports           []string
 	CgoFiles          []string
 	IgnoredGoFiles    []string
@@ -409,11 +416,11 @@ func ignoredFiles(p goListPackage) ([]IgnoredFile, []string, error) {
 		if !filepath.IsAbs(p.Dir) {
 			return nil, nil, fmt.Errorf("package %s: ignored file %s without an absolute Dir", p.ImportPath, name)
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(p.Dir, name), nil, parser.ImportsOnly)
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(p.Dir, name), nil, parser.ImportsOnly|parser.ParseComments)
 		if err != nil {
 			return nil, nil, fmt.Errorf("package %s: ignored file: %w", p.ImportPath, err)
 		}
-		ig := IgnoredFile{Name: name}
+		ig := IgnoredFile{Name: name, BuildIgnore: buildIgnore(file)}
 		for _, spec := range file.Imports {
 			imp, err := strconv.Unquote(spec.Path.Value)
 			if err != nil {
@@ -431,15 +438,45 @@ func ignoredFiles(p goListPackage) ([]IgnoredFile, []string, error) {
 	return out, native, nil
 }
 
+// buildIgnore reports whether the build constraint of file, a
+// //go:build line before the package clause, is exactly the tag ignore.
+func buildIgnore(file *ast.File) bool {
+	for _, g := range file.Comments {
+		if g.Pos() >= file.Package {
+			break
+		}
+		for _, c := range g.List {
+			if !constraint.IsGoBuild(c.Text) {
+				continue
+			}
+			expr, err := constraint.Parse(c.Text)
+			if err != nil {
+				return false
+			}
+			tag, ok := expr.(*constraint.TagExpr)
+			return ok && tag.Tag == "ignore"
+		}
+	}
+	return false
+}
+
+// insideDir reports whether the absolute path p is dir or lies below it.
+func insideDir(dir, p string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
 // parseGoList reads the concatenated JSON objects of go list -json. A
 // package that go list could not load, a test variant, a package outside
 // module and an empty list are errors, so that a failed go list never
-// passes. The ignored Go files are read from the directory of the
-// package (ignoredFiles). A package listed more than once, as when the
+// passes. A package with a Dir needs the Dir of its module, the same
+// absolute path for every package, and its Dir must lie inside it; the
+// ignored Go files are read from there (ignoredFiles). A package listed more than once, as when the
 // lists of several GOOS values are concatenated, is merged: its imports,
 // cgo files, ignored files and native files are the union of all entries.
 func parseGoList(r io.Reader, module string) ([]GoPackage, error) {
 	byPath := map[string]*GoPackage{}
+	root := ""
 	dec := json.NewDecoder(r)
 	for {
 		var p goListPackage
@@ -464,6 +501,17 @@ func parseGoList(r io.Reader, module string) ([]GoPackage, error) {
 		}
 		if _, ok := relPackage(p.ImportPath, module); !ok {
 			return nil, fmt.Errorf("go list output: package %s is outside module %s", p.ImportPath, module)
+		}
+		if p.Dir != "" {
+			switch {
+			case p.Module == nil || !filepath.IsAbs(p.Module.Dir):
+				return nil, fmt.Errorf("go list output: package %s has a Dir but no absolute module Dir", p.ImportPath)
+			case root != "" && filepath.Clean(p.Module.Dir) != root:
+				return nil, fmt.Errorf("go list output: package %s is in module directory %s, not %s", p.ImportPath, p.Module.Dir, root)
+			case !filepath.IsAbs(p.Dir) || !insideDir(filepath.Clean(p.Module.Dir), filepath.Clean(p.Dir)):
+				return nil, fmt.Errorf("go list output: directory %s of package %s is outside the module directory %s", p.Dir, p.ImportPath, p.Module.Dir)
+			}
+			root = filepath.Clean(p.Module.Dir)
 		}
 		g, ok := byPath[p.ImportPath]
 		if !ok {

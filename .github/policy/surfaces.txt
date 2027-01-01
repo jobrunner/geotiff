@@ -30,6 +30,7 @@ script    scripts/**
 build     Makefile
 build     go.work
 build     go.work.sum
+build     vendor/** # vendored code, which the go command builds instead of the module cache
 lint      .golangci.*
 lint      .commitlintrc.yml
 fixtures  testdata/**
