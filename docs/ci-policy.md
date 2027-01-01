@@ -871,7 +871,13 @@ the contents only.
   a skipped or missing test, a run that was cut short or did not build,
   and an extended corpus whose seed differs from that of the run are
   infrastructure errors, never a pass. The step runs also after a failed
-  earlier step.
+  earlier step. `qa` is built before any step that reads a workflow input
+  or the corpora, the validation of the seed included. When a step before
+  the tests failed, the tests did not run, and the step writes a report
+  with the status `error` and the category `infrastructure` whose item
+  names the id of the first failed step: through
+  `qa differential -mode external -not-run <step>`, or in the shell when
+  `qa` itself was not built. Such a report carries no data of the run.
 - Findings of scheduled runs that may show how a hostile input breaks the
   library are never public (G5, as for [Fuzzing](#fuzzing)): a panic, the
   timeout of `go test`, any other failed test and an error of the library
@@ -905,6 +911,10 @@ the contents only.
   fingerprint as `scripts/fuzz-run.sh` does. The files are removed before
   the encryption, and the plain artifact is uploaded only after the step
   succeeded, so a failed encryption loses them but never publishes them.
+  When there are no test events, no copied inputs and no private output,
+  as after a failure before the tests, there is nothing to seal and the
+  step does nothing; as soon as one of them exists, a failure to seal
+  fails the step.
 - Every step has a time limit of its own, and the limits add up to 109
   minutes, below the 120 of the job: the setup up to 10 minutes, the
   fetch and the generation 10 each, the tests 35 with `go test -timeout

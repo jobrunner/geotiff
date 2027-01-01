@@ -418,6 +418,14 @@ func copyInput(root, rel, dst string) error {
 	return os.WriteFile(dst, data, 0o600) //nolint:gosec // G703: dst is -copy-inputs joined with a local path that inputPath checked
 }
 
+// externalReproduce returns the command that repeats a run of the
+// external corpus and the extended corpus with seed.
+func externalReproduce(seed string) string {
+	return "sh testdata/fetch.sh && python3 -I testdata/gen.py --extended --seed " + seed + " --out .extended && " +
+		"GEOTIFF_REQUIRE_EXTERNAL=1 GEOTIFF_EXTENDED_DIR=\"$PWD/.extended\" go test -count=1 -run '^(TestExternalCorpus|TestExtendedCorpus)$' . " +
+		"(in the reference environment, see CONTRIBUTING.md, External corpus)"
+}
+
 // runDifferentialExternal evaluates a run of the external corpus and the
 // extended corpus (qa differential -mode external).
 func runDifferentialExternal(rep *gateReport, o externalOptions) error {
@@ -434,9 +442,7 @@ func runDifferentialExternal(rep *gateReport, o externalOptions) error {
 	if err != nil {
 		return fmt.Errorf("differential: -seed %q is not a decimal seed", o.seed)
 	}
-	rep.rep.Reproduce = fmt.Sprintf("sh testdata/fetch.sh && python3 -I testdata/gen.py --extended --seed %d --out .extended && "+
-		"GEOTIFF_REQUIRE_EXTERNAL=1 GEOTIFF_EXTENDED_DIR=\"$PWD/.extended\" go test -count=1 -run '^(TestExternalCorpus|TestExtendedCorpus)$' . "+
-		"(in the reference environment, see CONTRIBUTING.md, External corpus)", seed)
+	rep.rep.Reproduce = externalReproduce(strconv.FormatUint(seed, 10))
 	expected, err := readReferenceEnv(o.expectEnv)
 	if err != nil {
 		return err

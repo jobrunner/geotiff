@@ -835,6 +835,24 @@ func diffReason(m DiffMismatch) string {
 	}
 }
 
+// stepIDRE matches the id of a workflow step.
+var stepIDRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+
+// differentialNotRun reports a run of differential.yml in which the step
+// step failed before the tests ran (-not-run): an error with the category
+// infrastructure that names the step, so that every run leaves a gate
+// report. It takes no other input, since the run produced none; the
+// reproduce command names the seed only as a placeholder.
+func differentialNotRun(step string, inputs ...string) error {
+	if !stepIDRE.MatchString(step) {
+		return fmt.Errorf("differential: -not-run %q is not the id of a workflow step", step)
+	}
+	if slices.ContainsFunc(inputs, func(s string) bool { return s != "" }) {
+		return errors.New("differential: -not-run takes no other input of -mode external")
+	}
+	return fmt.Errorf("differential: the tests did not run: the step %s failed before them", step)
+}
+
 // runDifferential compares the committed references with a regeneration
 // (CI-004).
 func runDifferential(args []string) (err error) {
@@ -855,6 +873,7 @@ func runDifferential(args []string) (err error) {
 	copyInputs := fs.String("copy-inputs", "", "external: directory to copy the input file of every deviation into")
 	privateDir := fs.String("private-dir", "", "external: directory for the details and inputs of findings that must stay private (G5)")
 	plainOK := fs.String("plain-ok", "", "external: file written only when the run has no finding that must stay private")
+	notRun := fs.String("not-run", "", "external: the id of the workflow step that failed before the tests ran; only writes an error report that names it")
 	if err := rep.parse(fs, args); err != nil {
 		return err
 	}
@@ -864,13 +883,17 @@ func runDifferential(args []string) (err error) {
 	}
 	switch *mode {
 	case "regenerate":
-		if *events != "" || *extended != "" || *seed != "" || *copyInputs != "" || *privateDir != "" || *plainOK != "" {
-			return errors.New("differential: -events, -extended, -seed, -copy-inputs, -private-dir and -plain-ok need -mode external")
+		if *events != "" || *extended != "" || *seed != "" || *copyInputs != "" || *privateDir != "" || *plainOK != "" || *notRun != "" {
+			return errors.New("differential: -events, -extended, -seed, -copy-inputs, -private-dir, -plain-ok and -not-run need -mode external")
 		}
 	case "external":
 		rep.rep.Mode = "external"
 		if *got != "" || *config != "" {
 			return errors.New("differential: -got and -config do not apply to -mode external")
+		}
+		if *notRun != "" {
+			rep.rep.Reproduce = externalReproduce("<seed>")
+			return differentialNotRun(*notRun, *want, *events, *extended, *seed, *versionsPath, *expectEnv, *copyInputs, *privateDir, *plainOK)
 		}
 		return runDifferentialExternal(rep, externalOptions{want: *want, events: *events, extended: *extended, seed: *seed,
 			versions: *versionsPath, expectEnv: *expectEnv, copyInputs: *copyInputs, privateDir: *privateDir, plainOK: *plainOK})
