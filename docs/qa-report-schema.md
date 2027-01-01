@@ -223,20 +223,22 @@ job, and `breaking` runs inside `scripts/apicheck.sh`.
 | `mergegate` | `merge-gate.yml` | `evaluate` |
 | `ruleset` | `policy-drift.yml` | `drift` |
 | `fuzz` | `ci.yml`, `fuzz.yml` | `fuzz-run`, `fuzz` |
+| `differential` | `ci.yml` | `differential` |
 
 In `policy.yml` and `merge-gate.yml` the upload is the last step of the
 job and runs only when the job evaluated a head commit, so that a failed
 upload cannot change the check run. In the jobs `select`, `pr`, `ratchet`,
-`drift`, `fuzz-run` and `fuzz` it is the last step as well; in `coverage` and `bench` it
+`drift`, `fuzz-run`, `fuzz` and `differential` it is the last step as well; in `coverage` and `bench` it
 comes just before the gate file tripwire, which stays last.
 
 `qa report check` searches a directory tree for files named
 `report-<gate>.json`, validates each one and fails with status 1 when an
 expected report is missing or a report is invalid. Without `-expect` it
-expects the nine gates of the table. Which reports exist depends on the
+expects the ten gates of the table. Which reports exist depends on the
 context, so a caller passes the gates of the runs it checks: the runs of a
-pull request produce `coverage`, `bench`, `select`, `policy`, `fuzz` and
-`mergegate`, and `mutdiff` when the selection names a package;
+pull request produce `coverage`, `bench`, `select`, `policy`, `fuzz`,
+`differential` and `mergegate`, and `mutdiff` when the selection names a
+package;
 `mutation` comes only from the ratchet job after a full mutation run on
 `main`, and `ruleset` only from the scheduled or manual drift check.
 The scheduled and manual fuzz runs produce `fuzz` as well.
@@ -262,6 +264,7 @@ Besides the reports, CI keeps the raw data as artifacts:
 | `mutation-selection` | `selection.json` of the job `select`. |
 | `mutation-pr-<package>`, `mutation-<package>` | The gremlins reports and logs, and `mutation-<package>.meta.json` with `package`, `commit_sha`, `gremlins_version`, `config_sha256`, `complete` and `category` of the measurement. The reports of full runs are kept for 90 days, since the ratchet of later runs reads them. |
 | `policy-report` | The policy report with all findings. |
+| `differential-regen` | Only after a failed job `differential`: the output of `scripts/regen.sh` with `versions.json`, and `report-differential.json`. Kept for 7 days. |
 | `fuzz-crash-<package>-<target>` | Only after a failed fuzz job: `crash.cms`, the new failing inputs, the output of `go test -fuzz` and a manifest that maps the identifiers of the gate report to paths and SHA-256, encrypted to `.github/quality/fuzz-recipient.pem` (`docs/ci-policy.md`, Fuzzing). Kept for 7 days. No fuzz job uploads its log or a reproducer in plain text. |
 
 ## Example

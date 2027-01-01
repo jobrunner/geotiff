@@ -46,7 +46,11 @@ must be new or empty, in the same layout as the repository, together with
 committed files and explain every changed reference value in the pull
 request. Two runs in the same environment produce identical output. Changing
 the environment requires a pull request of its own that regenerates the
-fixtures.
+fixtures. The CI job `differential` repeats the regeneration for every pull
+request and fails when a committed fixture differs from it, or when a new
+fixture is neither written by a generator nor listed in
+`.github/quality/differential.txt` (`docs/ci-policy.md`, Differential
+testing).
 
 ## Staged checks
 
