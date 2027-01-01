@@ -1258,7 +1258,7 @@ func TestDifferentialExternalWorkflow(t *testing.T) {
 		`python3 -I testdata/gen.py --extended --seed "$SEED" --out "$RUNNER_TEMP/extended"`,
 		`GEOTIFF_REQUIRE_EXTERNAL: "1"`,
 		`GEOTIFF_EXTENDED_DIR: ${{ steps.paths.outputs.temp }}/extended`,
-		`go test -count=1 -json -timeout 45m -run '^(TestExternalCorpus|TestExtendedCorpus)$' . > "$RUNNER_TEMP/external/events.json"`,
+		`go test -count=1 -json -timeout 30m -run '^(TestExternalCorpus|TestExtendedCorpus)$' . > "$RUNNER_TEMP/external/events.json"`,
 		`"$RUNNER_TEMP/qa" differential -mode external -want "$PWD"`,
 		`-events "$RUNNER_TEMP/external/events.json"`,
 		`-extended "$RUNNER_TEMP/extended" -seed "$SEED"`,
@@ -1272,7 +1272,7 @@ func TestDifferentialExternalWorkflow(t *testing.T) {
 			t.Errorf("differential.yml lacks %q", strings.TrimSpace(want))
 		}
 	}
-	for _, bad := range []string{"secrets.", ": write", "pull_request", "options:", " credentials:"} {
+	for _, bad := range []string{"secrets.", ": write", "pull_request", "options:", " credentials:", "FUZZ_RECIPIENT_SHA256"} {
 		if strings.Contains(text, bad) {
 			t.Errorf("differential.yml contains %q", bad)
 		}
@@ -1281,6 +1281,30 @@ func TestDifferentialExternalWorkflow(t *testing.T) {
 		t.Errorf("differential.yml names inputs.seed %d times; it may reach the shell only through env", n)
 	}
 	steps := jobSteps(t, "differential.yml", "external")
+	// Every step has a limit, and the limits stay below that of the job,
+	// so the seal and upload steps run even after a slow step; the test
+	// step leaves go test room to report its own timeout.
+	stepRE := regexp.MustCompile(`(?m)^        timeout-minutes: ([0-9]+)$`)
+	jobRE := regexp.MustCompile(`(?m)^    timeout-minutes: ([0-9]+)$`)
+	sum := 0
+	for _, s := range steps {
+		st := strings.Join(s, "\n")
+		m := stepRE.FindStringSubmatch(st)
+		if m == nil {
+			t.Errorf("differential.yml: a step has no timeout-minutes:\n%s", st)
+			continue
+		}
+		n, _ := strconv.Atoi(m[1])
+		sum += n
+		if strings.Contains(st, "go test -count=1 -json -timeout 30m") && n < 35 {
+			t.Errorf("differential.yml: the test step has %d minutes, go test 30", n)
+		}
+	}
+	if m := jobRE.FindStringSubmatch(text); m == nil {
+		t.Error("differential.yml: the job has no timeout-minutes")
+	} else if job, _ := strconv.Atoi(m[1]); sum >= job {
+		t.Errorf("differential.yml: the step limits add up to %d minutes, not below the %d of the job", sum, job)
+	}
 	var evaluate, upload, seal, sealed string
 	for _, s := range steps {
 		st := strings.Join(s, "\n") + "\n"

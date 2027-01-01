@@ -55,7 +55,12 @@ jobs:
   external:
     name: external corpus
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Time budget: every step has a limit of its own, and the limits add up
+    # to 109 minutes, below the 120 of the job, so a slow step fails the
+    # step and the seal and upload steps still run; a job timeout would
+    # skip them. The tests have 35 minutes, go test 30 of them, then the
+    # evaluation, the seal step and the uploads 5 minutes each.
+    timeout-minutes: 120
     permissions:
       contents: read
     container:
@@ -69,6 +74,7 @@ jobs:
       # The container path of the runner's temporary directory; the
       # context value runner.temp names the host path in a job container.
       - name: Paths
+        timeout-minutes: 1
         id: paths
         run: |
           set -euo pipefail
@@ -78,6 +84,7 @@ jobs:
       # The seed of a manual run, or the run id. The input reaches the
       # shell only through env and must be a decimal number.
       - name: Seed
+        timeout-minutes: 1
         id: seed
         env:
           INPUT_SEED: ${{ inputs.seed }}
@@ -95,17 +102,20 @@ jobs:
       # The image has no git, so the checkout downloads the tree of the
       # commit through the REST API.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
 
       # Packages, pylerc and the CCITT archives, each verified by its
       # pinned version or checksum, as in the job differential of ci.yml.
       - name: Set up the reference environment
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           bash scripts/reference-env-setup.sh
 
       - name: Set up Go
+        timeout-minutes: 5
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -114,22 +124,26 @@ jobs:
 
       # Build the evaluator before the tests run.
       - name: Build qa
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           go -C tools/qa build -o "$RUNNER_TEMP/qa" .
 
       - name: Record the tool versions
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           bash scripts/reference-versions.sh "$RUNNER_TEMP/external/versions.json"
 
       # Every file is checked against testdata/external.sha256.
       - name: Fetch the external corpus
+        timeout-minutes: 10
         run: |
           set -euo pipefail
           sh testdata/fetch.sh
 
       - name: Generate the extended corpus
+        timeout-minutes: 10
         env:
           SEED: ${{ steps.seed.outputs.seed }}
         run: |
@@ -137,13 +151,14 @@ jobs:
           python3 -I testdata/gen.py --extended --seed "$SEED" --out "$RUNNER_TEMP/extended"
 
       - name: Test the library against the references
+        timeout-minutes: 35
         env:
           GEOTIFF_REQUIRE_EXTERNAL: "1"
           GEOTIFF_EXTENDED_DIR: ${{ steps.paths.outputs.temp }}/extended
         run: |
           set -euo pipefail
           status=0
-          go test -count=1 -json -timeout 45m -run '^(TestExternalCorpus|TestExtendedCorpus)$' . > "$RUNNER_TEMP/external/events.json" || status=$?
+          go test -count=1 -json -timeout 30m -run '^(TestExternalCorpus|TestExtendedCorpus)$' . > "$RUNNER_TEMP/external/events.json" || status=$?
           echo "go test exited with status $status"
           exit "$status"
 
@@ -151,6 +166,7 @@ jobs:
       # extended corpus are an infrastructure error (exit status 2), never
       # a pass.
       - name: Evaluate the run
+        timeout-minutes: 5
         if: ${{ !cancelled() }}
         env:
           SEED: ${{ steps.seed.outputs.seed }}
@@ -173,6 +189,7 @@ jobs:
       # bundles. The removal comes first, so a failed encryption loses
       # them but never publishes them.
       - name: Seal the output that must stay private
+        timeout-minutes: 5
         id: seal
         if: failure()
         run: |
@@ -193,6 +210,7 @@ jobs:
       # manifest and the report), the tool versions, the input files of
       # the reference mismatches and the expected and actual values.
       - name: Upload the deviations
+        timeout-minutes: 5
         if: failure() && steps.seal.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -205,6 +223,7 @@ jobs:
           retention-days: 7
 
       - name: Upload the sealed output
+        timeout-minutes: 5
         if: failure() && steps.seal.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -216,6 +235,7 @@ jobs:
       # The gate report (docs/qa-report-schema.md), uploaded last, also when
       # an earlier step failed.
       - name: Upload the gate report
+        timeout-minutes: 5
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

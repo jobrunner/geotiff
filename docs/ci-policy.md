@@ -882,7 +882,12 @@ the contents only.
   and the report has the category `security`. Even the name of a public
   corpus file is left out, since it tells which hostile input breaks the
   library. `qa` writes the details to `findings.json` in a private
-  directory and copies the inputs there.
+  directory and copies the inputs there. Crash text (`panic:`, `fatal
+  error:`, `test timed out`) anywhere in the test events is such a
+  finding, also after a deviation line. An `outcome_changed` finding is
+  public by design, also when a file becomes `unsupported` and the log
+  shows the graceful error text of the library: an error the library
+  returns is no crash, and the outcome list must stay reviewable.
 - `qa` writes the file `plain-ok` only when every finding is a wrong value
   against GDAL or an infrastructure finding, and never after an
   evaluation error. Without it, the step "Seal the output that must stay
@@ -893,6 +898,14 @@ the contents only.
   fingerprint as `scripts/fuzz-run.sh` does. The files are removed before
   the encryption, and the plain artifact is uploaded only after the step
   succeeded, so a failed encryption loses them but never publishes them.
+- Every step has a time limit of its own, and the limits add up to 109
+  minutes, below the 120 of the job: the setup up to 10 minutes, the
+  fetch and the generation 10 each, the tests 35 with `go test -timeout
+  30m`, the evaluation, the seal step and each upload 5. A slow step
+  thus fails only itself, and the seal and upload steps still run, which
+  a job timeout would skip. Within the tests, opening a file and decoding
+  a file GDAL reports errors for are bounded per file by 2 minutes; a
+  longer run is a private `library_error`.
 - After a failure, the artifact `differential-external`, kept for 7 days,
   holds `versions.json`, the manifest of the extended corpus with the
   seed and the expected values, the report and, with `plain-ok`, the test
