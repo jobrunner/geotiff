@@ -45,9 +45,14 @@ func loadReference(t *testing.T) []refPoint {
 const metresPerDegree = 111320.0
 
 // TestReferencePROJ compares forward results with PROJ 9.8 (see
-// testdata/gen.sh) and checks the inverse round trip.
+// testdata/gen.sh) and checks the inverse round trip. A projected result
+// may deviate by the tolerance "crs projected_m" of differentialFile, a
+// geographic one, and every inverse result, by "crs geographic_deg"; a
+// longitude difference counts with the cosine of the latitude.
 func TestReferencePROJ(t *testing.T) {
 	pts := loadReference(t)
+	projM := differentialTolerance(t, "crs", "projected_m")
+	geoDeg := differentialTolerance(t, "crs", "geographic_deg")
 	seen := map[int]bool{}
 	maxErr := map[int]float64{}
 	maxInvErr := map[int]float64{}
@@ -63,13 +68,15 @@ func TestReferencePROJ(t *testing.T) {
 			continue
 		}
 		var d float64
+		tol := projM
 		if pr.IsGeographic() {
 			d = math.Hypot((x-p.x)*math.Cos(p.lat*deg2rad), y-p.y) * metresPerDegree
+			tol = geoDeg * metresPerDegree
 		} else {
 			d = math.Hypot(x-p.x, y-p.y)
 		}
 		maxErr[p.code] = math.Max(maxErr[p.code], d)
-		if d > 1e-3 {
+		if d > tol {
 			t.Errorf("EPSG:%d (%v, %v): got (%.4f, %.4f), PROJ (%.4f, %.4f), diff %.2g m",
 				p.code, p.lon, p.lat, x, y, p.x, p.y, d)
 		}
@@ -81,7 +88,7 @@ func TestReferencePROJ(t *testing.T) {
 		}
 		dl := math.Hypot(wrapDeg(lon-p.ilon)*math.Cos(p.lat*deg2rad), lat-p.ilat) * metresPerDegree
 		maxInvErr[p.code] = math.Max(maxInvErr[p.code], dl)
-		if dl > 1e-3 {
+		if dl > geoDeg*metresPerDegree {
 			t.Errorf("EPSG:%d inverse (%v, %v): got (%.10f, %.10f), PROJ (%v, %v), diff %.2g m",
 				p.code, p.x, p.y, lon, lat, p.ilon, p.ilat, dl)
 		}
@@ -104,6 +111,7 @@ func wrapDeg(d float64) float64 { return math.Remainder(d, 360) }
 // each CRS's reference area (taken from the reference points).
 func TestRoundTrip(t *testing.T) {
 	pts := loadReference(t)
+	roundTripDeg := differentialTolerance(t, "crs", "roundtrip_deg")
 	type box struct{ w, s, e, n float64 }
 	boxes := map[int]*box{}
 	for _, p := range pts {
@@ -135,10 +143,15 @@ func TestRoundTrip(t *testing.T) {
 				// exactly as in PROJ: the 2D pipeline discards the
 				// ellipsoidal height in both directions (and the rotation
 				// inverse uses the transposed small-angle matrix). The
-				// resulting error is below 2 cm; without a shift 1e-9 deg.
-				tol := 1e-9
+				// resulting error is below 2 cm, the tolerance "crs
+				// roundtrip_deg" of differentialFile. Without a shift the
+				// round trip is exact up to floating point rounding, which
+				// stays below 1e-9 deg; that bound compares the package with
+				// itself, not with a reference, and is not a tolerance of
+				// differentialFile.
+				tol := math.Min(1e-9, roundTripDeg)
 				if s := datumOf(pr); s != nil && s.active {
-					tol = 2e-7
+					tol = roundTripDeg
 				}
 				if math.Abs(wrapDeg(lon2-lon)) > tol || math.Abs(lat2-lat) > tol {
 					t.Errorf("EPSG:%d round trip (%v, %v) -> (%v, %v) -> (%.12f, %.12f)",

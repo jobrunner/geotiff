@@ -187,7 +187,7 @@ func TestGDALConformance(t *testing.T) {
 			r := readAll(t, ds)
 			got := bandSequential(widenForENVI(r, c.Type), false)
 			if c.Ref != "" {
-				compareLossy(t, got, filepath.Join("testdata/gdal", c.Ref))
+				compareLossy(t, got, filepath.Join("testdata/gdal", c.Ref), lossyDomain(t, c.File))
 				return
 			}
 			sum := sha256.Sum256(got)
@@ -205,11 +205,28 @@ func TestGDALConformance(t *testing.T) {
 	}
 }
 
+// lossyDomain returns the domain of the tolerance in differentialFile
+// that applies to the lossy case file: jpeg or webp, taken from its name.
+func lossyDomain(t *testing.T, file string) string {
+	t.Helper()
+	switch {
+	case strings.Contains(file, "_jpeg"):
+		return "jpeg"
+	case strings.Contains(file, "_webp"):
+		return "webp"
+	}
+	t.Fatalf("%s: lossy case of unknown codec", file)
+	return ""
+}
+
 // compareLossy compares lossy decoded 8-bit data against GDAL's decoding.
 // libjpeg/libwebp and the Go decoders use different IDCT and upsampling
-// implementations, so small differences are expected.
-func compareLossy(t *testing.T, got []byte, refPath string) {
+// implementations, so small differences are expected. The largest
+// difference of a sample is the tolerance "<domain> max_sample_delta" of
+// differentialFile.
+func compareLossy(t *testing.T, got []byte, refPath, domain string) {
 	t.Helper()
+	maxDelta := differentialTolerance(t, domain, "max_sample_delta")
 	want, err := os.ReadFile(refPath)
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +242,8 @@ func compareLossy(t *testing.T, got []byte, refPath string) {
 	}
 	mean := sum / float64(len(got))
 	t.Logf("mean abs diff %.3f, max %v", mean, maxDiff)
-	if mean > 0.1 || maxDiff > 4 {
-		t.Fatalf("lossy decode differs too much from GDAL: mean %.3f max %v", mean, maxDiff)
+	if mean > 0.1 || maxDiff > maxDelta {
+		t.Fatalf("lossy decode differs too much from GDAL: mean %.3f (limit 0.1) max %v (%s max_sample_delta %v)",
+			mean, maxDiff, domain, maxDelta)
 	}
 }
