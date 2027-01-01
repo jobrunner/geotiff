@@ -2,13 +2,11 @@ package geotiff
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"math"
 	"math/big"
 	"os"
 	"testing"
-	"time"
 )
 
 // windowFuzzBudget is the operation budget of the datasets FuzzWindow
@@ -72,8 +70,8 @@ func FuzzWindow(f *testing.F) {
 				bands = append(bands, b)
 			}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		ctx, done := fuzzContext(t)
+		defer done()
 		var r *Raster
 		var err error
 		bw, bh := ds.Width(), ds.Height()

@@ -2,12 +2,10 @@ package geotiff
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"os"
 	"runtime/metrics"
 	"testing"
-	"time"
 )
 
 // heapAllocs returns the bytes allocated on the heap so far.
@@ -48,8 +46,8 @@ func FuzzBudget(f *testing.F) {
 		maxBlock := int64(1) << (10 + blockExp%11)
 		maxOp := int64(1) << (10 + opExp%12)
 		blockCap := min(maxBlock, maxOp)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		ctx, done := fuzzContext(t)
+		defer done()
 		ds, err := Open(ctx, bytes.NewReader(data), int64(len(data)), WithCache(NewCache(1<<20)),
 			WithMaxBlockBytes(maxBlock), WithMaxOperationBytes(maxOp))
 		if err != nil {

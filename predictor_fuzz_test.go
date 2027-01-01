@@ -2,10 +2,8 @@ package geotiff
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"testing"
-	"time"
 )
 
 // predictorSampleFormats are the SampleFormat values FuzzPredictor picks
@@ -141,8 +139,8 @@ func FuzzPredictor(f *testing.F) {
 		}
 		file := predictorTIFF(bo, width, height, samples, int(bits)%65,
 			predictorSampleFormats[int(sf)%len(predictorSampleFormats)], uint16(pred%4), planar, strips)
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
+		ctx, done := fuzzContext(t)
+		defer done()
 		ds, err := Open(ctx, bytes.NewReader(file), int64(len(file)), WithCache(NewCache(1<<20)), WithMaxOperationBytes(1<<20))
 		if err != nil {
 			return

@@ -3,7 +3,6 @@ package source
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -162,6 +161,15 @@ func requestRange(s string) (a, b int64, ok bool) {
 	return a, b, err1 == nil && err2 == nil && a >= 0 && b >= a
 }
 
+const (
+	// fuzzInputTimeout is the deadline of the reads of one fuzz input; an
+	// input whose reads are still running when it expires fails.
+	fuzzInputTimeout = 5 * time.Second
+	// fuzzWatchdog ends the test process when one input runs that long
+	// (see fuzzWatchdog in the root package).
+	fuzzWatchdog = 20 * time.Second
+)
+
 // FuzzRangeReader runs the HTTP range reader against an httptest server
 // whose answers follow a fuzzed script: correct ranges, the whole file,
 // arbitrary Content-Range headers, short and long bodies, error statuses,
@@ -207,8 +215,18 @@ func FuzzRangeReader(f *testing.F) {
 		if smallCache {
 			opt.CacheSize = int64(opt.BlockSize)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), fuzzInputTimeout)
 		defer cancel()
+		// End the test process with a panic when a read hangs despite its
+		// context, also in a go test run of the committed inputs.
+		wd := time.AfterFunc(fuzzWatchdog, func() { panic(fmt.Sprintf("fuzz input exceeded %v", fuzzWatchdog)) })
+		defer wd.Stop()
+		defer func() {
+			// Runs before cancel: an expired deadline is a hang.
+			if ctx.Err() != nil {
+				t.Fatalf("reads did not finish within %v", fuzzInputTimeout)
+			}
+		}()
 		h, err := NewHTTP(ctx, srv.URL, opt)
 		if err != nil {
 			return
@@ -227,9 +245,6 @@ func FuzzRangeReader(f *testing.F) {
 			}()
 		}
 		wg.Wait()
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			t.Fatal("reads did not finish in time")
-		}
 		for i := range offs {
 			n, p := counts[i], bufs[i]
 			if n < 0 || n > len(p) {
