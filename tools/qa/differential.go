@@ -115,6 +115,8 @@ var generatorSources = []string{
 	"internal/ccitt/testdata/gen.sh",
 	"lerc/testdata/README.md",
 	"lerc/testdata/gen.py",
+	"testdata/external.expected",
+	"testdata/external.sha256",
 	"testdata/fetch.sh",
 	"testdata/gen.py",
 	"testdata/requirements.txt",
@@ -302,18 +304,11 @@ func readVersions(p string) (map[string]string, error) {
 // tolerance.
 func EvaluateDifferential(want, got string, cfg DifferentialConfig, versions, expected map[string]string) (DiffResult, error) {
 	var res DiffResult
-	for _, tool := range referenceTools {
-		e, ok := expected[tool]
-		if !ok {
-			return res, fmt.Errorf("reference environment names no version of %s", tool)
-		}
-		switch g, ok := versions[tool]; {
-		case !ok:
-			res.Infrastructure = append(res.Infrastructure, fmt.Sprintf("%s not recorded in %s, want %s", tool, versionsFile, e))
-		case g != e:
-			res.Infrastructure = append(res.Infrastructure, fmt.Sprintf("%s %s, want %s", tool, g, e))
-		}
+	problems, err := versionProblems(versions, expected)
+	if err != nil {
+		return res, err
 	}
+	res.Infrastructure = problems
 	for _, d := range []string{want, got} {
 		if st, err := os.Stat(d); err != nil || !st.IsDir() {
 			return res, fmt.Errorf("%s is not a directory", d)
@@ -851,14 +846,36 @@ func runDifferential(args []string) (err error) {
 	want := fs.String("want", "", "repository checkout with the committed references (required)")
 	got := fs.String("got", "", "output directory of scripts/regen.sh (required)")
 	config := fs.String("config", "", "tolerances and unreferenced fixtures, .github/quality/differential.txt (required)")
-	versionsPath := fs.String("versions", "", "versions.json written by scripts/regen.sh (required)")
+	versionsPath := fs.String("versions", "", "versions.json written by scripts/regen.sh or scripts/reference-versions.sh (required)")
 	expectEnv := fs.String("expect-env", "", "reference environment, .github/quality/reference-env.txt (required)")
+	mode := fs.String("mode", "regenerate", "regenerate: compare the committed references with a regeneration; external: evaluate a run of the external and the extended corpus")
+	events := fs.String("events", "", "external: go test -json output of TestExternalCorpus and TestExtendedCorpus (required)")
+	extended := fs.String("extended", "", "external: the extended corpus of testdata/gen.py --extended (required)")
+	seed := fs.String("seed", "", "external: the seed of the extended corpus (required)")
+	copyInputs := fs.String("copy-inputs", "", "external: directory to copy the input file of every deviation into")
+	privateDir := fs.String("private-dir", "", "external: directory for the details and inputs of findings that must stay private (G5)")
+	plainOK := fs.String("plain-ok", "", "external: file written only when the run has no finding that must stay private")
 	if err := rep.parse(fs, args); err != nil {
 		return err
 	}
 	defer func() { err = rep.finish(err) }()
 	if fs.NArg() > 0 {
 		return fmt.Errorf("differential: unexpected arguments %q", fs.Args())
+	}
+	switch *mode {
+	case "regenerate":
+		if *events != "" || *extended != "" || *seed != "" || *copyInputs != "" || *privateDir != "" || *plainOK != "" {
+			return errors.New("differential: -events, -extended, -seed, -copy-inputs, -private-dir and -plain-ok need -mode external")
+		}
+	case "external":
+		rep.rep.Mode = "external"
+		if *got != "" || *config != "" {
+			return errors.New("differential: -got and -config do not apply to -mode external")
+		}
+		return runDifferentialExternal(rep, externalOptions{want: *want, events: *events, extended: *extended, seed: *seed,
+			versions: *versionsPath, expectEnv: *expectEnv, copyInputs: *copyInputs, privateDir: *privateDir, plainOK: *plainOK})
+	default:
+		return fmt.Errorf("differential: unknown -mode %q, want regenerate or external", *mode)
 	}
 	if *want == "" || *got == "" || *config == "" || *versionsPath == "" || *expectEnv == "" {
 		return errors.New("differential: -want, -got, -config, -versions and -expect-env are required")

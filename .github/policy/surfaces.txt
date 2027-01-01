@@ -14,6 +14,7 @@ policy    .github/quality/mutation-equivalent.txt
 policy    .github/quality/fuzz-recipient.pem # the recipient of the encrypted fuzz crash bundles
 policy    .github/quality/reference-env.txt
 policy    testdata/requirements.txt
+policy    testdata/external.expected # expected outcome of every file of the external corpus
 policy    .github/policy/**
 policy    .github/zizmor.yml
 policy    .github/dependabot.yml

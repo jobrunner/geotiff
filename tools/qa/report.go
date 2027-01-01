@@ -24,6 +24,7 @@ import (
 type Report struct {
 	SchemaVersion int      `json:"schema_version"`
 	Gate          string   `json:"gate"`
+	Mode          string   `json:"mode,omitempty"`
 	Status        string   `json:"status"`
 	Category      string   `json:"category"`
 	CommitSHA     string   `json:"commit_sha"`
@@ -130,6 +131,8 @@ func validateReport(r Report) error {
 		return fmt.Errorf("%d items, at most %d", len(r.Items), maxReportItems)
 	case r.Status == statusError && r.Complete:
 		return errors.New("a report with status error is not complete")
+	case r.Mode != "" && (r.Gate != "differential" || r.Mode != "external"):
+		return fmt.Errorf("mode %q is not a mode of the gate %s", r.Mode, r.Gate)
 	}
 	fields := []string{r.ToolVersion, r.Reproduce}
 	for i, it := range r.Items {
@@ -344,7 +347,7 @@ func (g *gateReport) finish(err error) error {
 		if errors.Is(verr, errReportSecret) {
 			category = categorySecurity
 		}
-		r = Report{SchemaVersion: reportSchemaVersion, Gate: r.Gate, Status: statusError, Category: category,
+		r = Report{SchemaVersion: reportSchemaVersion, Gate: r.Gate, Mode: r.Mode, Status: statusError, Category: category,
 			CommitSHA: r.CommitSHA, ToolVersion: r.ToolVersion, Artifacts: []string{},
 			Items: []Item{{Reason: "report_rejected", Actual: verr.Error()}}}
 		data, eerr := encodeReport(r)

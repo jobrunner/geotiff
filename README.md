@@ -396,9 +396,10 @@ publishes the releases; the SBOM is attached to every release.
   BigTIFF, odd bit depths, masks, overviews, sparse files and CRS variants.
   The reference is GDAL's own decoding and PROJ's transformation;
   `testdata/gen.py` regenerates the files.
-- `testdata/fetch.sh` downloads the GDAL autotest files, the libtiff test
-  images and the OSGeo GeoTIFF samples; `TestExternalCorpus` compares every
-  file with `gdalinfo -checksum`.
+- `testdata/fetch.sh` downloads the GDAL autotest files at a pinned commit,
+  the libtiff test images and the OSGeo GeoTIFF samples and checks each
+  file against `testdata/external.sha256`; `TestExternalCorpus` compares
+  every file with `gdalinfo -checksum`.
 - `lerc/testdata`, `internal/ccitt/testdata` and `crs/testdata` hold the
   reference data of the sub-packages; their READMEs describe origin and
   license.

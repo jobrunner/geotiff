@@ -63,24 +63,5 @@ LD_PRELOAD='' MALLOC_PERTURB_=$malloc_perturb GLIBC_TUNABLES=glibc.malloc.tcache
     python3 -I "$root/lerc/testdata/gen.py" --out "$out/lerc/testdata"
 bash "$root/internal/ccitt/testdata/gen.sh" --out "$out/internal/ccitt/testdata" ${offline[@]+"${offline[@]}"}
 
-gdal=$(gdalinfo --version | awk '{ sub(/,$/, "", $2); print $2 }')
-proj=$(proj </dev/null 2>&1 | awk 'NR == 1 { sub(/,$/, "", $2); print $2 }')
-libtiff=$({ tiffcp -h 2>&1 || true; } | awk 'NR == 1 { print $3 }')
-python3 -I - "$out/versions.json" "$gdal" "$proj" "$libtiff" "$malloc_perturb" <<'EOF'
-import importlib.metadata
-import json
-import platform
-import sys
-
-path, gdal, proj, libtiff, malloc_perturb = sys.argv[1:]
-versions = {"gdal": gdal, "proj": proj, "python": platform.python_version(),
-            "pylerc": importlib.metadata.version("pylerc"), "libtiff": libtiff,
-            "malloc_perturb": malloc_perturb}
-for k, v in versions.items():
-    if not v:
-        sys.exit(f"regen.sh: version of {k} not found")
-with open(path, "w") as f:
-    json.dump(versions, f, indent=1, sort_keys=True)
-    f.write("\n")
-EOF
+bash "$root/scripts/reference-versions.sh" "$out/versions.json" "malloc_perturb=$malloc_perturb"
 echo "regen.sh: all corpora written to $out" >&2

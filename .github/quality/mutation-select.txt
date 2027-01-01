@@ -60,6 +60,15 @@ skip crs/testdata/gen.sh
 skip lerc/testdata/gen.py
 skip internal/ccitt/testdata/gen.py
 skip internal/ccitt/testdata/gen.sh
+# the download of the external corpus and its checksums; TestExternalCorpus
+# reads only the downloaded files, which are not committed
+skip testdata/fetch.sh
+skip testdata/external.sha256
+skip testdata/external.expected # read only by TestExternalCorpus with GEOTIFF_REQUIRE_EXTERNAL=1
+skip scripts/fetch_test.sh
+skip scripts/reference-versions.sh
+skip scripts/seal*.sh # encrypts the private output of differential.yml
+skip .github/workflows/differential.yml
 # read only by examples/pointserver, which is not mutation tested
 skip examples/pointserver/data/**
 skip examples/pointserver/web/**

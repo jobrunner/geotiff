@@ -765,7 +765,8 @@ go -C tools/qa run . differential -want "$PWD" -got "$PWD/.regen" \
   checkout. Other dot directories, such as `.github`, are scanned. The list of excluded modules is fixed
   in `tools/qa`; a `go.mod` elsewhere does not narrow the scope, so
   `examples/pointserver` is in scope. The ten generator sources and
-  READMEs inside testdata directories are not fixtures; `tools/qa` lists
+  READMEs inside testdata directories and `testdata/external.sha256`, the
+  checksum list of the external corpus, are not fixtures; `tools/qa` lists
   them by exact path, so a new one needs a change of the evaluator.
   Nor is a fuzz corpus entry: a file `<dir>/testdata/fuzz/<FuzzName>/<file>`
   whose `<dir>` holds no `testdata` directory and whose content starts
@@ -815,6 +816,129 @@ or an entry without a reason, is an error. The file is a quality file:
 widening or adding a tolerance, adding an `unreferenced` line and changing
 its hash need an approval, narrowing or removing one does not
 ([Quality files](#quality-files)).
+
+### External corpus
+
+The scheduled workflow `differential.yml` checks the library against two
+larger corpora that no pull request runs: the external corpus and the
+extended corpus. It runs weekly on Sunday at 02:00 UTC and by hand
+(`workflow_dispatch`), in the same reference image and with the same setup
+script as the job `differential`, without secrets and with read access to
+the contents only.
+
+- `testdata/fetch.sh` downloads the external corpus into
+  `testdata/external`: the TIFF files (`.tif` and `.tiff` in any case) of
+  three GDAL autotest directories
+  at the commit `GDAL_AUTOTEST_COMMIT` in the script, the libtiff test
+  images and eleven OSGeo GeoTIFF samples. Every file must match its
+  SHA-256 in `testdata/external.sha256`; a differing file, a TIFF file
+  that the list does not name and a failed download fail the script. HTTP
+  429, a 5xx status and a network error are retried three times with
+  exponential backoff; a checksum mismatch is never retried.
+  `TestExternalCorpus` compares every file with `gdalinfo -checksum`.
+- `testdata/gen.py --extended --seed N` writes the extended corpus: 48
+  random variants of data type, band count, size, byte order, lossless
+  compression, predictor, tiling, BigTIFF and overviews. The seed chooses
+  the variants through the integer hash of the generator, so a seed gives
+  the same files and references in the same environment. The pixel hashes
+  of the image and of its first overview come from GDAL's decoding, never
+  from the Go code. The seed is the run id, or the input `seed` of a
+  manual run, a decimal number below 10^18 that the workflow validates.
+  `TestExtendedCorpus` compares the library with the manifest.
+- Both tests run with `GEOTIFF_REQUIRE_EXTERNAL=1`. A missing `gdalinfo`,
+  a missing corpus, a file of `external.sha256` that is missing, a run in
+  which no external file matches GDAL and a missing extended corpus then
+  fail the tests instead of skipping them. Each difference from the
+  reference is one deviation line with the input file, the field and the
+  GDAL and library values; each of these infrastructure problems is an
+  infrastructure line instead.
+- Every file of the external corpus has one outcome: `identical`, `lossy`
+  (JPEG data, not compared), `unsupported` or `skip:<reason>` with the
+  reason `gdal_failed`, `gdal_error`, `too_large` or `timeout` (of GDAL).
+  Corpus and environment are pinned, so the outcomes are fixed:
+  `testdata/external.expected` lists them, and any file in another
+  outcome, missing or not listed is an infrastructure line. Without this
+  list, files could move from `identical` into a skip bucket unnoticed.
+  The test logs the outcome of every file that is not identical. The
+  list is a control surface of the kind `policy`; a change needs an
+  approval. Comparing the lossy files with GDAL within the JPEG tolerance
+  is a planned follow-up.
+- `qa differential -mode external` evaluates the test events and writes
+  the gate report `differential` with the mode `external`
+  (`docs/qa-report-schema.md`). A deviation fails the gate with the
+  category `code`; a run whose only findings are infrastructure lines
+  fails with the category `infrastructure`. A tool version that differs from `reference-env.txt`,
+  a skipped or missing test, a run that was cut short or did not build,
+  and an extended corpus whose seed differs from that of the run are
+  infrastructure errors, never a pass. The step runs also after a failed
+  earlier step.
+- Findings of scheduled runs that may show how a hostile input breaks the
+  library are never public (G5, as for [Fuzzing](#fuzzing)): a panic, the
+  timeout of `go test`, any other failed test and an error of the library
+  on an input (`open`, `read`, `decode`). The gate report, the output of
+  `qa` and the job log name such a finding only as `finding-1`,
+  `finding-2` with its reason (`test_panicked`, `test_timed_out`,
+  `test_failed`, `library_error`), without a file name, message or stack,
+  and the report has the category `security`. Even the name of a public
+  corpus file is left out, since it tells which hostile input breaks the
+  library. `qa` writes the details to `findings.json` in a private
+  directory and copies the inputs there. Crash text (`panic:`, `fatal
+  error:`, `test timed out`, `SIGQUIT`, `Test killed`, a goroutine dump)
+  anywhere in the test events is such a finding, also after a deviation
+  line, in a test without a final event and in the output of the
+  package. Since `go test` files the panic of a subtest under its parent,
+  crash text anywhere in the run makes every deviation of the run
+  private; sealing more than needed is accepted.
+  For the extended corpus the file names protect little: it is
+  reproducible from the seed, which the report publishes, so hiding them
+  mainly keeps the external corpus findings out of view. An `outcome_changed` finding is
+  public by design, also when a file becomes `unsupported` and the log
+  shows the graceful error text of the library: an error the library
+  returns is no crash, and the outcome list must stay reviewable.
+- `qa` writes the file `plain-ok` only when every finding is a wrong value
+  against GDAL or an infrastructure finding, and never after an
+  evaluation error. Without it, the step "Seal the output that must stay
+  private" moves the test events and the private directory out of the
+  plain artifact, removes the copied inputs, and encrypts them with
+  `scripts/seal.sh`, the scheme of the fuzz crash bundles, to
+  `.github/quality/fuzz-recipient.pem`; the script checks the pinned
+  fingerprint as `scripts/fuzz-run.sh` does. The files are removed before
+  the encryption, and the plain artifact is uploaded only after the step
+  succeeded, so a failed encryption loses them but never publishes them.
+- Every step has a time limit of its own, and the limits add up to 109
+  minutes, below the 120 of the job: the setup up to 10 minutes, the
+  fetch and the generation 10 each, the tests 35 with `go test -timeout
+  30m`, the evaluation, the seal step and each upload 5. A slow step
+  thus fails only itself, and the seal and upload steps still run, which
+  a job timeout would skip. Within the tests, opening a file and decoding
+  a file GDAL reports errors for are bounded per file by 2 minutes; a
+  longer run is a private `library_error`.
+- After a failure, the artifact `differential-external`, kept for 7 days,
+  holds `versions.json`, the manifest of the extended corpus with the
+  seed and the expected values, the report and, with `plain-ok`, the test
+  events and the input files of the mismatches. The sealed bundle is the
+  artifact `differential-external-sealed`, also kept for 7 days. The gate
+  report `qa-report-differential` is uploaded last, in every case.
+
+The GDAL commit and the checksums change only in a pull request of their
+own: set `GDAL_AUTOTEST_COMMIT` and replace the list with the output of
+`sh testdata/fetch.sh --dir "$(mktemp -d)/external" --print-sums`, which
+lists the GDAL files through the GitHub API at that commit and verifies
+every download against its git blob id. Then regenerate
+`testdata/external.expected` as `CONTRIBUTING.md` (External corpus)
+describes. `testdata/external.sha256` and `testdata/fetch.sh` both lie
+under the control surface `fixtures testdata/**`, the scripts that use
+them under `script`, and `testdata/external.expected` is of the kind
+`policy`, so the change needs an approval
+([Approval path](#approval-path)). `CONTRIBUTING.md` (External
+corpus) describes a local run.
+
+Floating-point LERC cases of the extended corpus are always
+little-endian. For a big-endian file, GDAL 3.13.2 passes the byte-swapped
+samples to the LERC encoder, which stores every swapped value that reads
+as NaN as masked, and then decodes such a sample as a byte-swapped NaN,
+a denormal; the library decodes it as NaN. GDAL's decoding is no
+reference for these samples.
 
 ## Fuzzing
 
@@ -895,9 +1019,10 @@ user. No fuzz job therefore publishes an input or the output of
   reproducer and the log are lost, and the target has to be fuzzed again
   to recover them.
 - The certificate is a control surface of kind `policy`, and
-  `scripts/fuzz-run.sh` (kind `script`) pins its SHA-256 fingerprint in
-  the constant `recipient_sha256`; changing either needs an approval. A
-  key rotation replaces both the certificate file and the constant in
+  `scripts/fuzz-run.sh` and `scripts/seal.sh` (kind `script`, the latter
+  for the sealed output of `differential.yml`) pin its SHA-256 fingerprint
+  in the constant `recipient_sha256`; changing either needs an approval. A
+  key rotation replaces the certificate file and both constants in
   the same pull request (`TestFuzzWorkflows` checks that they match). The
   private key stays with its holder, outside the repository. A missing,
   invalid, expired or other certificate stops the job before `go test`

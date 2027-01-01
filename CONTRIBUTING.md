@@ -52,6 +52,46 @@ fixture is neither written by a generator nor listed in
 `.github/quality/differential.txt` (`docs/ci-policy.md`, Differential
 testing).
 
+## External corpus
+
+The external corpus (GDAL autotest files, libtiff test images and OSGeo
+GeoTIFF samples) and the extended corpus are not committed. The scheduled
+workflow `differential.yml` tests them weekly (`docs/ci-policy.md`,
+External corpus). `testdata/fetch.sh` downloads the external corpus into
+`testdata/external` and checks every file against
+`testdata/external.sha256`; the checksums make the download independent
+of the environment, so it runs on the host:
+
+```sh
+sh testdata/fetch.sh
+```
+
+`TestExternalCorpus` and `TestExtendedCorpus` need GDAL 3.13.2 on `PATH`
+and are skipped without it, unless `GEOTIFF_REQUIRE_EXTERNAL=1` is set,
+as in the workflow. To run them as the workflow does, generate the
+extended corpus in the reference environment and run a test binary built
+for it there (the library needs no cgo, so the binary cross-compiles):
+
+```sh
+scripts/reference-env.sh python3 -I testdata/gen.py --extended --seed 42 --out .extended
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go test -c -o .refenv-bin/geotiff.test .
+scripts/reference-env.sh env GEOTIFF_REQUIRE_EXTERNAL=1 GEOTIFF_EXTENDED_DIR=/repo/.extended \
+    .refenv-bin/geotiff.test -test.run '^(TestExternalCorpus|TestExtendedCorpus)$' -test.v
+```
+
+A deviation in the gate report of the workflow names its seed; the same
+seed in the same environment gives the same extended corpus.
+
+`testdata/external.expected` holds the outcome of every file of the
+external corpus in the reference environment. After a change of the
+corpus or of the library that changes an outcome, regenerate it with the
+same test binary and explain every change in the pull request:
+
+```sh
+scripts/reference-env.sh env GEOTIFF_EXTERNAL_EXPECTED_OUT=/repo/testdata/external.expected \
+    .refenv-bin/geotiff.test -test.run '^TestExternalCorpus$'
+```
+
 ## Staged checks
 
 The Makefile groups the checks in four tiers, from fast to thorough. CI

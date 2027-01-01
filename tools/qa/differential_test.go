@@ -575,6 +575,7 @@ func TestIsFixture(t *testing.T) {
 		"codec/testdata/gen.py": true, "testdata/gdal/README.md": true, "lerc/testdata/gen/gen.py": true,
 		"testdata/gen.py": false, "crs/testdata/gen.sh": false, "testdata/fetch.sh": false,
 		"lerc/testdata/README.md": false, "testdata/requirements.txt": false, "testdata/gen.json": true,
+		"testdata/external.sha256": false, "testdata/external.expected": false, "testdata/external/gdal/a.tif": true,
 		"codec/lzw.go": false, "testdata": false, "a/testdata.go": false,
 	} {
 		if got := isFixture(rel); got != want {
@@ -595,7 +596,8 @@ func TestIsFixture(t *testing.T) {
 
 // TestGeneratorSourcesComplete checks generatorSources against the
 // repository: every committed file inside testdata named like a generator
-// source or a README is listed, and every listed path exists.
+// source, a README or a checksum list is listed, and every listed path
+// exists. The downloads of testdata/fetch.sh are not committed.
 func TestGeneratorSourcesComplete(t *testing.T) {
 	var found []string
 	err := filepath.WalkDir("../..", func(p string, d os.DirEntry, err error) error {
@@ -604,14 +606,15 @@ func TestGeneratorSourcesComplete(t *testing.T) {
 		}
 		rel := filepath.ToSlash(strings.TrimPrefix(p, "../../"))
 		if d.IsDir() {
-			if rel == "tools/qa" || (strings.HasPrefix(d.Name(), ".") && p != "../..") {
+			if rel == "tools/qa" || rel == "testdata/external" || (strings.HasPrefix(d.Name(), ".") && p != "../..") {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		base := d.Name()
 		if isFixture(rel) || slices.Contains(generatorSources, rel) {
-			if strings.HasSuffix(base, ".py") || strings.HasSuffix(base, ".sh") || strings.HasPrefix(base, "README") || base == "requirements.txt" {
+			if strings.HasSuffix(base, ".py") || strings.HasSuffix(base, ".sh") || strings.HasPrefix(base, "README") || base == "requirements.txt" ||
+				strings.HasSuffix(base, ".sha256") || strings.HasSuffix(base, ".expected") {
 				found = append(found, rel)
 			}
 		}
