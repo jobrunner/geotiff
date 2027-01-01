@@ -5,11 +5,13 @@
 #   scripts/reference-env.sh scripts/regen.sh .regen
 #
 # The environment is the container image from .github/quality/reference-env.txt
-# (pinned by digest and platform) plus the Ubuntu packages libtiff-tools and
-# python3-pip in the versions given there, pylerc from testdata/requirements.txt
-# (pip --require-hashes) and the checksummed upstream archives of the CCITT
-# corpus. This setup step is the only one with network access; its result is
-# kept as a local image tagged with a hash of these inputs. The command then
+# (pinned by digest and platform), completed by scripts/reference-env-setup.sh:
+# the Ubuntu packages libtiff-tools and python3-pip in the versions given
+# there, pylerc from testdata/requirements.txt (pip --require-hashes) and the
+# checksummed upstream archives of the CCITT corpus. The job differential in
+# .github/workflows/ci.yml runs the same setup script in its container. This
+# setup step is the only one with network access; its result is kept as a
+# local image tagged with a hash of these inputs. The command then
 # runs with --network none, the repository mounted at /repo as the working
 # directory, the caller's user and group IDs, no capabilities and no host
 # credentials or environment variables. Paths given to the command are
@@ -36,8 +38,6 @@ value() {
 
 image=$(value image)
 platform=$(value platform)
-libtiff_tools=$(value libtiff-tools)
-python3_pip=$(value python3-pip)
 case "$image" in
     *@sha256:*) ;;
     *) echo "reference-env.sh: image $image is not pinned by digest" >&2; exit 2 ;;
@@ -53,26 +53,16 @@ sha256() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi
 }
 
-# The setup inputs: the pins, the Python requirements and the generator that
-# lists the upstream archives and their checksums.
-inputs=(.github/quality/reference-env.txt testdata/requirements.txt internal/ccitt/testdata/gen.sh)
+# The setup inputs: the setup script, the pins, the Python requirements and
+# the generator that lists the upstream archives and their checksums.
+inputs=(scripts/reference-env-setup.sh .github/quality/reference-env.txt testdata/requirements.txt
+    internal/ccitt/testdata/gen.sh)
 tag=geotiff-refenv:$(cd "$root" && cat "${inputs[@]}" | sha256 | cut -c1-16)
 
 if ! "$engine" image inspect "$tag" >/dev/null 2>&1; then
     echo "reference-env.sh: preparing $tag from $image" >&2
-    # The setup script expands its variables inside the container.
-    # shellcheck disable=SC2016
-    setup='set -euo pipefail
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends "libtiff-tools=$LIBTIFF_TOOLS" "python3-pip=$PYTHON3_PIP" >/dev/null
-rm -rf /var/lib/apt/lists/*
-python3 -m pip install -q --break-system-packages --no-cache-dir --root-user-action=ignore \
-    --require-hashes --no-deps -r /src/testdata/requirements.txt
-GEOTIFF_DL_CACHE=/opt/refenv/dl bash /src/internal/ccitt/testdata/gen.sh --fetch-only
-chmod -R a+rX /opt/refenv'
-    cid=$("$engine" create --platform "$platform" \
-        -e DEBIAN_FRONTEND=noninteractive -e LIBTIFF_TOOLS="$libtiff_tools" -e PYTHON3_PIP="$python3_pip" \
-        -v "$root:/src:ro" "$image" bash -c "$setup")
+    cid=$("$engine" create --platform "$platform" -e GEOTIFF_DL_CACHE=/opt/refenv/dl \
+        -v "$root:/src:ro" "$image" bash /src/scripts/reference-env-setup.sh)
     trap '"$engine" rm -f "$cid" >/dev/null 2>&1 || true' EXIT
     "$engine" start -a "$cid" >&2 || { echo "reference-env.sh: setup failed" >&2; exit 2; }
     "$engine" commit "$cid" "$tag" >/dev/null

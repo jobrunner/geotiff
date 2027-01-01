@@ -513,7 +513,8 @@ func TestRepoSurfacesFile(t *testing.T) {
 		"NOTICE": "policy", "lerc/NOTICE": "policy", ".github/quality/fuzz-recipient.pem": "policy",
 		".github/quality/reference-env.txt": "policy", "testdata/requirements.txt": "policy",
 		".github/quality/differential.txt": "quality",
-		"testdata/gen.py":                  "fixtures", "scripts/regen.sh": "script",
+		".gitattributes":                   "policy", "testdata/gdal/.gitattributes": "policy",
+		"testdata/gen.py": "fixtures", "scripts/regen.sh": "script",
 		"codec/lzw.go": "", "LICENSE": "",
 	} {
 		if got := surfaceKind(s, p); got != want {
@@ -553,6 +554,33 @@ func TestDifferentialFileAdded(t *testing.T) {
 	want = []Finding{{Path: p, Kind: "quality", Reason: "tolerance_widened", Detail: "crs projected_m 0.001 -> 0.01", NeedsAuth: true}}
 	if !slices.Equal(got, want) {
 		t.Errorf("widened: got %+v, want %+v", got, want)
+	}
+}
+
+// TestGitattributesIsPolicy checks with the surfaces file of the repository
+// that adding or changing a .gitattributes file anywhere needs an approval:
+// export-ignore and export-subst change the tarball that the job
+// differential checks out, so they could hide a fixture from the
+// comparison (docs/ci-policy.md, Differential testing).
+func TestGitattributesIsPolicy(t *testing.T) {
+	f, err := os.Open("../../.github/policy/surfaces.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	surfaces, err := ParseSurfaces(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []Change{{'A', "testdata/gdal/.gitattributes", ""}, {'M', ".gitattributes", ""}} {
+		files := map[string]string{"H:" + c.Path: "*.tif export-ignore\n", "B:" + c.Path: "*.txt -whitespace\n"}
+		got, err := EvaluatePolicy([]Change{c}, memRead(files), regularMode, surfaces, "B", "H")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Kind != "policy" || !got[0].NeedsAuth {
+			t.Errorf("%c %s: got %+v, want one policy finding that needs an approval", c.Status, c.Path, got)
+		}
 	}
 }
 

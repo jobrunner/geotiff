@@ -4,6 +4,12 @@
 #
 #   scripts/reference-env.sh scripts/regen.sh .regen
 #
+# With --offline, no generator downloads anything: the upstream archives of
+# the CCITT corpus must already be in GEOTIFF_DL_CACHE, verified by their
+# checksums (scripts/reference-env-setup.sh puts them there), otherwise the
+# run fails with exit status 2. The job differential uses it, since a job
+# container keeps its network access.
+#
 # OUTDIR must not exist or be empty. Its layout mirrors the repository:
 #
 #   testdata/gdal/                 testdata/gen.py
@@ -17,8 +23,14 @@
 # is unusable, otherwise that of the failing generator.
 set -euo pipefail
 
+offline=()
+if [ "${1:-}" = --offline ]; then
+    offline=(--offline)
+    shift
+    [ -n "${GEOTIFF_DL_CACHE:-}" ] || { echo "regen.sh: --offline needs GEOTIFF_DL_CACHE" >&2; exit 2; }
+fi
 if [ $# -ne 1 ]; then
-    echo "usage: scripts/regen.sh OUTDIR" >&2
+    echo "usage: scripts/regen.sh [--offline] OUTDIR" >&2
     exit 2
 fi
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -49,7 +61,7 @@ bash "$root/crs/testdata/gen.sh" --out "$out/crs/testdata"
 malloc_perturb=165
 LD_PRELOAD='' MALLOC_PERTURB_=$malloc_perturb GLIBC_TUNABLES=glibc.malloc.tcache_count=0 \
     python3 -I "$root/lerc/testdata/gen.py" --out "$out/lerc/testdata"
-bash "$root/internal/ccitt/testdata/gen.sh" --out "$out/internal/ccitt/testdata"
+bash "$root/internal/ccitt/testdata/gen.sh" --out "$out/internal/ccitt/testdata" ${offline[@]+"${offline[@]}"}
 
 gdal=$(gdalinfo --version | awk '{ sub(/,$/, "", $2); print $2 }')
 proj=$(proj </dev/null 2>&1 | awk 'NR == 1 { sub(/,$/, "", $2); print $2 }')

@@ -592,6 +592,7 @@ func TestReportUploads(t *testing.T) {
 		{"policy-drift.yml", "drift", "ruleset", []string{`-report "$RUNNER_TEMP/report-ruleset.json"`, `-commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/report-ruleset.json", true},
 		{"ci.yml", "fuzz-run", "fuzz", []string{`-report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/fuzz/report-fuzz.json", true},
 		{"fuzz.yml", "fuzz", "fuzz", []string{`-report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/fuzz/report-fuzz.json", true},
+		{"ci.yml", "differential", "differential", []string{`-report "$RUNNER_TEMP/report-differential.json" -commit "$GITHUB_SHA"`}, "if: always()", "path: ${{ steps.paths.outputs.temp }}/report-differential.json", true},
 	} {
 		steps := jobSteps(t, c.file, c.job)
 		var all []string
@@ -1083,6 +1084,140 @@ func TestReferenceEnvPinned(t *testing.T) {
 	} {
 		if got := len(imagePinErrors("x.yml", text, pinned)); got != want {
 			t.Errorf("%q: %d errors, want %d", text, got, want)
+		}
+	}
+}
+
+// TestDifferentialJob is a tripwire for the job differential of ci.yml
+// (CI-004): it runs in the reference image of reference-env.txt, pinned by
+// digest, with read access to the contents only and without secrets; it
+// sets up the environment with the script that scripts/reference-env.sh
+// uses, regenerates the references, always compares them with qa
+// differential and keeps the regenerated references of a failed run for
+// seven days. It reads the workflow file as plain text.
+func TestDifferentialJob(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(data), "\n")
+	var job []string
+	for i, l := range lines {
+		if l == "  differential:" {
+			job = block(lines, i, 2)
+		}
+	}
+	if len(job) == 0 {
+		t.Fatal("ci.yml has no job differential")
+	}
+	text := strings.Join(job, "\n") + "\n"
+	for _, want := range []string{
+		"    name: differential\n",
+		"    permissions:\n      contents: read\n",
+		"    container:\n      image: " + referenceImage(t) + "\n",
+		"    defaults:\n      run:\n        shell: bash\n",
+		"bash scripts/reference-env-setup.sh\n",
+		`bash scripts/regen.sh --offline "$RUNNER_TEMP/regen"` + "\n",
+		"    needs: differential-tree\n",
+		"export-ignore|export-subst",
+		`"$RUNNER_TEMP/qa" differential -want "$PWD" -got "$RUNNER_TEMP/regen"`,
+		`-versions "$RUNNER_TEMP/regen/versions.json"`,
+		`-expect-env "$PWD/.github/quality/reference-env.txt"`,
+		`-config "$PWD/.github/quality/differential.txt"`,
+		"        if: ${{ !cancelled() }}\n",
+		"        if: failure()\n",
+		"          retention-days: 7\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("ci.yml: job differential lacks %q", strings.TrimSpace(want))
+		}
+	}
+	for _, bad := range []string{"secrets.", "permissions: write", ": write\n", "options:", " credentials:"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("ci.yml: job differential contains %q", bad)
+		}
+	}
+	// The failed-run upload keeps the regenerated corpora with
+	// versions.json and the report.
+	steps := jobSteps(t, "ci.yml", "differential")
+	found := false
+	for _, s := range steps {
+		st := strings.Join(s, "\n")
+		if strings.Contains(st, "if: failure()") && strings.Contains(st, uploadArtifact) &&
+			strings.Contains(st, "${{ steps.paths.outputs.temp }}/regen/\n") &&
+			strings.Contains(st, "${{ steps.paths.outputs.temp }}/report-differential.json") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("ci.yml: job differential does not upload the regenerated references and the report after a failure")
+	}
+	// The attribute check runs before the regeneration.
+	check, regen := -1, -1
+	for i, s := range steps {
+		st := strings.Join(s, "\n")
+		if strings.Contains(st, "export-ignore|export-subst") {
+			check = i
+		}
+		if strings.Contains(st, "scripts/regen.sh") {
+			regen = i
+		}
+	}
+	if check < 0 || regen < 0 || check > regen {
+		t.Errorf("ci.yml: job differential checks the .gitattributes files in step %d, after the regeneration in step %d", check, regen)
+	}
+
+	// The checkout of the job container is a GitHub tarball, which honours
+	// export-ignore and export-subst; a git checkout does not. The job
+	// differential-tree, which differential needs, compares git archive
+	// with the git checkout, so the tarball tree equals the git tree.
+	var tree []string
+	for i, l := range lines {
+		if l == "  differential-tree:" {
+			tree = block(lines, i, 2)
+		}
+	}
+	treeText := strings.Join(tree, "\n") + "\n"
+	for _, want := range []string{
+		"    name: differential (tree)\n",
+		"    permissions:\n      contents: read\n",
+		"git archive --format=tar HEAD",
+		"diff -r",
+		"export-ignore|export-subst",
+	} {
+		if !strings.Contains(treeText, want) {
+			t.Errorf("ci.yml: job differential-tree lacks %q", strings.TrimSpace(want))
+		}
+	}
+	// Both attribute checks fail unless grep reports a clear no match
+	// (status 1): a grep error must not count as a pass. xargs would turn
+	// a no match into status 123 as well, so grep runs once on all files.
+	for name, body := range map[string]string{"differential": text, "differential-tree": treeText} {
+		for _, want := range []string{`grep -nE 'export-ignore|export-subst' "${files[@]}"`, `case "$status" in`, "    1) ;;", `*) echo "::error::grep failed`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("ci.yml: the attribute check of job %s lacks %q", name, strings.TrimSpace(want))
+			}
+		}
+		if strings.Contains(body, "xargs") {
+			t.Errorf("ci.yml: job %s uses xargs, whose status hides that of grep", name)
+		}
+	}
+
+	// Both jobs are required checks of their own, and neither may be
+	// skipped: a failed differential (tree) must block by itself.
+	exps := readExpectations(t, "../../.github/policy/required-checks.txt")
+	for _, job := range []string{"differential", "differential (tree)"} {
+		found := false
+		for _, e := range exps {
+			if e.Check == job {
+				found = true
+				if e.Workflow != ".github/workflows/ci.yml" || e.Job != job || e.MaySkip {
+					t.Errorf("required-checks.txt: %+v, want %s from ci.yml without may-skip", e, job)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("required-checks.txt has no line for %s", job)
 		}
 	}
 }

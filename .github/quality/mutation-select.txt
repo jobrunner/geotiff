@@ -12,6 +12,7 @@ full tools/qa/**
 full .github/quality/mutation.txt
 full .github/quality/mutation-select.txt
 full .github/workflows/mutation.yml
+full .github/quality/differential.txt # its tolerances set how strictly the tests of ., crs and lerc check
 # skip: files that no package test reads
 skip *.md
 skip docs/**
@@ -51,6 +52,7 @@ skip scripts/scancode_report.py
 # the fixtures they produce
 skip .github/quality/reference-env.txt
 skip scripts/reference-env.sh
+skip scripts/reference-env-setup.sh
 skip scripts/regen.sh
 skip testdata/requirements.txt
 skip testdata/gen.py

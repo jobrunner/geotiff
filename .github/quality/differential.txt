@@ -1,0 +1,63 @@
+# Tolerances of the reference comparisons and committed fixtures that no
+# generator writes (CI-004, docs/ci-policy.md, Differential testing).
+#
+#   tolerance <domain> <metric> <value> # <reason>
+#   unreferenced <path> sha256:<64 lowercase hex digits> # <reason>
+#
+# qa differential applies crs projected_m and crs geographic_deg to a
+# regeneration of crs/testdata/reference.csv: projected_m to the forward
+# results of projected CRSs, geographic_deg to those of geographic CRSs and
+# to the PROJ inverse of every CRS. The tests of the library read every
+# tolerance from this file and fail when a line they need is missing.
+# Widening or adding a tolerance, adding an unreferenced line and changing
+# its hash need an approval; narrowing or removing one does not.
+
+# Measured on 2027-01-01 against the committed references: the package
+# deviates from PROJ by at most 1.6e-9 m (forward and inverse), its round
+# trip with a Helmert datum shift by at most 1.65e-8 deg.
+tolerance crs projected_m 0.001 # 1 mm, the bound of TestReferencePROJ for projected results; far below the accuracy of the Helmert datum shifts the package implements
+tolerance crs geographic_deg 8.98e-9 # 1 mm on the ground (0.001 m / 111320 m per degree), the bound of TestReferencePROJ for geographic forward results and for inverse results
+tolerance crs roundtrip_deg 2e-7 # about 2 cm; with a Helmert datum shift the 2D pipeline drops the ellipsoidal height in both directions, as in PROJ, so the round trip is not exact (TestRoundTrip)
+
+# Measured on 2027-01-01 against the committed GDAL decodings: largest sample
+# difference 3 for JPEG with YCbCr subsampling, 1 for the other JPEG cases
+# and 0 for WebP; the mean difference stays below 0.04.
+tolerance jpeg max_sample_delta 4 # libjpeg and image/jpeg use different IDCT and chroma upsampling implementations, so decoded samples differ slightly; bound of compareLossy
+tolerance webp max_sample_delta 4 # libwebp and the Go WebP decoder may round the lossy reconstruction differently; bound of compareLossy
+
+# Measured on 2027-01-01: the largest error of a lossy sample in
+# lerc/testdata/gen is 1.000023 times the maxZError of its case, the excess
+# being the rounding of the cast to the sample type that the test adds.
+tolerance lerc max_error 1 # Lerc guarantees that a lossy sample lies within maxZError of the original in double precision; the factor applies to the maxZError of each case
+
+# Committed fixtures that no generator of scripts/regen.sh writes. Each has
+# a reference of its own, named in the reason; see the README next to it.
+unreferenced examples/pointserver/testdata/legend.json sha256:63fb99cd119e3e7db0a837a93fc7bc9259529a618127bfe86714acfebf697b1f # pointserver legend for the example server test, class names and colours, not raster data
+unreferenced lerc/testdata/esri/bluemarble_256_256_3_byte.lerc2 sha256:d0d263e622cdc28a116195d068e5bca6fcae90f98b34cd17c2801b19b07a1f59 # Esri LERC sample copied unmodified from Esri/lerc testData; decoded against expected.json, which gen.py writes with libLerc
+unreferenced lerc/testdata/esri/california_400_400_1_float.lerc2 sha256:814673af554357ebfe47fcdaca38caf1e6b27ac859c578d2214d477a5ca0f261 # Esri LERC sample copied unmodified from Esri/lerc testData; decoded against expected.json, which gen.py writes with libLerc
+unreferenced lerc/testdata/gdal-zstd/byte_LERC_ZSTD_tiled.tif sha256:0878743594b546721bd19ba5ece957465a62bfdb6d1020fb36080c16a5c269f9 # GDAL autotest copy (autotest/gcore/data/gtiff), unmodified; checked against the GDAL checksums of the autotest suite in lerc_integration_test.go
+unreferenced lerc/testdata/gdal-zstd/byte_LERC_ZSTD.tif sha256:ff570bf14a1c2701bbf9a30aeecbabb1dfd001f46fef04119798d55ad684915b # GDAL autotest copy (autotest/gcore/data/gtiff), unmodified; checked against the GDAL checksums of the autotest suite in lerc_integration_test.go
+unreferenced lerc/testdata/gdal-zstd/rgbsmall_LERC_ZSTD_separate.tif sha256:39c158b19f142ec6d3d5967b0344996b22541bad611224346f9a888e6e31c4c5 # GDAL autotest copy (autotest/gcore/data/gtiff), unmodified; checked against the GDAL checksums of the autotest suite in lerc_integration_test.go
+unreferenced lerc/testdata/gdal-zstd/rgbsmall_LERC_ZSTD_tiled_separate.tif sha256:a74e3a7da1fa496bef9fa12a1cbdfb5ae58da7cf16777c7914dc415174756bf4 # GDAL autotest copy (autotest/gcore/data/gtiff), unmodified; checked against the GDAL checksums of the autotest suite in lerc_integration_test.go
+unreferenced lerc/testdata/gdal-zstd/rgbsmall_LERC_ZSTD_tiled.tif sha256:2848e24fe936a5695f19dcba30906e5660ab516e9f46c88e6c7e399175bdf9b1 # GDAL autotest copy (autotest/gcore/data/gtiff), unmodified; checked against the GDAL checksums of the autotest suite in lerc_integration_test.go
+unreferenced lerc/testdata/gdal-zstd/rgbsmall_LERC_ZSTD.tif sha256:f663697a5298335ca0209311101ec670152df956c7738eebf894ef9b5b681807 # GDAL autotest copy (autotest/gcore/data/gtiff), unmodified; checked against the GDAL checksums of the autotest suite in lerc_integration_test.go
+unreferenced lerc/testdata/gdal/byte_LERC_DEFLATE_tiled.tif sha256:76ff0191e881a4959a8067b32e801bf17243c657b1ee9159b4ac36b89d8a1c35 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/byte_LERC_DEFLATE.tif sha256:8353ec90b943603a443932c5be651ba3b4ffb3bb9a382bccac60f1c369bfa4e7 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/byte_LERC_tiled.tif sha256:566bf3395209913ba6c3004404475026ce0e7a38855c74ab0b0898ef29b2d2ff # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/byte_lerc.tif sha256:1a6e99779ab9dab42f159c6aaab7edd3d3a6a0701247ee4e699f0ca104541913 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/gtiff_byte_LERC.tif sha256:891c1a439668c1037960e91d911cb1706aa262284666ff3a7bf9b21fcbdad304 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/lerc_float32_with_mask.tif sha256:eac51b2acb29fc5af6ce596f74279b07722cd922a63a5e99ab5fe0c1c98dcbd7 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/lerc_float64_with_mask.tif sha256:a82296e089289ebd1974bc85edb244d1f009ac14f980aeae663a1ff951f93c19 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/lerc_int16.tif sha256:c950061e3b2876ce1e31ae6bb6775dbd2ff963d3b6ad09b4b42e4d8964015776 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/lerc_int32.tif sha256:8bf8fd9553cadc2bd26241399a8a9a83bbdc47015141cad5f0804ea56a675df3 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/lerc_int8.tif sha256:fbabf4046d1b09425b9a22266cfc41a83c633296dd55e91d60369f53b5e1f00c # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/lerc_uint16.tif sha256:eb4bdff91f9df844a09f2086727eff86f79bf7433b7ead55c6ca41698e45e136 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/lerc_uint32.tif sha256:475e4435b445506325ffde6395a34cbc9c891b79987ecd3d20c2263eae29d9ef # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/rgbsmall_LERC_DEFLATE_separate.tif sha256:7004294a5cbaf2a9fe88ba956f933f57661cd91230a876b716150b18741bf2a4 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/rgbsmall_LERC_DEFLATE_tiled_separate.tif sha256:605bf76902e706aeaa951e87791379336a51cd050fb29a1dc075b94f6de96f22 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/rgbsmall_LERC_DEFLATE_tiled.tif sha256:be291eaaf5919e831a9cf9a68f8ba18663899315b0bf6f8fffa22be55fa9f9db # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/rgbsmall_LERC_DEFLATE.tif sha256:fda480baf7899d31189f703d28b79a63fe57feb65c84bbd6999423ee526f4700 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/rgbsmall_LERC_separate.tif sha256:e9e0712e510cf1f15dce8c4432eb9c3e2ad798649de658981a1021343fd90097 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/rgbsmall_LERC_tiled_separate.tif sha256:7d87feb8d2be66d05af4e101c1a916f0eea28d8413e1b8e87416298db5dcb7a0 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/rgbsmall_LERC_tiled.tif sha256:ca2745ac6e3b9af14f8e79ebdc93d7daf2a833236ca9ab842d246ac8f4b09828 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go
+unreferenced lerc/testdata/gdal/rgbsmall_LERC.tif sha256:8d70077889fd0d8e62bcfc4af5a602420483f0995bc19c85706bf5260bc07bf2 # GDAL autotest copy (autotest/gcore/data), unmodified; checked against the GDAL checksums of the autotest suite in lerc_test.go and lerc_integration_test.go

@@ -186,6 +186,7 @@ func sampleAt(b *Blob, i int) float64 {
 
 func TestReferenceBlobs(t *testing.T) {
 	cases := loadCases(t)
+	maxError := differentialTolerance(t, "lerc", "max_error")
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			buf, err := os.ReadFile(filepath.Join("testdata/gen", c.File))
@@ -208,7 +209,7 @@ func TestReferenceBlobs(t *testing.T) {
 				t.Fatalf("got %d blobs, want %d", len(blobs), c.Bands)
 			}
 			for bi := range blobs {
-				checkBand(t, &c, bi, &blobs[bi])
+				checkBand(t, &c, bi, &blobs[bi], maxError)
 			}
 		})
 	}
@@ -237,7 +238,7 @@ func TestVersionCoverage(t *testing.T) {
 	t.Logf("blobs per version: %v", seen)
 }
 
-func checkBand(t *testing.T, c *genCase, bi int, b *Blob) {
+func checkBand(t *testing.T, c *genCase, bi int, b *Blob, maxError float64) {
 	t.Helper()
 	ref := c.Ref.Bands[bi]
 	w, h, nd := c.Width, c.Height, c.Depth
@@ -302,7 +303,7 @@ func checkBand(t *testing.T, c *genCase, bi int, b *Blob) {
 					}
 					continue
 				}
-				if (!lossy && got != want) || (lossy && math.Abs(got-want) > tol(c, want)) {
+				if (!lossy && got != want) || (lossy && math.Abs(got-want) > tol(c, want, maxError)) {
 					if nBad < 5 {
 						t.Errorf("band %d: (%d,%d,%d) = %v, want %v (maxZError %v)", bi, x, y, d, got, want, c.MaxZError)
 					}
@@ -316,11 +317,12 @@ func checkBand(t *testing.T, c *genCase, bi int, b *Blob) {
 	}
 }
 
-// tol returns the allowed absolute error for a lossy sample: maxZError
-// (guaranteed by Lerc in double precision) plus the rounding of the final
-// cast to the sample type.
-func tol(c *genCase, want float64) float64 {
-	t := c.MaxZError + 4*(math.Nextafter(math.Abs(want), math.Inf(1))-math.Abs(want))
+// tol returns the allowed absolute error for a lossy sample: maxError
+// times maxZError (Lerc guarantees maxZError in double precision; maxError
+// is the tolerance "lerc max_error" of differentialFile) plus the rounding
+// of the final cast to the sample type.
+func tol(c *genCase, want, maxError float64) float64 {
+	t := maxError*c.MaxZError + 4*(math.Nextafter(math.Abs(want), math.Inf(1))-math.Abs(want))
 	if c.DataType == "float32" {
 		f := float32(math.Abs(want))
 		t += float64(math.Nextafter32(f, float32(math.Inf(1))) - f)

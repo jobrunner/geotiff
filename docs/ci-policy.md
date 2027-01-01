@@ -417,7 +417,14 @@ A new required check needs a line in `required-checks.txt` and an entry
 in the ruleset (and in `.github/policy/ruleset.json`). The tests in
 `tools/qa` fail if a line names a job that is not in the listed workflow
 file, or if the lines and the required checks of `ruleset.json` differ;
-`merge-gate` itself is the only required check without a line.
+`merge-gate` itself is the only required check without a line. The two
+parts take two pull requests: the first adds the job and the line, and
+lists the check in `awaitingRuleset` in `tools/qa/mergegate_test.go`;
+after the owner has changed the ruleset, the second records it in
+`ruleset.json` and removes the check from that list. The line takes
+effect as soon as the first pull request is merged, since `merge-gate`
+reads `required-checks.txt` from `main`. `differential` and
+`differential (tree)` await the ruleset.
 
 ### Evaluation
 
@@ -673,8 +680,53 @@ pins by image digest, and records the tool versions it finds in
 `versions.json`. `qa differential` compares that output with the
 checkout and writes the gate report `differential`
 (`docs/qa-report-schema.md`). `scripts/regen.sh`, `reference-env.txt`
-and `tools/qa` name this requirement CI-004. No CI job runs the
-comparison yet.
+and `tools/qa` name this requirement CI-004.
+
+The job `differential` of `ci.yml` runs the comparison for every pull
+request and every push; `.github/policy/required-checks.txt` lists it
+as a required check. Its job container is the
+image of `reference-env.txt`, named by the same digest (the tripwire
+`TestReferenceEnvPinned` in `tools/qa` fails otherwise).
+`scripts/reference-env-setup.sh` completes the image with the pinned
+packages, pylerc and the upstream archives of the CCITT corpus, with the
+same commands that `scripts/reference-env.sh` runs locally, so the job
+needs no nested container. The job has no secrets and reads the
+repository contents only. It builds `qa`, runs
+`scripts/regen.sh --offline "$RUNNER_TEMP/regen"` and then `qa differential`, also
+when the regeneration failed, so that a missing tool or reference file
+ends as an infrastructure error and never as a pass. After a failure it
+uploads the regenerated corpora, `versions.json` and the report as the
+artifact `differential-regen`, kept for 7 days; the gate report
+`qa-report-differential` is uploaded last, in every case. The generators
+and the evaluator come from the pull request: changing them, a fixture or
+`differential.txt` needs an approval ([Approval path](#approval-path)).
+
+The image has no git, so the job checks out a GitHub tarball of the
+commit. A tarball honours the attributes `export-ignore` and
+`export-subst`, a git checkout does not, so such an attribute could hide a
+fixture from the comparison or change its content. The tarball tree must
+therefore equal the git tree. The authoritative check is the job
+`differential (tree)`, a required check of its own, which `differential`
+also needs: it rejects both attributes in every `.gitattributes` and
+compares `git archive` of the commit with its git checkout. `differential`
+repeats the attribute check on the tarball before the regeneration as
+defence in depth only, since it cannot see a `.gitattributes` that
+excludes itself with `export-ignore`. Both checks fail when `grep` reports
+an error, not only on a match. Every `.gitattributes` is a control surface
+of the kind `policy`.
+
+Network access differs between CI and a local run. Locally,
+`scripts/reference-env.sh` runs the generators with `--network none`. A job
+container cannot drop its network, so the job downloads only in the setup
+step, where the package versions, the pylerc hashes and the checksums of
+the CCITT archives are verified, and then runs `scripts/regen.sh
+--offline`: `internal/ccitt/testdata/gen.sh` then fails with exit status 2
+instead of downloading an archive that is missing from
+`GEOTIFF_DL_CACHE`. No other generator downloads anything. Nothing stops
+a generator of a pull request from opening a connection of its own in CI;
+a change of a generator needs an approval.
+
+Locally:
 
 ```sh
 scripts/reference-env.sh scripts/regen.sh .regen
@@ -742,7 +794,23 @@ inverse (`ilon`, `ilat`) of every CRS, which is PROJ's inverse and not a
 round trip through the Go code. `crs roundtrip_deg` (degrees) is the
 tolerance of that round trip in the tests of the library, and
 `jpeg max_sample_delta`, `webp max_sample_delta` and `lerc max_error` are
-those of the lossy codecs. An unknown key,
+those of the lossy codecs. The tests of the library read the tolerances
+from the same file and fail when a line they need is missing:
+
+| Tolerance | Test | Meaning |
+|---|---|---|
+| `crs projected_m` | `TestReferencePROJ` (`crs`) | Distance in metres between a projected forward result and PROJ. |
+| `crs geographic_deg` | `TestReferencePROJ` (`crs`) | Distance in degrees between a geographic forward result, or any inverse result, and PROJ; a longitude difference counts with the cosine of the latitude. |
+| `crs roundtrip_deg` | `TestRoundTrip` (`crs`) | Largest difference in degrees of a forward and inverse transformation with a Helmert datum shift. |
+| `jpeg max_sample_delta`, `webp max_sample_delta` | `TestGDALConformance` | Largest absolute difference of an 8-bit sample from the decoding of GDAL. |
+| `lerc max_error` | `TestReferenceBlobs` (`lerc`) | Largest error of a lossy sample from the original value, as a multiple of the `maxZError` of its case; the rounding of the cast to the sample type is added. |
+
+The limit of 0.1 on the mean absolute sample difference of the lossy
+codecs in `conformance_test.go` is not yet in `differential.txt`: the
+evaluator knows no such metric, so moving it needs two pull requests, the
+evaluator first and then the file (a planned follow-up).
+
+An unknown key,
 domain or metric, a glob character or an unclean path, a repeated entry,
 or an entry without a reason, is an error. The file is a quality file:
 widening or adding a tolerance, adding an `unreferenced` line and changing

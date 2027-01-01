@@ -8,6 +8,8 @@ fuzz (smoke)	.github/workflows/ci.yml	fuzz (smoke)
 SBOM	.github/workflows/ci.yml	SBOM
 coverage	.github/workflows/ci.yml	coverage
 api compatibility	.github/workflows/ci.yml	api compatibility
+differential	.github/workflows/ci.yml	differential
+differential (tree)	.github/workflows/ci.yml	differential (tree)
 govulncheck	.github/workflows/security.yml	govulncheck
 gitleaks	.github/workflows/security.yml	gitleaks
 zizmor	.github/workflows/security.yml	zizmor

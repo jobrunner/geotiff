@@ -52,6 +52,22 @@
       {
         "run_id": 49567368214,
         "run_attempt": 1,
+        "name": "differential",
+        "status": "completed",
+        "conclusion": "success",
+        "check_run_url": "https://api.github.com/repos/jobrunner/geotiff/check-runs/152623160964"
+      },
+      {
+        "run_id": 49567368214,
+        "run_attempt": 1,
+        "name": "differential (tree)",
+        "status": "completed",
+        "conclusion": "success",
+        "check_run_url": "https://api.github.com/repos/jobrunner/geotiff/check-runs/152623160965"
+      },
+      {
+        "run_id": 49567368214,
+        "run_attempt": 1,
         "name": "licenses",
         "status": "completed",
         "conclusion": "success",
@@ -332,6 +348,22 @@
         "status": "completed",
         "conclusion": "success",
         "check_run_url": "https://api.github.com/repos/jobrunner/geotiff/check-runs/152623093276"
+      },
+      {
+        "run_id": 49567350312,
+        "run_attempt": 1,
+        "name": "differential",
+        "status": "completed",
+        "conclusion": "success",
+        "check_run_url": "https://api.github.com/repos/jobrunner/geotiff/check-runs/152623093283"
+      },
+      {
+        "run_id": 49567350312,
+        "run_attempt": 1,
+        "name": "differential (tree)",
+        "status": "completed",
+        "conclusion": "success",
+        "check_run_url": "https://api.github.com/repos/jobrunner/geotiff/check-runs/152623093284"
       },
       {
         "run_id": 49567350312,

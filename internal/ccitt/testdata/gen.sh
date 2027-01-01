@@ -5,23 +5,26 @@
 # 4.x) and gdal_translate (GDAL 3.x, built with libtiff). The reference corpus
 # is produced in the pinned reference environment by scripts/regen.sh.
 #
-# Usage: bash internal/ccitt/testdata/gen.sh [--out DIR] [--fetch-only]
+# Usage: bash internal/ccitt/testdata/gen.sh [--out DIR] [--fetch-only | --offline]
 #
 # DIR defaults to this directory; another DIR must be empty or hold a
 # manifest.json from an earlier run. The upstream archives are verified against
 # the SHA-256 checksums below. If GEOTIFF_DL_CACHE names a directory, the
 # archives are taken from there and downloaded into it only when missing;
-# --fetch-only fills that directory and generates nothing.
+# --fetch-only fills that directory and generates nothing. With --offline, a
+# missing archive is an error (exit status 2) instead of a download.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 out=$here
 fetch_only=false
+offline=false
 while [ $# -gt 0 ]; do
     case "$1" in
         --out) out=$2; shift 2 ;;
         --fetch-only) fetch_only=true; shift ;;
-        *) echo "usage: gen.sh [--out DIR] [--fetch-only]" >&2; exit 2 ;;
+        --offline) offline=true; shift ;;
+        *) echo "usage: gen.sh [--out DIR] [--fetch-only | --offline]" >&2; exit 2 ;;
     esac
 done
 
@@ -33,6 +36,10 @@ mkdir -p "$dl"
 # fetch NAME URL SHA256 makes $dl/NAME available and verifies its checksum.
 fetch() {
     if [ ! -f "$dl/$1" ]; then
+        if $offline; then
+            echo "gen.sh: $1 is not in $dl and --offline forbids the download" >&2
+            exit 2
+        fi
         python3 -I -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' \
             "$2" "$dl/$1.part"
         mv "$dl/$1.part" "$dl/$1"
