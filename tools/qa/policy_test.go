@@ -512,12 +512,47 @@ func TestRepoSurfacesFile(t *testing.T) {
 		"licensing_test.go":            "policy", "LICENSES/Apache-2.0.txt": "policy", "LICENSES/sub/x.txt": "policy",
 		"NOTICE": "policy", "lerc/NOTICE": "policy", ".github/quality/fuzz-recipient.pem": "policy",
 		".github/quality/reference-env.txt": "policy", "testdata/requirements.txt": "policy",
-		"testdata/gen.py": "fixtures", "scripts/regen.sh": "script",
+		".github/quality/differential.txt": "quality",
+		"testdata/gen.py":                  "fixtures", "scripts/regen.sh": "script",
 		"codec/lzw.go": "", "LICENSE": "",
 	} {
 		if got := surfaceKind(s, p); got != want {
 			t.Errorf("%s: kind %q, want %q", p, got, want)
 		}
+	}
+}
+
+// TestDifferentialFileAdded checks with the surfaces file of the
+// repository that adding .github/quality/differential.txt, which brings
+// the first tolerances and unreferenced fixtures, needs an approval, and
+// that widening a tolerance in it does as well.
+func TestDifferentialFileAdded(t *testing.T) {
+	f, err := os.Open("../../.github/policy/surfaces.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	surfaces, err := ParseSurfaces(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const p = ".github/quality/differential.txt"
+	got, err := EvaluatePolicy([]Change{{'A', p, ""}}, memRead(map[string]string{"H:" + p: "tolerance crs projected_m 0.001 # a millimetre\n"}), regularMode, surfaces, "B", "H")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Finding{{Path: p, Kind: "quality", Reason: "file_added", Detail: p, NeedsAuth: true}}
+	if !slices.Equal(got, want) {
+		t.Errorf("added: got %+v, want %+v", got, want)
+	}
+	got, err = EvaluatePolicy([]Change{{'M', p, ""}}, memRead(map[string]string{
+		"B:" + p: "tolerance crs projected_m 0.001 # a millimetre\n", "H:" + p: "tolerance crs projected_m 0.01 # a centimetre\n"}), regularMode, surfaces, "B", "H")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []Finding{{Path: p, Kind: "quality", Reason: "tolerance_widened", Detail: "crs projected_m 0.001 -> 0.01", NeedsAuth: true}}
+	if !slices.Equal(got, want) {
+		t.Errorf("widened: got %+v, want %+v", got, want)
 	}
 }
 

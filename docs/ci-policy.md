@@ -97,7 +97,8 @@ reports renames but no copies.
 ### Quality files
 
 The files in `.github/quality` of kind `quality` (`coverage.txt`,
-`mutation.txt`, `bench.txt`) are compared by their values.
+`mutation.txt`, `bench.txt`, `differential.txt`) are compared by their
+values.
 
 | Change | Reason | Needs approval |
 |---|---|---|
@@ -105,18 +106,25 @@ The files in `.github/quality` of kind `quality` (`coverage.txt`,
 | Floor lowered | `floor_lowered` | Yes |
 | Package added | `package_added` | Yes |
 | Package removed | `package_removed` | Yes |
-| File added | `file_added` | No |
+| File added | `file_added` | No; yes for `differential.txt` |
 | File removed | `file_removed` | Yes |
 | Comments only | `comment_only` | No |
 | Tolerance widened | `tolerance_widened` | Yes |
 | Tolerance narrowed | `tolerance_narrowed` | No |
+| Tolerance added | `tolerance_added` | Yes |
+| Tolerance removed | `tolerance_removed` | No |
 | Time gate made non-blocking | `time_blocking_disabled` | Yes |
 | Time gate made blocking | `time_blocking_enabled` | No |
 | Time method changed | `time_method_changed` | Yes |
 | Exclusion added | `exclusion_added` | Yes |
 | Exclusion removed | `exclusion_removed` | No |
 
-The tolerances and the time gate belong to `bench.txt`. For the
+The time gate belongs to `bench.txt`. Both `bench.txt` and
+`differential.txt` have tolerances and exclusions; in `differential.txt`
+the exclusions are the `unreferenced` lines, and only there can a
+tolerance be added or removed. An added `differential.txt` is parsed and
+needs an approval, because its first version sets the tolerances
+([Differential testing](#differential-testing)). For the
 significance test, a higher `time-min-effect-pct` and a lower `time-alpha`
 or `time-min-rounds` count as a widened tolerance, the opposite as a
 narrowed one. The ratchet pull
@@ -654,6 +662,61 @@ GitHub disables scheduled workflows of a public repository after 60 days
 without repository activity. The drift check then stops without a failing
 run. Enable the workflow again on the Actions tab, or start it manually with
 `workflow_dispatch`, after a period without commits.
+
+## Differential testing
+
+The committed reference fixtures come from GDAL, PROJ and LERC, never
+from the Go code under test. `scripts/regen.sh` regenerates all of them
+in the reference environment that `.github/quality/reference-env.txt`
+pins by image digest, and records the tool versions it finds in
+`versions.json`. `qa differential` compares that output with the
+checkout and writes the gate report `differential`
+(`docs/qa-report-schema.md`). The workflow comments refer to this
+requirement as CI-004. No CI job runs the comparison yet.
+
+```sh
+scripts/reference-env.sh scripts/regen.sh .regen
+go -C tools/qa run . differential -want "$PWD" -got "$PWD/.regen" \
+    -config "$PWD/.github/quality/differential.txt" \
+    -versions "$PWD/.regen/versions.json" \
+    -expect-env "$PWD/.github/quality/reference-env.txt"
+```
+
+- A version of GDAL, PROJ, Python, pylerc or libtiff in `versions.json`
+  that is missing or differs from `reference-env.txt`, and a reference
+  file that the regeneration did not write, are infrastructure errors
+  (exit status 2). The references are then not compared.
+- The manifests (`testdata/gdal/manifest.json`,
+  `lerc/testdata/gen/cases.json`, `lerc/testdata/esri/expected.json`,
+  `internal/ccitt/testdata/manifest.json`) are compared field by field,
+  with the cases keyed by their file. `crs/testdata/reference.csv` is
+  compared per point with the tolerances below. Every other regenerated
+  file must equal the committed one byte for byte. A difference fails the
+  gate with the category `code`.
+- Every committed file below a directory named `testdata` must either be
+  written by the regeneration or match an `unreferenced` line of
+  `.github/quality/differential.txt`. Otherwise the gate fails with
+  `unreferenced_fixture` and the category `policy`. Adding a fixture needs
+  no approval ([Fixtures](#fixtures)), so this rule keeps a fixture that
+  no reference tool produced out of the repository.
+
+`differential.txt` holds one entry per line, each with a reason after
+`#`:
+
+```text
+tolerance <domain> <metric> <value> # <reason>
+unreferenced <glob> # <reason>
+```
+
+The known tolerances are `crs projected_m` (metres), `crs geographic_deg`
+and `crs roundtrip_deg` (degrees), which `qa differential` applies to the
+forward results and to the inverse of `reference.csv`, and
+`jpeg max_sample_delta`, `webp max_sample_delta` and `lerc max_error`,
+which the tests of the library apply to the lossy codecs. An unknown key,
+domain or metric, or an entry without a reason, is an error. The file is
+a quality file: widening or adding a tolerance and adding an
+`unreferenced` line need an approval, narrowing or removing one does not
+([Quality files](#quality-files)).
 
 ## Fuzzing
 
