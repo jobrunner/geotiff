@@ -324,6 +324,24 @@ func TestDifferentialExternal(t *testing.T) {
 		}
 	})
 
+	t.Run("symbolic link directory is not followed", func(t *testing.T) {
+		r := newExternalRun(t)
+		outside := filepath.Join(r.dir, "outside")
+		writeTree(t, outside, "secret.tif", "outside the corpus")
+		if err := os.Symlink(outside, filepath.Join(r.want, "testdata/external/linked")); err != nil {
+			t.Fatal(err)
+		}
+		writeTree(t, r.dir, "events.json", events(t,
+			"run TestExternalCorpus", "output TestExternalCorpus "+marker("testdata/external/linked/secret.tif", "secret.tif", "checksum band 1", "1", "2"),
+			"fail TestExternalCorpus", "run TestExtendedCorpus", "pass TestExtendedCorpus", "fail -"))
+		if err := runDifferential(r.args()); !errors.Is(err, errGate) {
+			t.Fatalf("error %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(r.copies, "testdata/external/linked/secret.tif")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("file behind a linked directory copied: %v", err)
+		}
+	})
+
 	infra := func(name, want string, modify func(r *externalRun) []string) {
 		t.Run(name, func(t *testing.T) {
 			r := newExternalRun(t, "run TestExternalCorpus", "pass TestExternalCorpus", "run TestExtendedCorpus", "pass TestExtendedCorpus", "pass -")

@@ -236,36 +236,44 @@ func versionProblems(versions, expected map[string]string) ([]string, error) {
 	return out, nil
 }
 
-// inputPath maps the input file of a deviation to the file to copy: a
-// path extended/<name> to the file of the extended corpus, a path below
-// testdata/external to the file of the checkout. Other paths are not
-// copied.
-func inputPath(file string, o externalOptions) string {
+// inputPath maps the input file of a deviation to the file to copy, as a
+// root and a slash-separated path below it: a path extended/<name> to the
+// extended corpus, a path below testdata/external to the checkout, with
+// testdata/external as the first components of rel. Other paths are not
+// copied (root is empty).
+func inputPath(file string, o externalOptions) (root, rel string) {
 	if !filepath.IsLocal(file) {
-		return ""
+		return "", ""
 	}
 	clean := filepath.ToSlash(filepath.Clean(file))
 	switch {
 	case strings.HasPrefix(clean, "extended/"):
-		return filepath.Join(o.extended, filepath.FromSlash(strings.TrimPrefix(clean, "extended/")))
+		return o.extended, strings.TrimPrefix(clean, "extended/")
 	case strings.HasPrefix(clean, externalCorpusDir+"/"):
-		return filepath.Join(o.want, filepath.FromSlash(clean))
+		return o.want, clean
 	}
-	return ""
+	return "", ""
 }
 
-// copyInput copies the regular file src to dst; anything else, such as a
-// symbolic link, is left out with a note.
-func copyInput(src, dst string) error {
-	st, err := os.Lstat(src)
-	if err != nil {
-		return err
+// copyInput copies the file rel below root to dst. It copies nothing, with
+// a note, when any component of rel is a symbolic link or the file is not
+// a regular file, so a link cannot lead the copy out of the corpus.
+func copyInput(root, rel, dst string) error {
+	p := root
+	segs := strings.Split(rel, "/")
+	for i, seg := range segs {
+		p = filepath.Join(p, seg)
+		st, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		last := i == len(segs)-1
+		if st.Mode()&os.ModeSymlink != 0 || (last && !st.Mode().IsRegular()) || (!last && !st.IsDir()) {
+			fmt.Printf("note: %s is not a regular file below plain directories; not copied\n", rel)
+			return nil
+		}
 	}
-	if !st.Mode().IsRegular() {
-		fmt.Printf("note: %s is not a regular file; not copied\n", src)
-		return nil
-	}
-	data, err := os.ReadFile(src) //nolint:gosec // G304: an input of the external corpus, checked above
+	data, err := os.ReadFile(p) //nolint:gosec // G304: an input of the external corpus, checked above
 	if err != nil {
 		return err
 	}
@@ -332,14 +340,14 @@ func runDifferentialExternal(rep *gateReport, o externalOptions) error {
 	copied := false
 	for _, f := range findings {
 		name := strings.Join(slices.DeleteFunc([]string{f.Test, f.Case, f.Field}, func(s string) bool { return s == "" }), " ")
-		src := inputPath(f.File, o)
+		root, rel := inputPath(f.File, o)
 		fmt.Printf("FAIL %s: %s: expected %s, got %s\n", f.File, name, f.Expected, f.Actual)
 		rep.add(Item{File: f.File, Name: name, Reason: f.Reason, Expected: f.Expected, Actual: f.Actual})
-		if src == "" || o.copyInputs == "" {
+		if root == "" || o.copyInputs == "" {
 			continue
 		}
 		dst := filepath.Join(o.copyInputs, filepath.FromSlash(filepath.ToSlash(filepath.Clean(f.File))))
-		if err := copyInput(src, dst); err != nil {
+		if err := copyInput(root, rel, dst); err != nil {
 			fmt.Printf("note: input %s not copied: %v\n", f.File, err)
 			continue
 		}
