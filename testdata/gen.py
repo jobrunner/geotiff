@@ -6,12 +6,24 @@ pixels (band sequential, little-endian, as written by GDAL's ENVI driver) are
 the reference the Go tests compare against. Run from the repository root:
 
     python3 -I testdata/gen.py [--out DIR]
+    python3 -I testdata/gen.py --extended --seed N [--count K] --out DIR
 
 DIR defaults to testdata/gdal. An existing DIR is replaced only if it is
-empty or holds a manifest.json from an earlier run. Requires GDAL >= 3.11 (gdal_translate,
-gdalinfo, gdaladdo, gdaltransform) and PROJ (proj) on PATH. Only the
-Python standard library is used. The reference corpus is produced in the
-pinned reference environment by scripts/regen.sh.
+empty or holds a manifest.json from an earlier run.
+
+With --extended, the script writes the extended corpus instead: K random
+variants (default 48) of data type, band count, size, byte order,
+compression, predictor, tiling, BigTIFF and overviews, chosen by the seed
+N with the integer hash mix(), so that the same seed gives the same files
+and references in the same environment. Its manifest records the seed and
+the creation options of every case. The scheduled workflow
+differential.yml writes it with the run id as the seed, and
+TestExtendedCorpus compares the library with it.
+
+Requires GDAL >= 3.11 (gdal_translate, gdalinfo, gdaladdo, gdaltransform)
+and PROJ (proj) on PATH. Only the Python standard library is used. The
+reference corpus is produced in the pinned reference environment by
+scripts/regen.sh.
 """
 
 import argparse
@@ -100,16 +112,16 @@ def value(dtype, x, y, b, seed):
     raise ValueError(dtype)
 
 
-def write_envi(path, dtype, bands, seed=1):
+def write_envi(path, dtype, bands, seed=1, w=W, h=H):
     code, fmt = ENVI[dtype]
     with open(path + ".bin", "wb") as f:
         for b in range(bands):
-            for y in range(H):
-                for x in range(W):
+            for y in range(h):
+                for x in range(w):
                     v = value(dtype, x, y, b, seed)
                     f.write(struct.pack("<" + fmt, *(v if isinstance(v, tuple) else (v,))))
     with open(path + ".hdr", "w") as f:
-        f.write(f"ENVI\nsamples = {W}\nlines = {H}\nbands = {bands}\nheader offset = 0\n"
+        f.write(f"ENVI\nsamples = {w}\nlines = {h}\nbands = {bands}\nheader offset = 0\n"
                 f"file type = ENVI Standard\ndata type = {code}\ninterleave = bsq\nbyte order = 0\n")
     return path + ".bin"
 
@@ -174,23 +186,14 @@ def info(tif):
     return out
 
 
-def main():
-    global OUT
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--out", default=OUT, help="output directory (default: %(default)s)")
-    OUT = os.path.abspath(ap.parse_args().out)
-    # Replace only an earlier output of this script or an empty directory.
-    if os.path.exists(OUT):
-        if os.listdir(OUT) and not os.path.isfile(os.path.join(OUT, "manifest.json")):
-            sys.exit(f"gen.py: {OUT} is not empty and has no manifest.json; not deleting it")
-        shutil.rmtree(OUT)
-    os.makedirs(OUT)
-    work = tempfile.mkdtemp()
-    cases = []
+def make_add(out, work, cases):
+    """Return add(name, src, *opts, ...), which writes the case name into out
+    with gdal_translate and appends its references to cases. record adds
+    fields to the manifest case."""
 
     def add(name, src, *opts, lossy=False, ovr_ref=False, windows=(), translate=("gdal_translate",), post=None,
-            note=""):
-        tif = os.path.join(OUT, name + ".tif")
+            note="", record=None):
+        tif = os.path.join(out, name + ".tif")
         run(*translate, "-q", *opts, src, tif)
         if post:
             post(tif)
@@ -201,7 +204,7 @@ def main():
         c = {"file": name + ".tif", "sha256": sha}
         c.update(info(tif))
         if lossy:
-            with open(os.path.join(OUT, name + ".ref"), "wb") as f:
+            with open(os.path.join(out, name + ".ref"), "wb") as f:
                 f.write(raw)
             c["ref"] = name + ".ref"
         if ovr_ref:
@@ -219,7 +222,108 @@ def main():
                 c["windows"].append({"name": wname, "ovr": ovr, "srcwin": list(win), "sha256": sha})
         if note:
             c["note"] = note
+        if record:
+            c.update(record)
         cases.append(c)
+
+    return add
+
+
+def write_manifest(cases, extra):
+    """Write OUT/manifest.json with the tool versions, the fields of extra and the cases."""
+    m = {"gdal": run("gdalinfo", "--version").strip(), "proj": proj_version(), "python": platform.python_version()}
+    m.update(extra)
+    m["cases"] = cases
+    with open(os.path.join(OUT, "manifest.json"), "w") as f:
+        json.dump(m, f, indent=1)
+
+
+# The extended corpus: lossless variants only, so that every case has an
+# exact pixel hash. LERC is lossless with its default MAX_Z_ERROR of 0 and
+# supports neither 64-bit integers nor complex types. Floating-point LERC
+# stays little-endian: for a big-endian file, GDAL 3.13.2 hands the
+# byte-swapped samples to the LERC encoder, which stores every swapped
+# value that reads as NaN as masked, and decodes such a sample as a
+# byte-swapped NaN (a denormal). GDAL's decoding is then no reference.
+EXT_CODECS = ["NONE", "LZW", "DEFLATE", "PACKBITS", "ZSTD", "LZMA", "LERC", "LERC_DEFLATE", "LERC_ZSTD"]
+LERC_TYPES = {"Byte", "Int16", "UInt16", "Int32", "UInt32", "Float32", "Float64"}
+EXT_MAX_SIZE = 160
+
+
+def choose(seed, i, k, options):
+    """Option k of case i, chosen by the seed with mix(); no random module."""
+    return options[mix(seed, i, k, 99) % len(options)]
+
+
+def extended(add, work, seed, count):
+    """Write count random variants of the conformance cases (gen.py --extended)."""
+    for i in range(count):
+        dt = choose(seed, i, 0, list(ENVI))
+        bands = choose(seed, i, 1, [1, 1, 3])
+        w = 1 + mix(seed, i, 2, 99) % EXT_MAX_SIZE
+        h = 1 + mix(seed, i, 3, 99) % EXT_MAX_SIZE
+        codec = choose(seed, i, 4, [c for c in EXT_CODECS if not c.startswith("LERC") or dt in LERC_TYPES])
+        preds = ["1"]
+        if codec in ("LZW", "DEFLATE", "ZSTD", "LZMA") and not dt.startswith("C"):
+            preds = ["1", "2"] + (["3"] if dt in ("Float32", "Float64") else [])
+        pred = choose(seed, i, 5, preds)
+        big_ok = not (codec.startswith("LERC") and dt in ("Float32", "Float64"))
+        opts = ["-co", f"COMPRESS={codec}", "-co", f"PREDICTOR={pred}",
+                "-co", "ENDIANNESS=" + choose(seed, i, 6, ["LITTLE", "BIG"] if big_ok else ["LITTLE"]),
+                "-co", "BIGTIFF=" + choose(seed, i, 7, ["NO", "YES"])]
+        tiled = choose(seed, i, 8, [True, False])
+        if tiled:
+            opts += ["-co", "TILED=YES", "-co", f"BLOCKXSIZE={choose(seed, i, 9, [16, 32, 48, 64])}",
+                     "-co", f"BLOCKYSIZE={choose(seed, i, 10, [16, 32, 48, 64])}"]
+        else:
+            opts += ["-co", f"BLOCKYSIZE={1 + mix(seed, i, 11, 99) % h}"]
+        if bands > 1:
+            opts += ["-co", "INTERLEAVE=" + choose(seed, i, 12, ["PIXEL", "BAND"])]
+        levels = choose(seed, i, 13, [[], [2], [2, 4]]) if min(w, h) >= 8 else []
+        geo = ["-a_srs", "EPSG:32632", "-a_ullr", "500000", "5400000", str(500000 + w * 30), str(5400000 - h * 30)]
+        name = f"ext{i:03d}_{dt.lower()}_{codec.lower()}_p{pred}_{'tiled' if tiled else 'strip'}"
+        src = write_envi(os.path.join(work, f"ext{i:03d}"), dt, bands, seed=mix(seed, i, 14, 99), w=w, h=h)
+
+        def post(tif, levels=levels):
+            if levels:
+                run("gdaladdo", "-q", "-r", "nearest", tif, *map(str, levels))
+        add(name, src, *geo, *opts, ovr_ref=bool(levels), post=post,
+            record={"options": opts, "overview_levels": levels})
+
+
+def main():
+    global OUT
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--out", default=None, help="output directory (default: %s)" % OUT)
+    ap.add_argument("--extended", action="store_true", help="write the extended corpus (needs --seed and --out)")
+    ap.add_argument("--seed", type=int, help="seed of the extended corpus, 0 <= N < 2**63")
+    ap.add_argument("--count", type=int, default=48, help="cases of the extended corpus (default: %(default)s)")
+    args = ap.parse_args()
+    if args.extended:
+        if args.seed is None or not 0 <= args.seed < 2**63 or args.count < 1 or args.out is None:
+            ap.error("--extended needs --seed N with 0 <= N < 2**63, --count K >= 1 and --out DIR")
+        if os.path.abspath(args.out) == OUT:
+            ap.error("--extended does not write into " + OUT)
+    elif args.seed is not None:
+        ap.error("--seed needs --extended")
+    OUT = os.path.abspath(args.out or OUT)
+    # Replace only an earlier output of this script or an empty directory.
+    if os.path.exists(OUT):
+        if os.listdir(OUT) and not os.path.isfile(os.path.join(OUT, "manifest.json")):
+            sys.exit(f"gen.py: {OUT} is not empty and has no manifest.json; not deleting it")
+        shutil.rmtree(OUT)
+    os.makedirs(OUT)
+    work = tempfile.mkdtemp()
+    cases = []
+
+    add = make_add(OUT, work, cases)
+
+    if args.extended:
+        extended(add, work, args.seed, args.count)
+        write_manifest(cases, {"seed": args.seed, "extended": True})
+        shutil.rmtree(work)
+        print(f"{len(cases)} files of the extended corpus (seed {args.seed}) written to {OUT}", file=sys.stderr)
+        return
 
     bases = {}
     for dt in ENVI:
@@ -437,9 +541,7 @@ def main():
     add("single_strip_uncompressed", big_tif, "-outsize", "400", "300", "-ot", "Byte", "-scale",
         "-co", "BLOCKYSIZE=300")
 
-    with open(os.path.join(OUT, "manifest.json"), "w") as f:
-        json.dump({"gdal": run("gdalinfo", "--version").strip(), "proj": proj_version(),
-                   "python": platform.python_version(), "cases": cases}, f, indent=1)
+    write_manifest(cases, {})
     shutil.rmtree(work)
     print(f"{len(cases)} files written to {OUT}", file=sys.stderr)
 
