@@ -97,7 +97,8 @@ reports renames but no copies.
 ### Quality files
 
 The files in `.github/quality` of kind `quality` (`coverage.txt`,
-`mutation.txt`, `bench.txt`) are compared by their values.
+`mutation.txt`, `bench.txt`, `differential.txt`) are compared by their
+values.
 
 | Change | Reason | Needs approval |
 |---|---|---|
@@ -105,18 +106,26 @@ The files in `.github/quality` of kind `quality` (`coverage.txt`,
 | Floor lowered | `floor_lowered` | Yes |
 | Package added | `package_added` | Yes |
 | Package removed | `package_removed` | Yes |
-| File added | `file_added` | No |
+| File added | `file_added` | No; yes for `differential.txt` |
 | File removed | `file_removed` | Yes |
 | Comments only | `comment_only` | No |
 | Tolerance widened | `tolerance_widened` | Yes |
 | Tolerance narrowed | `tolerance_narrowed` | No |
+| Tolerance added | `tolerance_added` | Yes |
+| Tolerance removed | `tolerance_removed` | No |
 | Time gate made non-blocking | `time_blocking_disabled` | Yes |
 | Time gate made blocking | `time_blocking_enabled` | No |
 | Time method changed | `time_method_changed` | Yes |
 | Exclusion added | `exclusion_added` | Yes |
 | Exclusion removed | `exclusion_removed` | No |
 
-The tolerances and the time gate belong to `bench.txt`. For the
+The time gate belongs to `bench.txt`. Both `bench.txt` and
+`differential.txt` have tolerances and exclusions; in `differential.txt`
+the exclusions are the `unreferenced` lines, and only there can a
+tolerance be added or removed. A new hash on an existing `unreferenced`
+line counts as an added exclusion. An added `differential.txt` is parsed and
+needs an approval, because its first version sets the tolerances
+([Differential testing](#differential-testing)). For the
 significance test, a higher `time-min-effect-pct` and a lower `time-alpha`
 or `time-min-rounds` count as a widened tolerance, the opposite as a
 narrowed one. The ratchet pull
@@ -655,6 +664,91 @@ without repository activity. The drift check then stops without a failing
 run. Enable the workflow again on the Actions tab, or start it manually with
 `workflow_dispatch`, after a period without commits.
 
+## Differential testing
+
+The committed reference fixtures come from GDAL, PROJ and LERC, never
+from the Go code under test. `scripts/regen.sh` regenerates all of them
+in the reference environment that `.github/quality/reference-env.txt`
+pins by image digest, and records the tool versions it finds in
+`versions.json`. `qa differential` compares that output with the
+checkout and writes the gate report `differential`
+(`docs/qa-report-schema.md`). `scripts/regen.sh`, `reference-env.txt`
+and `tools/qa` name this requirement CI-004. No CI job runs the
+comparison yet.
+
+```sh
+scripts/reference-env.sh scripts/regen.sh .regen
+go -C tools/qa run . differential -want "$PWD" -got "$PWD/.regen" \
+    -config "$PWD/.github/quality/differential.txt" \
+    -versions "$PWD/.regen/versions.json" \
+    -expect-env "$PWD/.github/quality/reference-env.txt"
+```
+
+- A version of GDAL, PROJ, Python, pylerc or libtiff in `versions.json`
+  that is missing or differs from `reference-env.txt`, and a reference
+  file that the regeneration did not write, are infrastructure errors
+  (exit status 2). The references are then not compared.
+- The manifests (`testdata/gdal/manifest.json`,
+  `lerc/testdata/gen/cases.json`, `lerc/testdata/esri/expected.json`,
+  `internal/ccitt/testdata/manifest.json`) are compared field by field,
+  with the cases keyed by their file. `crs/testdata/reference.csv` is
+  compared per point with the tolerances below. Every other regenerated
+  file must equal the committed one byte for byte. A difference fails the
+  gate with the category `code`.
+- Every committed fixture must either be written by the regeneration or
+  be named, with its SHA-256, by an `unreferenced` line of
+  `.github/quality/differential.txt`. Otherwise the gate fails: with
+  `not_regenerated` and the category `code` for a file in a directory
+  that `scripts/regen.sh` writes, and with `unreferenced_fixture` and the
+  category `policy` elsewhere; that finding gives the hash for the line. A listed fixture whose content differs from the
+  hash is a `reference_mismatch` with the category `code`. A line whose
+  path is no longer such a fixture, because the file is gone or is now
+  regenerated, is reported as `stale_unreferenced` and does not block.
+  Adding a fixture needs no approval ([Fixtures](#fixtures)), so this
+  rule keeps a fixture that no reference tool produced out of the
+  repository. Lines name exact paths, never globs, so that a listed
+  directory cannot admit later files.
+- A fixture is a file below a directory named `testdata`, anywhere in
+  the checkout except in `.git` at its top, in the nested module
+  `tools/qa` and in the regeneration output when it lies inside the
+  checkout. Other dot directories, such as `.github`, are scanned. The list of excluded modules is fixed
+  in `tools/qa`; a `go.mod` elsewhere does not narrow the scope, so
+  `examples/pointserver` is in scope. The ten generator sources and
+  READMEs inside testdata directories are not fixtures; `tools/qa` lists
+  them by exact path, so a new one needs a change of the evaluator.
+  Nor is a fuzz corpus entry: a file `<dir>/testdata/fuzz/<FuzzName>/<file>`
+  whose `<dir>` holds no `testdata` directory and whose content starts
+  with `go test fuzz v1`. It carries no expected value, so a fix may add
+  a reproducer freely, while changing or deleting one still needs an
+  approval ([Fixtures](#fixtures)).
+- An entry that is not a regular file, such as a symbolic link, is an
+  error with the category `infrastructure`: anywhere in the regeneration
+  output, and in the checkout wherever its path has a `testdata`
+  directory. Links are never followed.
+
+`differential.txt` holds one entry per line, each with a reason after
+`#`:
+
+```text
+tolerance <domain> <metric> <value> # <reason>
+unreferenced <path> sha256:<64 lowercase hex digits> # <reason>
+```
+
+The known tolerances are `crs projected_m` (metres) and
+`crs geographic_deg` (degrees), which `qa differential` applies to
+`reference.csv`: `projected_m` to the forward result (`x`, `y`) of a
+projected CRS, `geographic_deg` to that of a geographic CRS and to the
+inverse (`ilon`, `ilat`) of every CRS, which is PROJ's inverse and not a
+round trip through the Go code. `crs roundtrip_deg` (degrees) is the
+tolerance of that round trip in the tests of the library, and
+`jpeg max_sample_delta`, `webp max_sample_delta` and `lerc max_error` are
+those of the lossy codecs. An unknown key,
+domain or metric, a glob character or an unclean path, a repeated entry,
+or an entry without a reason, is an error. The file is a quality file:
+widening or adding a tolerance, adding an `unreferenced` line and changing
+its hash need an approval, narrowing or removing one does not
+([Quality files](#quality-files)).
+
 ## Fuzzing
 
 Fuzz targets are discovered, not listed. `scripts/fuzz-targets.sh` asks
@@ -807,6 +901,10 @@ the check run is created.
   example an argument two lines below a `//nolint:gosec` line that precedes
   `exec.Command(`, is not reported, although the suppression then covers
   the changed code.
+- Only directories named exactly `testdata` define the fixture scope. A
+  case variant such as `TestData` on a case-sensitive file system lies
+  outside both the fixture rule of `qa policy` and the gate
+  `differential`.
 - The owner is an administrator. The boundary protects against agents. It
   does not protect against a compromised owner account.
 - The drift job cannot read `bypass_actors`: GitHub omits the field for the

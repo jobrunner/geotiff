@@ -9,9 +9,9 @@ CI-005.
 
 ## Writing a report
 
-The commands `bench`, `breaking`, `coverage`, `fuzz`, `listed`,
-`mergegate`, `mutation`, `mutation-diff`, `policy`, `ruleset` and `select`
-accept two flags:
+The commands `bench`, `breaking`, `coverage`, `differential`, `fuzz`,
+`listed`, `mergegate`, `mutation`, `mutation-diff`, `policy`, `ruleset` and
+`select` accept two flags:
 
 | Flag | Meaning |
 |---|---|
@@ -41,7 +41,7 @@ Schema version 1 has the following fields. All of them are always present.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema_version` | integer | Always `1`. A consumer rejects other values. |
-| `gate` | string | The command that wrote the report: `bench`, `breaking`, `coverage`, `fuzz`, `listed`, `mergegate`, `mutation`, `mutdiff`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`, `mutdiff` is `qa mutation-diff`. |
+| `gate` | string | The command that wrote the report: `bench`, `breaking`, `coverage`, `differential`, `fuzz`, `listed`, `mergegate`, `mutation`, `mutdiff`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`, `mutdiff` is `qa mutation-diff`. |
 | `status` | string | `passed`, `failed`, `error` or `pending` (only for `mergegate`), see [Status](#status). |
 | `category` | string | `code`, `quality_regression`, `infrastructure`, `flaky`, `policy` or `security`, see [Category](#category). |
 | `commit_sha` | string | The revision the gate evaluated (`-commit`). |
@@ -95,13 +95,14 @@ carries the category that a failure of the same gate would have.
 | `mutation` with a missing or unusable measurement of the current run | `infrastructure` |
 | `policy`, `ruleset`, `breaking` | `policy` |
 | `fuzz` | `security` |
+| `differential` | `code` for a difference from the regenerated references; `policy` when the only findings are unreferenced fixtures |
 | `mergegate` | `policy`; `infrastructure` when the gate fails only because completed runs lack an expected job |
 | `report` | `infrastructure` |
 | any gate with status `error` | `infrastructure` |
 | any gate whose report was rejected for a secret | `security` |
 
-`code` and `flaky` are reserved for gates that evaluate test results; no
-command of qa writes them yet.
+`flaky` is reserved for gates that evaluate test results; no command of
+qa writes it yet.
 
 ## Reasons by gate
 
@@ -113,6 +114,7 @@ command of qa writes them yet.
 | `mutdiff` | `mutant_lived` and `mutant_not_covered` (violations: the gate fails), `mutant_timed_out`, `mutant_not_viable` and `mutant_skipped` (not blocking), `equivalent` (listed by an entry that the pull request adds or changes) and `stale_equivalent` (an entry of the equivalents file matches no mutant; not blocking). `name` is the mutator type, `actual` the status, column, ordinal and line text of the mutant; a violation that an unchanged entry matches carries the note "re-approve the entry". |
 | `listed` | `floors_missing` |
 | `fuzz` | `crash` (the fuzzer found a failing input; `actual` names the inputs by identifiers such as `crash-1`), `corpus_failure` (an entry of the seed corpus fails: a committed reproducer or a value of `f.Add`) and `bundle_failed` (next to a crash: the encrypted crash bundle is missing, so the reproducer and the log are lost; the category stays `security`) |
+| `differential` | `reference_mismatch` (a value, a manifest field or the SHA-256 of a file differs from the regenerated one), `not_regenerated` (a committed case, field, row or file that the regeneration no longer writes, including an unlisted file in a directory that `scripts/regen.sh` writes), `not_committed` (a regenerated case, field, row or file that is not committed), `unreferenced_fixture` (a committed fixture that no generator writes and no `unreferenced` line of `differential.txt` names; `actual` gives its SHA-256 for the line) and `stale_unreferenced` (an `unreferenced` line whose path is no longer a committed fixture outside the regenerated ones; not blocking). A listed fixture whose content differs from the hash of its line is a `reference_mismatch` of its SHA-256. `file` is the repository-relative path, `name` the domain (`tiff`, `crs`, `lerc`, `ccitt`), the case and the field or tolerance; a missing side reads `(absent)`. |
 | `policy` | the reason of each finding that needs an approval, as in the policy report: `control_surface_changed`, `floor_lowered`, `exception_added` and others |
 | `mergegate` | `check_failed`, `check_pending`, `job_missing` |
 | `ruleset` | `ruleset_drift` |
@@ -154,6 +156,18 @@ started), a non-zero exit status without a failure of the target (a build
 or setup error, or the timeout of `go test`) and a run that matched no
 fuzz target are evaluation errors with the category `infrastructure`,
 never a pass. `docs/ci-policy.md` (Fuzzing) describes the jobs.
+
+`differential` compares the committed reference fixtures (`-want`, the
+checkout) with the output of `scripts/regen.sh` in the reference
+environment (`-got`), as `docs/ci-policy.md` (Differential testing)
+describes. `-config` is `.github/quality/differential.txt`, `-versions`
+the `versions.json` of the regeneration and `-expect-env`
+`.github/quality/reference-env.txt`. A tool version that is missing from
+`versions.json` or differs from the reference environment, a reference
+file that the regeneration lacks and a missing `versions.json` are
+evaluation errors with the category `infrastructure`, never a pass; the
+message names every missing or differing version. The artifact is
+`versions.json`.
 
 `mutdiff` is the diff mutation gate of a pull request, one report per
 selected package. `qa mutation-diff` reads the gremlins report of the

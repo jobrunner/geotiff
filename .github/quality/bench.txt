@@ -85,7 +85,3 @@ time-alpha 0.05
 time-min-effect-pct 5
 time-min-rounds 10
 exclude github.com/jobrunner/geotiff/BenchmarkReadWindowUncached
-# Temporary: the old fixture cog_uint16_deflate.tif had one stored DEFLATE
-# tile; the regenerated one is fully Huffman-coded (+10 to 14 % ns/op, same
-# decoder cost per tile). The next pull request removes this line.
-exclude github.com/jobrunner/geotiff/BenchmarkSampleUncached

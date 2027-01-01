@@ -11,6 +11,7 @@ func TestQualityDiff(t *testing.T) {
 		cov = ".github/quality/coverage.txt"
 		mut = ".github/quality/mutation.txt"
 		ben = ".github/quality/bench.txt"
+		dif = ".github/quality/differential.txt"
 	)
 	tests := []struct {
 		name         string
@@ -79,6 +80,26 @@ func TestQualityDiff(t *testing.T) {
 			wantReasons: []string{"file_added"}, wantDetails: []string{ben}, wantNeedAuth: []bool{false}},
 		{name: "file removed", path: cov, base: "lerc 96.7\n", nilHead: true,
 			wantReasons: []string{"file_removed"}, wantDetails: []string{cov}, wantNeedAuth: []bool{true}},
+		{name: "differential_tolerance_widened", path: dif, base: "tolerance crs projected_m 0.001 # a\n", head: "tolerance crs projected_m 0.002 # a\n",
+			wantReasons: []string{"tolerance_widened"}, wantDetails: []string{"crs projected_m 0.001 -> 0.002"}, wantNeedAuth: []bool{true}},
+		{name: "differential_tolerance_tightened", path: dif, base: "tolerance crs projected_m 0.002 # a\n", head: "tolerance crs projected_m 0.001 # a\n",
+			wantReasons: []string{"tolerance_narrowed"}, wantDetails: []string{"crs projected_m 0.002 -> 0.001"}, wantNeedAuth: []bool{false}},
+		{name: "differential_tolerance_removed", path: dif, base: "tolerance crs projected_m 0.001 # a\ntolerance lerc max_error 0 # b\n", head: "tolerance lerc max_error 0 # b\n",
+			wantReasons: []string{"tolerance_removed"}, wantDetails: []string{"crs projected_m 0.001"}, wantNeedAuth: []bool{false}},
+		{name: "differential_tolerance_added", path: dif, base: "tolerance lerc max_error 0 # b\n", head: "tolerance jpeg max_sample_delta 1 # a\ntolerance lerc max_error 0 # b\n",
+			wantReasons: []string{"tolerance_added"}, wantDetails: []string{"jpeg max_sample_delta 1"}, wantNeedAuth: []bool{true}},
+		{name: "differential_unreferenced_added", path: dif, base: "unreferenced a/testdata/x sha256:0000000000000000000000000000000000000000000000000000000000000000 # a\n", head: "unreferenced a/testdata/x sha256:0000000000000000000000000000000000000000000000000000000000000000 # a\nunreferenced lerc/testdata/gdal/b.tif sha256:1111111111111111111111111111111111111111111111111111111111111111 # b\n",
+			wantReasons: []string{"exclusion_added"}, wantDetails: []string{"lerc/testdata/gdal/b.tif sha256:1111111111111111111111111111111111111111111111111111111111111111"}, wantNeedAuth: []bool{true}},
+		{name: "differential_unreferenced_hash_changed", path: dif, base: "unreferenced a/testdata/x sha256:0000000000000000000000000000000000000000000000000000000000000000 # a\n", head: "unreferenced a/testdata/x sha256:1111111111111111111111111111111111111111111111111111111111111111 # a\n",
+			wantReasons: []string{"exclusion_added"}, wantDetails: []string{"a/testdata/x sha256:1111111111111111111111111111111111111111111111111111111111111111"}, wantNeedAuth: []bool{true}},
+		{name: "differential_unreferenced_removed", path: dif, base: "unreferenced a/testdata/x sha256:0000000000000000000000000000000000000000000000000000000000000000 # a\nunreferenced b/testdata/y sha256:1111111111111111111111111111111111111111111111111111111111111111 # b\n", head: "unreferenced b/testdata/y sha256:1111111111111111111111111111111111111111111111111111111111111111 # b\n",
+			wantReasons: []string{"exclusion_removed"}, wantDetails: []string{"a/testdata/x sha256:0000000000000000000000000000000000000000000000000000000000000000"}, wantNeedAuth: []bool{false}},
+		{name: "differential_reason_only", path: dif, base: "tolerance crs projected_m 0.001 # a\n", head: "tolerance crs projected_m 1e-3 # a millimetre\n",
+			wantReasons: []string{"comment_only"}, wantDetails: []string{""}, wantNeedAuth: []bool{false}},
+		{name: "differential_file_added", path: dif, nilBase: true, head: "tolerance crs projected_m 0.001 # a\n",
+			wantReasons: []string{"file_added"}, wantDetails: []string{dif}, wantNeedAuth: []bool{true}},
+		{name: "differential_file_removed", path: dif, base: "tolerance crs projected_m 0.001 # a\n", nilHead: true,
+			wantReasons: []string{"file_removed"}, wantDetails: []string{dif}, wantNeedAuth: []bool{true}},
 		{name: "order by package then column", path: mut, base: "b 50 50\na 50 50\n", head: "b 49 49\na 49 49\n",
 			wantReasons:  []string{"floor_lowered", "floor_lowered", "floor_lowered", "floor_lowered"},
 			wantDetails:  []string{"a efficacy 50 -> 49", "a mutant-coverage 50 -> 49", "b efficacy 50 -> 49", "b mutant-coverage 50 -> 49"},
@@ -121,6 +142,15 @@ func mwBench(alpha, effect, rounds string) string {
 	return "time-method mann-whitney\ntime-alpha " + alpha + "\ntime-min-effect-pct " + effect + "\ntime-min-rounds " + rounds + "\n"
 }
 
+// TestQualityDiffDifferentialAddedInvalid checks that an added
+// differential.txt is parsed: an unparseable file is an error, not a
+// finding.
+func TestQualityDiffDifferentialAddedInvalid(t *testing.T) {
+	if got, err := QualityDiff(".github/quality/differential.txt", nil, []byte("bogus\n")); err == nil {
+		t.Errorf("got %+v, want an error", got)
+	}
+}
+
 func TestQualityDiffErrors(t *testing.T) {
 	tests := []struct {
 		name, path, base, head string
@@ -128,6 +158,10 @@ func TestQualityDiffErrors(t *testing.T) {
 		{"unparseable_head", ".github/quality/mutation.txt", "codec 75.0 70\n", "codec 75,0 70\n"},
 		{"unparseable_base", ".github/quality/coverage.txt", "lerc x\n", "lerc 90\n"},
 		{"bench unknown key", ".github/quality/bench.txt", "exclude a\n", "bogus 1\n"},
+		{"differential unparseable head", ".github/quality/differential.txt", "tolerance crs projected_m 1 # a\n", "tolerance crs projected_m x # a\n"},
+		{"differential glob", ".github/quality/differential.txt", "tolerance crs projected_m 1 # a\n", "unreferenced lerc/testdata/gdal/** sha256:0000000000000000000000000000000000000000000000000000000000000000 # a\n"},
+		{"differential unknown key", ".github/quality/differential.txt", "tolerance crs projected_m 1 # a\n", "exclude a # a\n"},
+		{"differential unparseable base", ".github/quality/differential.txt", "tolerance crs projected_m 1\n", "tolerance crs projected_m 1 # a\n"},
 		{"unknown path", "README.md", "a\n", "b\n"},
 		{"quality dir other file", ".github/quality/other.txt", "a 1\n", "a 2\n"},
 	}

@@ -25,12 +25,16 @@ const (
 	qualityCoverage = ".github/quality/coverage.txt"
 	qualityMutation = ".github/quality/mutation.txt"
 	qualityBench    = ".github/quality/bench.txt"
+	qualityDiff     = ".github/quality/differential.txt"
 )
 
 // QualityDiff compares the base and head content of one quality baseline
 // semantically. p is the repository-relative path and selects the parser.
 // A nil side means the file does not exist there: an added file yields
-// file_added, a deleted one file_removed. Content that differs only in
+// file_added, a deleted one file_removed. file_added needs an
+// authorization only for differential.txt, whose first version brings the
+// tolerances and the unreferenced fixtures; that file is parsed when it
+// is added. Content that differs only in
 // comments yields one comment_only; identical content yields nothing.
 func QualityDiff(p string, base, head []byte) ([]Finding, error) {
 	p = path.Clean(p)
@@ -40,7 +44,7 @@ func QualityDiff(p string, base, head []byte) ([]Finding, error) {
 		cols = []string{"coverage"}
 	case qualityMutation:
 		cols = []string{"efficacy", "mutant-coverage"}
-	case qualityBench:
+	case qualityBench, qualityDiff:
 	default:
 		return nil, fmt.Errorf("%s is not a quality baseline", p)
 	}
@@ -50,6 +54,11 @@ func QualityDiff(p string, base, head []byte) ([]Finding, error) {
 	switch {
 	case base == nil && head == nil:
 		return nil, nil
+	case base == nil && p == qualityDiff:
+		if _, err := parseDifferentialConfig("head "+p, bytes.NewReader(head)); err != nil {
+			return nil, err
+		}
+		return []Finding{f("file_added", p, true)}, nil
 	case base == nil:
 		return []Finding{f("file_added", p, false)}, nil
 	case head == nil:
@@ -57,9 +66,12 @@ func QualityDiff(p string, base, head []byte) ([]Finding, error) {
 	}
 	var out []Finding
 	var err error
-	if p == qualityBench {
+	switch p {
+	case qualityBench:
 		out, err = diffBenchConfig(p, base, head, f)
-	} else {
+	case qualityDiff:
+		out, err = diffDifferentialConfig(p, base, head, f)
+	default:
 		out, err = diffBaseline(p, cols, base, head, f)
 	}
 	if err != nil {
@@ -173,6 +185,48 @@ func diffBenchConfig(p string, base, head []byte, f func(reason, detail string, 
 	for _, x := range slices.Compact(slices.Sorted(slices.Values(bc.Exclude))) {
 		if !slices.Contains(hc.Exclude, x) {
 			out = append(out, f("exclusion_removed", x, false))
+		}
+	}
+	return out, nil
+}
+
+// diffDifferentialConfig compares two versions of differential.txt. A
+// larger or new tolerance widens the gate, as does a new unreferenced
+// path or a new hash for a listed path; both need an authorization. A
+// smaller or removed tolerance and a removed path do not: the evaluator
+// and the tests fail without a tolerance they need.
+func diffDifferentialConfig(p string, base, head []byte, f func(reason, detail string, auth bool) Finding) ([]Finding, error) {
+	bc, err := parseDifferentialConfig("base "+p, bytes.NewReader(base))
+	if err != nil {
+		return nil, err
+	}
+	hc, err := parseDifferentialConfig("head "+p, bytes.NewReader(head))
+	if err != nil {
+		return nil, err
+	}
+	var out []Finding
+	for _, k := range unionKeys(bc.Tolerances, hc.Tolerances) {
+		b, inBase := bc.Tolerances[k]
+		h, inHead := hc.Tolerances[k]
+		switch {
+		case !inHead:
+			out = append(out, f("tolerance_removed", fmt.Sprintf("%s %g", k, b), false))
+		case !inBase:
+			out = append(out, f("tolerance_added", fmt.Sprintf("%s %g", k, h), true))
+		case h > b:
+			out = append(out, f("tolerance_widened", fmt.Sprintf("%s %g -> %g", k, b, h), true))
+		case h < b:
+			out = append(out, f("tolerance_narrowed", fmt.Sprintf("%s %g -> %g", k, b, h), false))
+		}
+	}
+	for _, p := range slices.Sorted(maps.Keys(hc.Unreferenced)) {
+		if b, ok := bc.Unreferenced[p]; !ok || b != hc.Unreferenced[p] {
+			out = append(out, f("exclusion_added", p+" sha256:"+hc.Unreferenced[p], true))
+		}
+	}
+	for _, p := range slices.Sorted(maps.Keys(bc.Unreferenced)) {
+		if _, ok := hc.Unreferenced[p]; !ok {
+			out = append(out, f("exclusion_removed", p+" sha256:"+bc.Unreferenced[p], false))
 		}
 	}
 	return out, nil
