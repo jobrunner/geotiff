@@ -237,3 +237,22 @@ func TestNonFiniteResult(t *testing.T) {
 		t.Errorf("degenerate ellipsoid: error %v, want ErrOutOfDomain", err)
 	}
 }
+
+// TestGeographicShiftRoundTrip checks that ToWGS84 of a geographic CRS with
+// a datum shift inverts FromWGS84 up to the approximation of the Helmert
+// inverse, with and without a prime meridian.
+func TestGeographicShiftRoundTrip(t *testing.T) {
+	for _, pm := range []float64{0, parisDeg} {
+		p := WithPrimeMeridian(NewGeographic(datumNTF), pm)
+		for _, pt := range [][2]float64{{2.5, 48.9}, {-4, 43}, {9, 51}} {
+			x, y, err := p.FromWGS84(pt[0], pt[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			lon, lat, err := p.ToWGS84(x, y)
+			if err != nil || math.Abs(lon-pt[0]) > 1e-6 || math.Abs(lat-pt[1]) > 1e-6 {
+				t.Fatalf("pm %v: ToWGS84(FromWGS84(%v)) = (%v, %v, %v)", pm, pt, lon, lat, err)
+			}
+		}
+	}
+}

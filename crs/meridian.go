@@ -37,9 +37,6 @@ func WithPrimeMeridian(p Projection, pmDeg float64) Projection {
 		c := *v
 		c.lon0 += pmDeg * deg2rad
 		c.name = meridianName(v.name, pmDeg)
-		if c.err == nil && !finite(c.lon0) {
-			c.err = ErrInvalidParameter
-		}
 		return &c
 	case *geographic:
 		c := *v
