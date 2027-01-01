@@ -36,12 +36,14 @@ upload in CI then fails, see [Missing reports](#missing-reports).
 
 ## Fields
 
-Schema version 1 has the following fields. All of them are always present.
+Schema version 1 has the following fields. All of them except `mode`
+are always present.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `schema_version` | integer | Always `1`. A consumer rejects other values. |
 | `gate` | string | The command that wrote the report: `bench`, `breaking`, `coverage`, `differential`, `fuzz`, `listed`, `mergegate`, `mutation`, `mutdiff`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`, `mutdiff` is `qa mutation-diff`. |
+| `mode` | string | Optional. Only `external`, only for the gate `differential`: the report of `qa differential -mode external` on a run of the external and the extended corpus. Omitted for the comparison with a regeneration and for every other gate. |
 | `status` | string | `passed`, `failed`, `error` or `pending` (only for `mergegate`), see [Status](#status). |
 | `category` | string | `code`, `quality_regression`, `infrastructure`, `flaky`, `policy` or `security`, see [Category](#category). |
 | `commit_sha` | string | The revision the gate evaluated (`-commit`). |
@@ -95,7 +97,7 @@ carries the category that a failure of the same gate would have.
 | `mutation` with a missing or unusable measurement of the current run | `infrastructure` |
 | `policy`, `ruleset`, `breaking` | `policy` |
 | `fuzz` | `security` |
-| `differential` | `code` for a difference from the regenerated references; `policy` when the only findings are unreferenced fixtures |
+| `differential` | `code` for a difference from the regenerated references; `policy` when the only findings are unreferenced fixtures; `code` in the mode `external` |
 | `mergegate` | `policy`; `infrastructure` when the gate fails only because completed runs lack an expected job |
 | `report` | `infrastructure` |
 | any gate with status `error` | `infrastructure` |
@@ -114,7 +116,7 @@ qa writes it yet.
 | `mutdiff` | `mutant_lived` and `mutant_not_covered` (violations: the gate fails), `mutant_timed_out`, `mutant_not_viable` and `mutant_skipped` (not blocking), `equivalent` (listed by an entry that the pull request adds or changes) and `stale_equivalent` (an entry of the equivalents file matches no mutant; not blocking). `name` is the mutator type, `actual` the status, column, ordinal and line text of the mutant; a violation that an unchanged entry matches carries the note "re-approve the entry". |
 | `listed` | `floors_missing` |
 | `fuzz` | `crash` (the fuzzer found a failing input; `actual` names the inputs by identifiers such as `crash-1`), `corpus_failure` (an entry of the seed corpus fails: a committed reproducer or a value of `f.Add`) and `bundle_failed` (next to a crash: the encrypted crash bundle is missing, so the reproducer and the log are lost; the category stays `security`) |
-| `differential` | `reference_mismatch` (a value, a manifest field or the SHA-256 of a file differs from the regenerated one), `not_regenerated` (a committed case, field, row or file that the regeneration no longer writes, including an unlisted file in a directory that `scripts/regen.sh` writes), `not_committed` (a regenerated case, field, row or file that is not committed), `unreferenced_fixture` (a committed fixture that no generator writes and no `unreferenced` line of `differential.txt` names; `actual` gives its SHA-256 for the line) and `stale_unreferenced` (an `unreferenced` line whose path is no longer a committed fixture outside the regenerated ones; not blocking). A listed fixture whose content differs from the hash of its line is a `reference_mismatch` of its SHA-256. `file` is the repository-relative path, `name` the domain (`tiff`, `crs`, `lerc`, `ccitt`), the case and the field or tolerance; a missing side reads `(absent)`. |
+| `differential` | `reference_mismatch` (a value, a manifest field or the SHA-256 of a file differs from the regenerated one), `not_regenerated` (a committed case, field, row or file that the regeneration no longer writes, including an unlisted file in a directory that `scripts/regen.sh` writes), `not_committed` (a regenerated case, field, row or file that is not committed), `unreferenced_fixture` (a committed fixture that no generator writes and no `unreferenced` line of `differential.txt` names; `actual` gives its SHA-256 for the line) and `stale_unreferenced` (an `unreferenced` line whose path is no longer a committed fixture outside the regenerated ones; not blocking). A listed fixture whose content differs from the hash of its line is a `reference_mismatch` of its SHA-256. `file` is the repository-relative path, `name` the domain (`tiff`, `crs`, `lerc`, `ccitt`), the case and the field or tolerance; a missing side reads `(absent)`. In the mode `external`: `reference_mismatch` (a value of the library differs from the reference; `file` is the input, below `testdata/external` or `extended/` for the extended corpus, `name` the test, the case and the field, `expected` the GDAL value and `actual` that of the library) and `test_failed` (a failed test without a deviation; `actual` is its first line of output). |
 | `policy` | the reason of each finding that needs an approval, as in the policy report: `control_surface_changed`, `floor_lowered`, `exception_added` and others |
 | `mergegate` | `check_failed`, `check_pending`, `job_missing` |
 | `ruleset` | `ruleset_drift` |
@@ -168,6 +170,23 @@ file that the regeneration lacks and a missing `versions.json` are
 evaluation errors with the category `infrastructure`, never a pass; the
 message names every missing or differing version. The artifact is
 `versions.json`.
+
+In the mode `external`, `differential` evaluates a run of the scheduled
+workflow `differential.yml` (`docs/ci-policy.md`, External corpus):
+`-events` is the output of `go test -json` for `TestExternalCorpus` and
+`TestExtendedCorpus`, `-extended` the extended corpus with its manifest,
+`-seed` the seed of the run, `-versions` the output of
+`scripts/reference-versions.sh` and `-expect-env` `reference-env.txt`;
+`-copy-inputs DIR` copies the input file of every deviation into DIR,
+but only regular files below `testdata/external` of the checkout
+(`-want`) or in the extended corpus. A tool version that differs from the
+reference environment, a test that was skipped or did not run, events
+without a result for the package, a package that failed without a failed
+test, a missing manifest and a seed other than that of the manifest are
+evaluation errors with the category `infrastructure`, never a pass.
+`reproduce` names the seed. The artifacts are `versions.json`,
+`manifest.json`, the events file and, after a deviation, the directory of
+the copied inputs.
 
 `mutdiff` is the diff mutation gate of a pull request, one report per
 selected package. `qa mutation-diff` reads the gremlins report of the
@@ -223,12 +242,12 @@ job, and `breaking` runs inside `scripts/apicheck.sh`.
 | `mergegate` | `merge-gate.yml` | `evaluate` |
 | `ruleset` | `policy-drift.yml` | `drift` |
 | `fuzz` | `ci.yml`, `fuzz.yml` | `fuzz-run`, `fuzz` |
-| `differential` | `ci.yml` | `differential` |
+| `differential` | `ci.yml`, `differential.yml` | `differential`, `external` |
 
 In `policy.yml` and `merge-gate.yml` the upload is the last step of the
 job and runs only when the job evaluated a head commit, so that a failed
 upload cannot change the check run. In the jobs `select`, `pr`, `ratchet`,
-`drift`, `fuzz-run`, `fuzz` and `differential` it is the last step as well; in `coverage` and `bench` it
+`drift`, `fuzz-run`, `fuzz`, `differential` and `external` it is the last step as well; in `coverage` and `bench` it
 comes just before the gate file tripwire, which stays last.
 
 `qa report check` searches a directory tree for files named
@@ -241,7 +260,8 @@ pull request produce `coverage`, `bench`, `select`, `policy`, `fuzz`,
 package;
 `mutation` comes only from the ratchet job after a full mutation run on
 `main`, and `ruleset` only from the scheduled or manual drift check.
-The scheduled and manual fuzz runs produce `fuzz` as well.
+The scheduled and manual fuzz runs produce `fuzz` as well, and the runs
+of `differential.yml` produce `differential` in the mode `external`.
 After downloading the artifacts of the runs of a pull request:
 
 ```sh
@@ -265,6 +285,7 @@ Besides the reports, CI keeps the raw data as artifacts:
 | `mutation-pr-<package>`, `mutation-<package>` | The gremlins reports and logs, and `mutation-<package>.meta.json` with `package`, `commit_sha`, `gremlins_version`, `config_sha256`, `complete` and `category` of the measurement. The reports of full runs are kept for 90 days, since the ratchet of later runs reads them. |
 | `policy-report` | The policy report with all findings. |
 | `differential-regen` | Only after a failed job `differential`: the output of `scripts/regen.sh` with `versions.json`, and `report-differential.json`. Kept for 7 days. |
+| `differential-external` | Only after a failed job `external` of `differential.yml`: the test events, `versions.json`, the input files of the deviations, the manifest of the extended corpus with the seed and the expected values, and `report-differential.json`. Kept for 7 days. |
 | `fuzz-crash-<package>-<target>` | Only after a failed fuzz job: `crash.cms`, the new failing inputs, the output of `go test -fuzz` and a manifest that maps the identifiers of the gate report to paths and SHA-256, encrypted to `.github/quality/fuzz-recipient.pem` (`docs/ci-policy.md`, Fuzzing). Kept for 7 days. No fuzz job uploads its log or a reproducer in plain text. |
 
 ## Example

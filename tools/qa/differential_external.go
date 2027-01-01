@@ -1,0 +1,331 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// deviationMarker starts the output line with which the tests of the
+// library report a deviation from the reference (external_test.go and
+// extended_test.go, func deviation); a JSON object with the keys file,
+// case, field, expected and actual follows on the same line.
+const deviationMarker = "differential-deviation: "
+
+// externalTests are the tests that a run of the external corpus must
+// pass: both must run, neither may be skipped.
+var externalTests = []string{"TestExternalCorpus", "TestExtendedCorpus"}
+
+// externalCorpusDir is the directory of testdata/fetch.sh in the checkout.
+const externalCorpusDir = "testdata/external"
+
+// ExternalFinding is one failure of a run of the external tests. A
+// deviation has the Reason reference_mismatch and names the input File
+// (below testdata/external, or extended/<file> for the extended corpus),
+// the Case, the Field and the Expected (reference)
+// and Actual (library) values. A failed test without a deviation has the
+// Reason test_failed and its first line of output in Actual.
+type ExternalFinding struct {
+	Test, Reason, File, Case, Field, Expected, Actual string
+}
+
+// testEvent is one event of go test -json.
+type testEvent struct {
+	Action string
+	Test   string
+	Output string
+}
+
+// EvaluateExternalEvents reads the events of go test -json for a run of
+// the external tests and returns their failures. It is an error, never a
+// pass, when a test of tests did not run or was skipped, when go test did
+// not report a result for the package (the run was cut short or did not
+// build), or when the package failed without a failed test.
+func EvaluateExternalEvents(r io.Reader, tests []string) ([]ExternalFinding, error) {
+	final := map[string]string{}
+	output := map[string]*strings.Builder{}
+	var order []string
+	pkg := ""
+	dec := json.NewDecoder(r)
+	for {
+		var ev testEvent
+		err := dec.Decode(&ev)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("test events: %w", err)
+		}
+		switch ev.Action {
+		case "output":
+			if ev.Test == "" {
+				continue
+			}
+			b := output[ev.Test]
+			if b == nil {
+				b = &strings.Builder{}
+				output[ev.Test] = b
+			}
+			b.WriteString(ev.Output)
+		case "pass", "fail", "skip":
+			if ev.Test == "" {
+				pkg = ev.Action
+				continue
+			}
+			if _, seen := final[ev.Test]; !seen {
+				order = append(order, ev.Test)
+			}
+			final[ev.Test] = ev.Action
+		}
+	}
+	if pkg == "" {
+		return nil, errors.New("go test did not report a result for the package; the run was cut short or did not build")
+	}
+	for _, name := range tests {
+		switch final[name] {
+		case "":
+			return nil, fmt.Errorf("%s did not run", name)
+		case "skip":
+			return nil, fmt.Errorf("%s was skipped: %s", name, firstOutputLine(output[name]))
+		}
+	}
+	var out []ExternalFinding
+	failedLeaf := false
+	for _, name := range order {
+		devs, err := deviations(output[name])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		for _, d := range devs {
+			d.Test = name
+			out = append(out, d)
+		}
+		if final[name] != "fail" || hasFailedChild(name, final) {
+			continue
+		}
+		failedLeaf = true
+		if len(devs) == 0 {
+			out = append(out, ExternalFinding{Test: name, Reason: "test_failed", Actual: firstOutputLine(output[name])})
+		}
+	}
+	if pkg == "fail" && !failedLeaf {
+		return nil, errors.New("the package failed without a failed test; see the test events")
+	}
+	return out, nil
+}
+
+// hasFailedChild reports whether a subtest of name failed.
+func hasFailedChild(name string, final map[string]string) bool {
+	for t, a := range final {
+		if a == "fail" && strings.HasPrefix(t, name+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// deviations parses the deviation markers in the output of one test.
+func deviations(b *strings.Builder) ([]ExternalFinding, error) {
+	if b == nil {
+		return nil, nil
+	}
+	var out []ExternalFinding
+	for line := range strings.Lines(b.String()) {
+		_, rest, ok := strings.Cut(line, deviationMarker)
+		if !ok {
+			continue
+		}
+		var d struct{ File, Case, Field, Expected, Actual string }
+		dec := json.NewDecoder(strings.NewReader(rest))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&d); err != nil {
+			return nil, fmt.Errorf("malformed deviation %q: %w", strings.TrimSpace(rest), err)
+		}
+		out = append(out, ExternalFinding{Reason: "reference_mismatch", File: d.File, Case: d.Case, Field: d.Field,
+			Expected: d.Expected, Actual: d.Actual})
+	}
+	return out, nil
+}
+
+// firstOutputLine returns the first line of test output that is not a line of
+// go test itself (=== RUN, --- FAIL and the like), trimmed.
+func firstOutputLine(b *strings.Builder) string {
+	if b == nil {
+		return "(no output)"
+	}
+	for line := range strings.Lines(b.String()) {
+		l := strings.TrimSpace(line)
+		if l == "" || strings.HasPrefix(l, "=== ") || strings.HasPrefix(l, "--- ") {
+			continue
+		}
+		return l
+	}
+	return "(no output)"
+}
+
+// externalOptions are the inputs of qa differential -mode external.
+type externalOptions struct {
+	want, events, extended, seed, versions, expectEnv, copyInputs string
+}
+
+// extendedManifest reads the seed and the number of cases of the extended
+// corpus that testdata/gen.py --extended wrote into dir.
+func extendedManifest(dir string) (seed uint64, cases int, err error) {
+	data, err := os.ReadFile(filepath.Join(dir, "manifest.json")) //nolint:gosec // G304: the extended corpus named on the command line is the input
+	if err != nil {
+		return 0, 0, err
+	}
+	var m struct {
+		Seed     *uint64           `json:"seed"`
+		Extended bool              `json:"extended"`
+		Cases    []json.RawMessage `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return 0, 0, fmt.Errorf("%s: %w", filepath.Join(dir, "manifest.json"), err)
+	}
+	if m.Seed == nil || !m.Extended {
+		return 0, 0, fmt.Errorf("%s is not the manifest of an extended corpus", filepath.Join(dir, "manifest.json"))
+	}
+	return *m.Seed, len(m.Cases), nil
+}
+
+// versionProblems compares the tool versions of versions with the
+// reference environment expected; see EvaluateDifferential.
+func versionProblems(versions, expected map[string]string) ([]string, error) {
+	var out []string
+	for _, tool := range referenceTools {
+		e, ok := expected[tool]
+		if !ok {
+			return nil, fmt.Errorf("reference environment names no version of %s", tool)
+		}
+		switch g, ok := versions[tool]; {
+		case !ok:
+			out = append(out, fmt.Sprintf("%s not recorded in %s, want %s", tool, versionsFile, e))
+		case g != e:
+			out = append(out, fmt.Sprintf("%s %s, want %s", tool, g, e))
+		}
+	}
+	return out, nil
+}
+
+// inputPath maps the input file of a deviation to the file to copy: a
+// path extended/<name> to the file of the extended corpus, a path below
+// testdata/external to the file of the checkout. Other paths are not
+// copied.
+func inputPath(file string, o externalOptions) string {
+	if !filepath.IsLocal(file) {
+		return ""
+	}
+	clean := filepath.ToSlash(filepath.Clean(file))
+	switch {
+	case strings.HasPrefix(clean, "extended/"):
+		return filepath.Join(o.extended, filepath.FromSlash(strings.TrimPrefix(clean, "extended/")))
+	case strings.HasPrefix(clean, externalCorpusDir+"/"):
+		return filepath.Join(o.want, filepath.FromSlash(clean))
+	}
+	return ""
+}
+
+// copyInput copies the regular file src to dst; anything else, such as a
+// symbolic link, is left out with a note.
+func copyInput(src, dst string) error {
+	st, err := os.Lstat(src)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		fmt.Printf("note: %s is not a regular file; not copied\n", src)
+		return nil
+	}
+	data, err := os.ReadFile(src) //nolint:gosec // G304: an input of the external corpus, checked above
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o600) //nolint:gosec // G703: dst is -copy-inputs joined with a local path that inputPath checked
+}
+
+// runDifferentialExternal evaluates a run of the external corpus and the
+// extended corpus (qa differential -mode external).
+func runDifferentialExternal(rep *gateReport, o externalOptions) error {
+	rep.rep.Mode = "external"
+	if o.want == "" || o.events == "" || o.extended == "" || o.seed == "" || o.versions == "" || o.expectEnv == "" {
+		return errors.New("differential: -mode external needs -want, -events, -extended, -seed, -versions and -expect-env")
+	}
+	seed, err := strconv.ParseUint(o.seed, 10, 63)
+	if err != nil {
+		return fmt.Errorf("differential: -seed %q is not a decimal seed", o.seed)
+	}
+	rep.rep.Reproduce = fmt.Sprintf("sh testdata/fetch.sh && python3 -I testdata/gen.py --extended --seed %d --out .extended && "+
+		"GEOTIFF_REQUIRE_EXTERNAL=1 GEOTIFF_EXTENDED_DIR=\"$PWD/.extended\" go test -count=1 -run '^(TestExternalCorpus|TestExtendedCorpus)$' . "+
+		"(in the reference environment, see CONTRIBUTING.md, External corpus)", seed)
+	expected, err := readReferenceEnv(o.expectEnv)
+	if err != nil {
+		return err
+	}
+	versions, err := readVersions(o.versions)
+	if err != nil {
+		return err
+	}
+	rep.artifact(filepath.Base(o.versions))
+	problems, err := versionProblems(versions, expected)
+	if err != nil {
+		return err
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("differential: reference environment: %s", strings.Join(problems, "; "))
+	}
+	got, n, err := extendedManifest(o.extended)
+	if err != nil {
+		return err
+	}
+	switch {
+	case got != seed:
+		return fmt.Errorf("differential: -seed %d, the extended corpus has seed %d", seed, got)
+	case n == 0:
+		return fmt.Errorf("differential: the extended corpus in %s has no cases", o.extended)
+	}
+	rep.artifact("manifest.json")
+	data, err := os.ReadFile(o.events)
+	if err != nil {
+		return err
+	}
+	rep.artifact(filepath.Base(o.events))
+	findings, err := EvaluateExternalEvents(bytes.NewReader(data), externalTests)
+	if err != nil {
+		return fmt.Errorf("differential: %w", err)
+	}
+	if len(findings) == 0 {
+		fmt.Printf("differential: the external corpus and the extended corpus (seed %d, %d cases) match the references\n", seed, n)
+		return nil
+	}
+	copied := false
+	for _, f := range findings {
+		name := strings.Join(slices.DeleteFunc([]string{f.Test, f.Case, f.Field}, func(s string) bool { return s == "" }), " ")
+		src := inputPath(f.File, o)
+		fmt.Printf("FAIL %s: %s: expected %s, got %s\n", f.File, name, f.Expected, f.Actual)
+		rep.add(Item{File: f.File, Name: name, Reason: f.Reason, Expected: f.Expected, Actual: f.Actual})
+		if src == "" || o.copyInputs == "" {
+			continue
+		}
+		dst := filepath.Join(o.copyInputs, filepath.FromSlash(filepath.ToSlash(filepath.Clean(f.File))))
+		if err := copyInput(src, dst); err != nil {
+			fmt.Printf("note: input %s not copied: %v\n", f.File, err)
+			continue
+		}
+		copied = true
+	}
+	if copied {
+		rep.artifact(filepath.Base(o.copyInputs))
+	}
+	return errGate
+}

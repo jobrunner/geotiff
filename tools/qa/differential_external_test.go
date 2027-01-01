@@ -1,0 +1,368 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// events builds the go test -json output of a run of the external tests.
+// Each line is "<action> <test> [<output>]"; a test of "-" is the package.
+func events(t *testing.T, lines ...string) string {
+	t.Helper()
+	var b strings.Builder
+	for _, l := range lines {
+		f := strings.SplitN(l, " ", 3)
+		ev := map[string]string{"Action": f[0], "Package": "github.com/jobrunner/geotiff"}
+		if f[1] != "-" {
+			ev["Test"] = f[1]
+		}
+		if len(f) == 3 {
+			ev["Output"] = strings.ReplaceAll(f[2], `\n`, "\n")
+		}
+		data, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(data)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// marker is the output line of a deviation as the tests of the library
+// print it.
+func marker(file, kase, field, expected, actual string) string {
+	data, _ := json.Marshal(map[string]string{"file": file, "case": kase, "field": field, "expected": expected, "actual": actual})
+	return "    extended_test.go:42: " + deviationMarker + string(data) + `\n`
+}
+
+func TestEvaluateExternalEvents(t *testing.T) {
+	passed := []string{
+		"run TestExternalCorpus", "output TestExternalCorpus     external_test.go:80: 400 files: 380 identical\\n",
+		"pass TestExternalCorpus",
+		"run TestExtendedCorpus", "run TestExtendedCorpus/ext000", "pass TestExtendedCorpus/ext000", "pass TestExtendedCorpus",
+		"pass -",
+	}
+	for _, c := range []struct {
+		name  string
+		lines []string
+		want  []ExternalFinding
+		err   string
+	}{
+		{name: "passed", lines: passed},
+		{
+			name: "deviation",
+			lines: []string{
+				"run TestExternalCorpus", "pass TestExternalCorpus",
+				"run TestExtendedCorpus", "run TestExtendedCorpus/ext001",
+				"output TestExtendedCorpus/ext001 " + marker("extended/ext001.tif", "ext001.tif", "sha256", "aa", "bb"),
+				"fail TestExtendedCorpus/ext001", "fail TestExtendedCorpus", "fail -",
+			},
+			want: []ExternalFinding{{Test: "TestExtendedCorpus/ext001", Reason: "reference_mismatch", File: "extended/ext001.tif",
+				Case: "ext001.tif", Field: "sha256", Expected: "aa", Actual: "bb"}},
+		},
+		{
+			name: "marker split across output events",
+			lines: []string{
+				"run TestExternalCorpus",
+				"output TestExternalCorpus     external_test.go:9: " + deviationMarker + `{"file":"testdata/external/a.tif",`,
+				`output TestExternalCorpus "case":"a.tif","field":"checksum band 1","expected":"1","actual":"2"}\n`,
+				"fail TestExternalCorpus",
+				"run TestExtendedCorpus", "pass TestExtendedCorpus", "fail -",
+			},
+			want: []ExternalFinding{{Test: "TestExternalCorpus", Reason: "reference_mismatch", File: "testdata/external/a.tif",
+				Case: "a.tif", Field: "checksum band 1", Expected: "1", Actual: "2"}},
+		},
+		{
+			name: "failure without a marker",
+			lines: []string{
+				"run TestExternalCorpus", "pass TestExternalCorpus",
+				"run TestExtendedCorpus", "run TestExtendedCorpus/ext002",
+				"output TestExtendedCorpus/ext002 === RUN   TestExtendedCorpus/ext002\\n",
+				"output TestExtendedCorpus/ext002     extended_test.go:50: open: unexpected EOF\\n",
+				"output TestExtendedCorpus/ext002 --- FAIL: TestExtendedCorpus/ext002 (0.00s)\\n",
+				"fail TestExtendedCorpus/ext002", "fail TestExtendedCorpus", "fail -",
+			},
+			want: []ExternalFinding{{Test: "TestExtendedCorpus/ext002", Reason: "test_failed", Actual: "extended_test.go:50: open: unexpected EOF"}},
+		},
+		{
+			name: "skipped test",
+			lines: []string{
+				"run TestExternalCorpus", "output TestExternalCorpus     external_test.go:30: gdalinfo not installed\\n", "skip TestExternalCorpus",
+				"run TestExtendedCorpus", "pass TestExtendedCorpus", "pass -",
+			},
+			err: "TestExternalCorpus was skipped: external_test.go:30: gdalinfo not installed",
+		},
+		{
+			name:  "missing test",
+			lines: []string{"run TestExternalCorpus", "pass TestExternalCorpus", "pass -"},
+			err:   "TestExtendedCorpus did not run",
+		},
+		{
+			name:  "run cut short",
+			lines: []string{"run TestExternalCorpus", "pass TestExternalCorpus", "run TestExtendedCorpus", "pass TestExtendedCorpus"},
+			err:   "go test did not report a result for the package",
+		},
+		{
+			name:  "no events",
+			lines: nil,
+			err:   "go test did not report a result for the package",
+		},
+		{
+			name: "package failed without a failed test",
+			lines: []string{
+				"run TestExternalCorpus", "pass TestExternalCorpus", "run TestExtendedCorpus", "pass TestExtendedCorpus",
+				"output - panic: boom\\n", "fail -",
+			},
+			err: "the package failed without a failed test",
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := EvaluateExternalEvents(strings.NewReader(events(t, c.lines...)), externalTests)
+			if c.err != "" {
+				if err == nil || !strings.Contains(err.Error(), c.err) {
+					t.Fatalf("error %v, want %q", err, c.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("findings\n%+v\nwant\n%+v", got, c.want)
+			}
+		})
+	}
+	if _, err := EvaluateExternalEvents(strings.NewReader("not json\n"), externalTests); err == nil {
+		t.Error("malformed events accepted")
+	}
+}
+
+// externalRun prepares the inputs of qa differential -mode external in a
+// temporary directory: a checkout with one external file, an extended
+// corpus with seed 7 and one case, versions that match the reference
+// environment, and the events of the run.
+type externalRun struct {
+	dir, want, extended, versions, env, events, copies, report string
+}
+
+func newExternalRun(t *testing.T, eventLines ...string) externalRun {
+	t.Helper()
+	dir := t.TempDir()
+	r := externalRun{dir: dir, want: filepath.Join(dir, "repo"), extended: filepath.Join(dir, "extended"),
+		versions: filepath.Join(dir, "versions.json"), env: filepath.Join(dir, "reference-env.txt"),
+		events: filepath.Join(dir, "events.json"), copies: filepath.Join(dir, "inputs"), report: filepath.Join(dir, "report-differential.json")}
+	writeTree(t, r.want, "testdata/external/gdal/a.tif", "external input")
+	writeTree(t, r.extended, "manifest.json", `{"seed": 7, "extended": true, "cases": [{"file": "ext000.tif"}]}`)
+	writeTree(t, r.extended, "ext000.tif", "extended input")
+	writeTree(t, dir, "versions.json", `{"gdal":"3.13.2","proj":"9.8.1","python":"3.14.4","pylerc":"4.3.1","libtiff":"4.7.0"}`)
+	writeTree(t, dir, "reference-env.txt", "image x@sha256:00\ngdal 3.13.2\nproj 9.8.1\npython 3.14.4\npylerc 4.3.1\nlibtiff 4.7.0\n")
+	writeTree(t, dir, "events.json", events(t, eventLines...))
+	return r
+}
+
+func (r externalRun) args(extra ...string) []string {
+	return append([]string{"-mode", "external", "-want", r.want, "-events", r.events, "-extended", r.extended, "-seed", "7",
+		"-versions", r.versions, "-expect-env", r.env, "-copy-inputs", r.copies,
+		"-report", r.report, "-commit", strings.Repeat("a", 40)}, extra...)
+}
+
+func (r externalRun) readReport(t *testing.T) Report {
+	t.Helper()
+	data, err := os.ReadFile(r.report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := decodeReport(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+func TestDifferentialExternal(t *testing.T) {
+	t.Run("passed", func(t *testing.T) {
+		r := newExternalRun(t, "run TestExternalCorpus", "pass TestExternalCorpus", "run TestExtendedCorpus", "pass TestExtendedCorpus", "pass -")
+		if err := runDifferential(r.args()); err != nil {
+			t.Fatal(err)
+		}
+		rep := r.readReport(t)
+		if rep.Status != statusPassed || rep.Mode != "external" || rep.Category != categoryCode || len(rep.Items) != 0 {
+			t.Errorf("report %+v", rep)
+		}
+		if !strings.Contains(rep.Reproduce, "--seed 7") {
+			t.Errorf("reproduce %q lacks the seed", rep.Reproduce)
+		}
+		if _, err := os.Stat(r.copies); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("inputs copied after a passed run: %v", err)
+		}
+	})
+
+	t.Run("deviations", func(t *testing.T) {
+		r := newExternalRun(t)
+		writeTree(t, r.dir, "events.json", events(t,
+			"run TestExternalCorpus",
+			"output TestExternalCorpus "+marker("testdata/external/gdal/a.tif", "a.tif", "checksum band 1", "1", "2"),
+			"output TestExternalCorpus "+marker("testdata/external/../../secret", "x", "checksum band 1", "1", "2"),
+			"output TestExternalCorpus "+marker("/etc/passwd", "y", "checksum band 1", "1", "2"),
+			"output TestExternalCorpus "+marker("extended/../repo/testdata/external/gdal/a.tif", "z", "checksum band 1", "1", "2"),
+			"fail TestExternalCorpus",
+			"run TestExtendedCorpus", "run TestExtendedCorpus/ext000",
+			"output TestExtendedCorpus/ext000 "+marker("extended/ext000.tif", "ext000.tif", "sha256", "aa", "bb"),
+			"fail TestExtendedCorpus/ext000", "fail TestExtendedCorpus", "fail -"))
+		if err := runDifferential(r.args()); !errors.Is(err, errGate) {
+			t.Fatalf("error %v, want the gate to fail", err)
+		}
+		rep := r.readReport(t)
+		if rep.Status != statusFailed || rep.Category != categoryCode || rep.Mode != "external" {
+			t.Errorf("report %+v", rep)
+		}
+		var files []string
+		for _, it := range rep.Items {
+			files = append(files, it.File)
+			if it.Reason != "reference_mismatch" {
+				t.Errorf("item %+v", it)
+			}
+		}
+		want := []string{"testdata/external/gdal/a.tif", "testdata/external/../../secret", "/etc/passwd",
+			"extended/../repo/testdata/external/gdal/a.tif", "extended/ext000.tif"}
+		if !slices.Equal(files, want) {
+			t.Errorf("files %q, want %q", files, want)
+		}
+		if rep.Items[4].Name != "TestExtendedCorpus/ext000 ext000.tif sha256" || rep.Items[4].Expected != "aa" || rep.Items[4].Actual != "bb" {
+			t.Errorf("extended item %+v", rep.Items[4])
+		}
+		// Only the inputs inside the external corpus and the extended
+		// corpus are copied.
+		for rel, content := range map[string]string{"testdata/external/gdal/a.tif": "external input", "extended/ext000.tif": "extended input"} {
+			got, err := os.ReadFile(filepath.Join(r.copies, filepath.FromSlash(rel)))
+			if err != nil || string(got) != content {
+				t.Errorf("copy of %s: %q, %v", rel, got, err)
+			}
+		}
+		var copied []string
+		_ = filepath.WalkDir(r.copies, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				rel, _ := filepath.Rel(r.copies, p)
+				copied = append(copied, filepath.ToSlash(rel))
+			}
+			return nil
+		})
+		if !slices.Equal(copied, []string{"extended/ext000.tif", "testdata/external/gdal/a.tif"}) {
+			t.Errorf("copied %q", copied)
+		}
+		if !slices.Contains(rep.Artifacts, "inputs") || !slices.Contains(rep.Artifacts, "events.json") {
+			t.Errorf("artifacts %q", rep.Artifacts)
+		}
+	})
+
+	t.Run("symbolic link input is not copied", func(t *testing.T) {
+		r := newExternalRun(t)
+		link := filepath.Join(r.want, "testdata/external/gdal/link.tif")
+		if err := os.Symlink(filepath.Join(r.dir, "versions.json"), link); err != nil {
+			t.Fatal(err)
+		}
+		writeTree(t, r.dir, "events.json", events(t,
+			"run TestExternalCorpus", "output TestExternalCorpus "+marker("testdata/external/gdal/link.tif", "link.tif", "checksum band 1", "1", "2"),
+			"fail TestExternalCorpus", "run TestExtendedCorpus", "pass TestExtendedCorpus", "fail -"))
+		if err := runDifferential(r.args()); !errors.Is(err, errGate) {
+			t.Fatalf("error %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(r.copies, "testdata/external/gdal/link.tif")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("link copied: %v", err)
+		}
+	})
+
+	infra := func(name, want string, modify func(r *externalRun) []string) {
+		t.Run(name, func(t *testing.T) {
+			r := newExternalRun(t, "run TestExternalCorpus", "pass TestExternalCorpus", "run TestExtendedCorpus", "pass TestExtendedCorpus", "pass -")
+			args := modify(&r)
+			err := runDifferential(args)
+			if err == nil || errors.Is(err, errGate) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("error %v, want an evaluation error with %q", err, want)
+			}
+			rep := r.readReport(t)
+			if rep.Status != statusError || rep.Category != categoryInfrastructure || rep.Mode != "external" {
+				t.Errorf("report %+v", rep)
+			}
+		})
+	}
+	infra("tool version differs", "proj 9.7.0, want 9.8.1", func(r *externalRun) []string {
+		writeTree(t, r.dir, "versions.json", `{"gdal":"3.13.2","proj":"9.7.0","python":"3.14.4","pylerc":"4.3.1","libtiff":"4.7.0"}`)
+		return r.args()
+	})
+	infra("versions missing", "versions.json", func(r *externalRun) []string {
+		_ = os.Remove(r.versions)
+		return r.args()
+	})
+	infra("events missing", "events.json", func(r *externalRun) []string {
+		_ = os.Remove(r.events)
+		return r.args()
+	})
+	infra("test skipped", "TestExtendedCorpus was skipped", func(r *externalRun) []string {
+		writeTree(t, r.dir, "events.json", events(t, "run TestExternalCorpus", "pass TestExternalCorpus", "run TestExtendedCorpus", "skip TestExtendedCorpus", "pass -"))
+		return r.args()
+	})
+	infra("extended manifest missing", "manifest.json", func(r *externalRun) []string {
+		_ = os.Remove(filepath.Join(r.extended, "manifest.json"))
+		return r.args()
+	})
+	infra("seed differs", "seed 7, the extended corpus has seed 8", func(r *externalRun) []string {
+		writeTree(t, r.extended, "manifest.json", `{"seed": 8, "extended": true, "cases": [{"file": "ext000.tif"}]}`)
+		return r.args()
+	})
+	infra("extended corpus empty", "no cases", func(r *externalRun) []string {
+		writeTree(t, r.extended, "manifest.json", `{"seed": 7, "extended": true, "cases": []}`)
+		return r.args()
+	})
+	infra("seed malformed", "-seed", func(r *externalRun) []string {
+		return append(r.args(), "-seed", "7x")
+	})
+	infra("regeneration flag in external mode", "-got", func(r *externalRun) []string {
+		return append(r.args(), "-got", r.dir)
+	})
+
+	t.Run("unknown mode", func(t *testing.T) {
+		r := newExternalRun(t)
+		args := r.args()
+		args[1] = "weekly"
+		if err := runDifferential(args); err == nil || errors.Is(err, errGate) {
+			t.Fatalf("error %v", err)
+		}
+	})
+}
+
+func TestReportMode(t *testing.T) {
+	r := validReport()
+	r.Gate, r.Category, r.Mode = "differential", categoryCode, "external"
+	data, err := encodeReport(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"mode": "external"`) {
+		t.Errorf("mode not encoded:\n%s", data)
+	}
+	if _, err := decodeReport(data); err != nil {
+		t.Fatal(err)
+	}
+	// The field is omitted without a mode, so the reports of the other
+	// gates keep their form.
+	if data, err := encodeReport(validReport()); err != nil || strings.Contains(string(data), "mode") {
+		t.Errorf("report without mode: %s, %v", data, err)
+	}
+	for name, modify := range map[string]func(r *Report){
+		"mode of another gate": func(r *Report) { r.Gate = "coverage" },
+		"unknown mode":         func(r *Report) { r.Mode = "weekly" },
+	} {
+		bad := r
+		modify(&bad)
+		if err := validateReport(bad); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
