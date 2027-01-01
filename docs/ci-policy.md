@@ -709,8 +709,9 @@ go -C tools/qa run . differential -want "$PWD" -got "$PWD/.regen" \
   repository. Lines name exact paths, never globs, so that a listed
   directory cannot admit later files.
 - A fixture is a file below a directory named `testdata`, anywhere in
-  the checkout except in dot directories at its top (such as `.git`) and
-  in the nested module `tools/qa`. The list of excluded modules is fixed
+  the checkout except in `.git` at its top, in the nested module
+  `tools/qa` and in the regeneration output when it lies inside the
+  checkout. Other dot directories, such as `.github`, are scanned. The list of excluded modules is fixed
   in `tools/qa`; a `go.mod` elsewhere does not narrow the scope, so
   `examples/pointserver` is in scope. The ten generator sources and
   READMEs inside testdata directories are not fixtures; `tools/qa` lists
@@ -896,6 +897,10 @@ the check run is created.
   example an argument two lines below a `//nolint:gosec` line that precedes
   `exec.Command(`, is not reported, although the suppression then covers
   the changed code.
+- Only directories named exactly `testdata` define the fixture scope. A
+  case variant such as `TestData` on a case-sensitive file system lies
+  outside both the fixture rule of `qa policy` and the gate
+  `differential`.
 - The owner is an administrator. The boundary protects against agents. It
   does not protect against a compromised owner account.
 - The drift job cannot read `bypass_actors`: GitHub omits the field for the

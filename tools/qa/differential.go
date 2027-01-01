@@ -288,8 +288,7 @@ func readVersions(p string) (map[string]string, error) {
 // in want: manifests are compared field by field with the cases keyed by
 // their "file" field, reference.csv row by row with the crs tolerances,
 // and other files by SHA-256. A fixture in want is a file that isFixture
-// accepts, outside directories at the top of want whose name starts with
-// "." and outside excludedModules. A fixture that got lacks must have an
+// accepts, outside the directories of wantSkips. A fixture that got lacks must have an
 // unreferenced line with its SHA-256; a different content is a mismatch.
 // Without a line it is a not_regenerated mismatch below regenDirs and
 // Unreferenced elsewhere. An unreferenced line for a path that is no such
@@ -323,11 +322,15 @@ func EvaluateDifferential(want, got string, cfg DifferentialConfig, versions, ex
 	if len(res.Infrastructure) > 0 {
 		return res, nil
 	}
-	gotFiles, err := listFiles(got, nil, func(rel string) (bool, error) { return rel != versionsFile, nil })
+	skip, err := wantSkips(want, got)
 	if err != nil {
 		return res, err
 	}
-	wantFiles, err := listFiles(want, excludedModules, func(rel string) (bool, error) { return isFixtureFile(want, rel) })
+	gotFiles, err := listFiles(got, nil, true, func(rel string) (bool, error) { return rel != versionsFile, nil })
+	if err != nil {
+		return res, err
+	}
+	wantFiles, err := listFiles(want, skip, false, func(rel string) (bool, error) { return isFixtureFile(want, rel) })
 	if err != nil {
 		return res, err
 	}
@@ -438,14 +441,38 @@ func isFixtureFile(root, rel string) (bool, error) {
 	return string(head[:n]) != fuzzHeader, nil
 }
 
+// wantSkips returns the directories of want, relative to it, that the
+// fixture walk skips: .git, the excludedModules and got when it lies
+// inside want. got must not be want itself.
+func wantSkips(want, got string) ([]string, error) {
+	aw, err := filepath.Abs(want)
+	if err != nil {
+		return nil, err
+	}
+	ag, err := filepath.Abs(got)
+	if err != nil {
+		return nil, err
+	}
+	skip := append([]string{".git"}, excludedModules...)
+	// Rel fails only for paths on different volumes: got is then outside.
+	if rel, rerr := filepath.Rel(aw, ag); rerr == nil {
+		switch {
+		case rel == ".":
+			return nil, errors.New("the regeneration output is the checkout itself")
+		case rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)):
+			skip = append(skip, filepath.ToSlash(rel))
+		}
+	}
+	return skip, nil
+}
+
 // listFiles returns the sorted slash-separated paths relative to root of
-// the files below root that keep accepts. Directories directly below root
-// whose name starts with "." are skipped, as are the directories named by
-// skip. Symbolic links are never followed: an entry that is neither a
-// directory nor a regular file is an error when its path has a testdata
-// segment or when skip is nil, as for the regeneration output, which must
-// hold regular files only.
-func listFiles(root string, skip []string, keep func(rel string) (bool, error)) ([]string, error) {
+// the files below root that keep accepts. The directories named by skip,
+// relative to root, are skipped. Symbolic links are never followed: an
+// entry that is neither a directory nor a regular file is an error when
+// strict is set, as for the regeneration output, which must hold regular
+// files only, or when its path has a testdata segment.
+func listFiles(root string, skip []string, strict bool, keep func(rel string) (bool, error)) ([]string, error) {
 	var out []string
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -461,12 +488,12 @@ func listFiles(root string, skip []string, keep func(rel string) (bool, error)) 
 		rel = filepath.ToSlash(rel)
 		switch {
 		case d.IsDir():
-			if (!strings.Contains(rel, "/") && strings.HasPrefix(rel, ".")) || slices.Contains(skip, rel) {
+			if slices.Contains(skip, rel) {
 				return filepath.SkipDir
 			}
 			return nil
 		case !d.Type().IsRegular():
-			if skip == nil || slices.Contains(strings.Split(rel, "/"), "testdata") {
+			if strict || slices.Contains(strings.Split(rel, "/"), "testdata") {
 				return fmt.Errorf("%s is not a regular file (%s)", rel, d.Type())
 			}
 			return nil

@@ -80,8 +80,6 @@ func newDiffTree(t *testing.T) diffTree {
 	writeTree(t, tr.want, "tools/qa/go.mod", "module qa\n")
 	writeTree(t, tr.want, "tools/qa/testdata/report.json", "{}")
 	writeTree(t, tr.want, "tools/qa/testdata/select/go.mod", "module select\n")
-	// Dot directories at the top are skipped.
-	writeTree(t, tr.want, ".regen/testdata/gdal/x.tif", "regenerated elsewhere")
 	writeFiles(t, dir, "differential.txt", diffConfig, "reference-env.txt", diffEnv)
 	writeTree(t, tr.got, "versions.json", diffVersions)
 	return tr
@@ -318,6 +316,10 @@ func TestFixturesUnreferenced(t *testing.T) {
 		{"codec/testdata/.hidden/x.tif", "extra"},
 		{"codec/.cache/testdata/x.tif", "extra"},
 		{"testdata/.git/x.tif", "extra"},
+		{".x/testdata/x.tif", "extra"},
+		{".github/testdata/x.tif", "extra"},
+		{".regen/testdata/gdal/x.tif", "extra"},
+		{"codec/.git/testdata/x.tif", "extra"},
 		// A go.mod outside excludedModules does not change the scope.
 		{"examples/other/testdata/x.bin", "extra"},
 		// Generator sources are exact paths, not base names.
@@ -397,6 +399,30 @@ func TestFixturesUnreferenced(t *testing.T) {
 	r := wantReport(t, tr.report, "differential", statusFailed, categoryCode)
 	if !slices.Equal(reasons(r), []string{"not_regenerated", "not_regenerated", "unreferenced_fixture"}) {
 		t.Errorf("reasons %q", reasons(r))
+	}
+}
+
+// TestDifferentialGotInsideWant checks that a regeneration output inside
+// the checkout is not scanned as a fixture source, and that it cannot be
+// the checkout itself.
+func TestDifferentialGotInsideWant(t *testing.T) {
+	tr := newDiffTree(t)
+	inside := filepath.Join(tr.want, ".regen")
+	if err := os.Rename(tr.got, inside); err != nil {
+		t.Fatal(err)
+	}
+	tr.got, tr.versions = inside, filepath.Join(inside, "versions.json")
+	if err := runDifferential(tr.args()); err != nil {
+		t.Fatalf("error %v", err)
+	}
+	// With an unclean path to the same directory.
+	tr.got = filepath.Join(tr.want, "codec", "..", ".regen") + string(filepath.Separator)
+	if err := runDifferential(tr.args()); err != nil {
+		t.Fatalf("unclean path: error %v", err)
+	}
+	tr.got = tr.want
+	if err := runDifferential(tr.args()); exitOf(err) != 2 {
+		t.Errorf("got is want: error %v", err)
 	}
 }
 
