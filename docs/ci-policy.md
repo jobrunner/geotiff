@@ -97,8 +97,8 @@ reports renames but no copies.
 ### Quality files
 
 The files in `.github/quality` of kind `quality` (`coverage.txt`,
-`mutation.txt`, `bench.txt`, `differential.txt`) are compared by their
-values.
+`mutation.txt`, `bench.txt`, `differential.txt`, `imports.txt`) are
+compared by their values.
 
 | Change | Reason | Needs approval |
 |---|---|---|
@@ -106,7 +106,7 @@ values.
 | Floor lowered | `floor_lowered` | Yes |
 | Package added | `package_added` | Yes |
 | Package removed | `package_removed` | Yes |
-| File added | `file_added` | No; yes for `differential.txt` |
+| File added | `file_added` | No; yes for `differential.txt` and `imports.txt` |
 | File removed | `file_removed` | Yes |
 | Comments only | `comment_only` | No |
 | Tolerance widened | `tolerance_widened` | Yes |
@@ -118,6 +118,8 @@ values.
 | Time method changed | `time_method_changed` | Yes |
 | Exclusion added | `exclusion_added` | Yes |
 | Exclusion removed | `exclusion_removed` | No |
+| Import rule relaxed | `rule_relaxed` | Yes |
+| Import rule tightened | `rule_tightened` | No |
 
 The time gate belongs to `bench.txt`. Both `bench.txt` and
 `differential.txt` have tolerances and exclusions; in `differential.txt`
@@ -125,8 +127,14 @@ the exclusions are the `unreferenced` lines, and only there can a
 tolerance be added or removed. A new hash on an existing `unreferenced`
 line counts as an added exclusion. An added `differential.txt` is parsed and
 needs an approval, because its first version sets the tolerances
-([Differential testing](#differential-testing)). For the
-significance test, a higher `time-min-effect-pct` and a lower `time-alpha`
+([Differential testing](#differential-testing)). In `imports.txt` an
+added `allow` line and a removed `deny-import` or `deny-cgo` line relax
+a rule, the opposite tightens one. A changed line counts as a removed
+and an added rule, so a changed `deny-import` line needs an approval. An
+added `imports.txt` is parsed and needs an approval, because its first
+version sets the allowed imports
+([Architecture rules](#architecture-rules)). For the significance test,
+a higher `time-min-effect-pct` and a lower `time-alpha`
 or `time-min-rounds` count as a widened tolerance, the opposite as a
 narrowed one. The ratchet pull
 requests of the weekly mutation run only raise floors and need no approval.
@@ -1108,6 +1116,38 @@ When a target crashes:
 3. The pull request with the fix commits the reproducer at that path, so
    that it stays a regression test. A fix without the reproducer is
    incomplete.
+
+## Architecture rules
+
+`qa imports` checks the imports of the library against
+`.github/quality/imports.txt`, a file of kind `quality`. Its input is the
+output of `go list -json ./...` of the root module; the nested module
+`tools/qa` is not part of it. The file has three kinds of lines, each
+with a reason after `#`:
+
+| Line | Meaning |
+|---|---|
+| `allow <from> -> <to>` | Packages matching `<from>` may import packages of the module matching `<to>`. |
+| `deny-import <pkg> <import> [except <pkg>...]` | Packages matching `<pkg>`, except those matching an `except` pattern, must not import a path matching `<import>`, such as `unsafe`, `C` or `os/exec`. |
+| `deny-cgo` | No package may have cgo files or import `C`. |
+
+Packages are named relative to the module root, `.` for the root
+package. A pattern is matched segment by segment; `*` matches within one
+segment, `**` stands for any number of segments, and `cmd/**` matches the
+packages below `cmd`. `.` matches only the root package, and `**`
+matches every package including the root. Every import of another
+package of the module needs an `allow` line; a new package without rules
+therefore fails as soon as it imports another package of the module, and
+one without such imports yields nothing. The rules cover the imports of
+the non-test files only: tests may import freely, for example `os/exec`
+to run a reference tool. `go list` lists the files of the current
+`GOOS`, `GOARCH` and build tags, and a file with `import "C"` only while
+cgo is enabled; the list must therefore be produced with
+`CGO_ENABLED=1`, and lists of several platforms can be concatenated.
+
+The findings are `import_not_allowed`, `import_denied` and
+`cgo_forbidden` in the report `architecture`
+([Gate report schema](qa-report-schema.md)).
 
 ## Recovery
 

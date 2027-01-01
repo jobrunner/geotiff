@@ -513,6 +513,7 @@ func TestRepoSurfacesFile(t *testing.T) {
 		"NOTICE": "policy", "lerc/NOTICE": "policy", ".github/quality/fuzz-recipient.pem": "policy",
 		".github/quality/reference-env.txt": "policy", "testdata/requirements.txt": "policy",
 		".github/quality/differential.txt": "quality",
+		".github/quality/imports.txt":      "quality",
 		".gitattributes":                   "policy", "testdata/gdal/.gitattributes": "policy",
 		"testdata/gen.py": "fixtures", "scripts/regen.sh": "script",
 		"codec/lzw.go": "", "LICENSE": "",

@@ -10,8 +10,8 @@ CI-005.
 ## Writing a report
 
 The commands `bench`, `breaking`, `coverage`, `differential`, `fuzz`,
-`listed`, `mergegate`, `mutation`, `mutation-diff`, `policy`, `ruleset` and
-`select` accept two flags:
+`imports`, `listed`, `mergegate`, `mutation`, `mutation-diff`, `policy`,
+`ruleset` and `select` accept two flags:
 
 | Flag | Meaning |
 |---|---|
@@ -42,7 +42,7 @@ are always present.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema_version` | integer | Always `1`. A consumer rejects other values. |
-| `gate` | string | The command that wrote the report: `bench`, `breaking`, `coverage`, `differential`, `fuzz`, `listed`, `mergegate`, `mutation`, `mutdiff`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`, `mutdiff` is `qa mutation-diff`. |
+| `gate` | string | The command that wrote the report: `architecture`, `bench`, `breaking`, `coverage`, `differential`, `fuzz`, `listed`, `mergegate`, `mutation`, `mutdiff`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`, `mutdiff` is `qa mutation-diff`, `architecture` is `qa imports`. |
 | `mode` | string | Optional. Only `external`, only for the gate `differential`: the report of `qa differential -mode external` on a run of the external and the extended corpus. Omitted for the comparison with a regeneration and for every other gate. |
 | `status` | string | `passed`, `failed`, `error` or `pending` (only for `mergegate`), see [Status](#status). |
 | `category` | string | `code`, `quality_regression`, `infrastructure`, `flaky`, `policy` or `security`, see [Category](#category). |
@@ -97,6 +97,7 @@ carries the category that a failure of the same gate would have.
 | `mutation` with a missing or unusable measurement of the current run | `infrastructure` |
 | `policy`, `ruleset`, `breaking` | `policy` |
 | `fuzz` | `security` |
+| `architecture` | `code` |
 | `differential` | `code` for a difference from the regenerated references; `policy` when the only findings are unreferenced fixtures; in the mode `external` `security` when a finding must stay private (G5), otherwise `code`, or `infrastructure` when the only findings are `outcome_changed` and `reference_unavailable` |
 | `mergegate` | `policy`; `infrastructure` when the gate fails only because completed runs lack an expected job |
 | `report` | `infrastructure` |
@@ -115,6 +116,7 @@ qa writes it yet.
 | `mutation` | `no_report`, `no_metadata`, `invalid_metadata`, `invalid_report`, `incomplete`, `wrong_sha` (the measurement of the current run does not count) and `unconfirmed` (fewer comparable measurements than required). The floors of the package stay unchanged; the status stays `passed`. |
 | `mutdiff` | `mutant_lived` and `mutant_not_covered` (violations: the gate fails), `mutant_timed_out`, `mutant_not_viable` and `mutant_skipped` (not blocking), `equivalent` (listed by an entry that the pull request adds or changes) and `stale_equivalent` (an entry of the equivalents file matches no mutant; not blocking). `name` is the mutator type, `actual` the status, column, ordinal and line text of the mutant; a violation that an unchanged entry matches carries the note "re-approve the entry". |
 | `listed` | `floors_missing` |
+| `architecture` | `import_not_allowed` (an import of another package of the module that no `allow` line permits), `import_denied` (an import that a `deny-import` line forbids) and `cgo_forbidden` (a package with cgo files or an import of `C` while the rules contain `deny-cgo`). `package` is the module-relative importing package, `.` for the root, and `name` the import, module-relative when it is internal, or the cgo files. |
 | `fuzz` | `crash` (the fuzzer found a failing input; `actual` names the inputs by identifiers such as `crash-1`), `corpus_failure` (an entry of the seed corpus fails: a committed reproducer or a value of `f.Add`) and `bundle_failed` (next to a crash: the encrypted crash bundle is missing, so the reproducer and the log are lost; the category stays `security`); and `engine_deadline` (not blocking: the fuzz engine reported its own deadline as a failure, docs/ci-policy.md, Fuzzing; the status stays `passed`) |
 | `differential` | `reference_mismatch` (a value, a manifest field or the SHA-256 of a file differs from the regenerated one), `not_regenerated` (a committed case, field, row or file that the regeneration no longer writes, including an unlisted file in a directory that `scripts/regen.sh` writes), `not_committed` (a regenerated case, field, row or file that is not committed), `unreferenced_fixture` (a committed fixture that no generator writes and no `unreferenced` line of `differential.txt` names; `actual` gives its SHA-256 for the line) and `stale_unreferenced` (an `unreferenced` line whose path is no longer a committed fixture outside the regenerated ones; not blocking). A listed fixture whose content differs from the hash of its line is a `reference_mismatch` of its SHA-256. `file` is the repository-relative path, `name` the domain (`tiff`, `crs`, `lerc`, `ccitt`), the case and the field or tolerance; a missing side reads `(absent)`. In the mode `external`: `reference_mismatch` (a value of the library differs from the reference; `file` is the input, below `testdata/external` or `extended/` for the extended corpus, `name` the test, the case and the field, `expected` the GDAL value and `actual` that of the library) `library_error` (the library failed on an input; `open`, `read` or `decode`), `test_panicked`, `test_timed_out` and `test_failed` (a failed test without a deviation: a panic, the timeout of `go test`, any other failure), which are never public: their items carry only `name` (`finding-1`, `finding-2`, in the order of the run) and `reason`, `outcome_changed` (a file of the external corpus whose outcome differs from `testdata/external.expected`, is missing or is not listed there; a missing side reads `(absent)`) and `reference_unavailable` (the test found a reference tool or data missing, or no external file identical to GDAL). |
 | `policy` | the reason of each finding that needs an approval, as in the policy report: `control_surface_changed`, `floor_lowered`, `exception_added` and others |
@@ -201,6 +203,19 @@ evaluation errors with the category `infrastructure`, never a pass.
 `reproduce` names the seed. The artifacts are `versions.json`,
 `manifest.json`, the events file and, after a deviation, the directory of
 the copied inputs.
+
+`architecture` checks the imports of the packages of the module against
+`.github/quality/imports.txt` (`docs/ci-policy.md`, Architecture rules).
+`-list` is the output of `go list -json ./...`, several JSON objects one
+after the other; lists of several runs, for example one per `GOOS`, can
+be concatenated, and the entries of a package are merged. `-config` is
+the rules file and `-module` the module path, by default
+`github.com/jobrunner/geotiff`. Only the imports of the non-test files
+count. An unreadable or malformed rules file, a missing or empty list, a
+package that `go list` could not load, a test variant (`go list -test`)
+and a package outside the module are evaluation errors with the
+category `infrastructure`, never a pass. The artifacts are the base names
+of the rules file and the list.
 
 `mutdiff` is the diff mutation gate of a pull request, one report per
 selected package. `qa mutation-diff` reads the gremlins report of the

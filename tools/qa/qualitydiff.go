@@ -33,8 +33,9 @@ const (
 // A nil side means the file does not exist there: an added file yields
 // file_added, a deleted one file_removed. file_added needs an
 // authorization only for differential.txt, whose first version brings the
-// tolerances and the unreferenced fixtures; that file is parsed when it
-// is added. Content that differs only in
+// tolerances and the unreferenced fixtures, and for imports.txt, whose
+// first version brings the allowed imports; both files are parsed when
+// they are added. Content that differs only in
 // comments yields one comment_only; identical content yields nothing.
 func QualityDiff(p string, base, head []byte) ([]Finding, error) {
 	p = path.Clean(p)
@@ -44,7 +45,7 @@ func QualityDiff(p string, base, head []byte) ([]Finding, error) {
 		cols = []string{"coverage"}
 	case qualityMutation:
 		cols = []string{"efficacy", "mutant-coverage"}
-	case qualityBench, qualityDiff:
+	case qualityBench, qualityDiff, qualityImports:
 	default:
 		return nil, fmt.Errorf("%s is not a quality baseline", p)
 	}
@@ -56,6 +57,11 @@ func QualityDiff(p string, base, head []byte) ([]Finding, error) {
 		return nil, nil
 	case base == nil && p == qualityDiff:
 		if _, err := parseDifferentialConfig("head "+p, bytes.NewReader(head)); err != nil {
+			return nil, err
+		}
+		return []Finding{f("file_added", p, true)}, nil
+	case base == nil && p == qualityImports:
+		if _, err := parseImportRules("head "+p, bytes.NewReader(head)); err != nil {
 			return nil, err
 		}
 		return []Finding{f("file_added", p, true)}, nil
@@ -71,6 +77,8 @@ func QualityDiff(p string, base, head []byte) ([]Finding, error) {
 		out, err = diffBenchConfig(p, base, head, f)
 	case qualityDiff:
 		out, err = diffDifferentialConfig(p, base, head, f)
+	case qualityImports:
+		out, err = diffImportRules(p, base, head, f)
 	default:
 		out, err = diffBaseline(p, cols, base, head, f)
 	}
@@ -227,6 +235,44 @@ func diffDifferentialConfig(p string, base, head []byte, f func(reason, detail s
 	for _, p := range slices.Sorted(maps.Keys(bc.Unreferenced)) {
 		if _, ok := hc.Unreferenced[p]; !ok {
 			out = append(out, f("exclusion_removed", p+" sha256:"+bc.Unreferenced[p], false))
+		}
+	}
+	return out, nil
+}
+
+// diffImportRules compares two versions of imports.txt rule by rule. An
+// added allow line and a removed deny-import or deny-cgo line widen the
+// gate (rule_relaxed, with an authorization); the opposite narrows it
+// (rule_tightened). A changed line counts as the removal of the old rule
+// and the addition of the new one, so a changed deny-import line needs
+// an authorization even when its new except list is shorter. Reasons and
+// the order of the lines and of the except patterns do not count.
+func diffImportRules(p string, base, head []byte, f func(reason, detail string, auth bool) Finding) ([]Finding, error) {
+	bc, err := parseImportRules("base "+p, bytes.NewReader(base))
+	if err != nil {
+		return nil, err
+	}
+	hc, err := parseImportRules("head "+p, bytes.NewReader(head))
+	if err != nil {
+		return nil, err
+	}
+	bRelax, bTight := bc.ruleSets()
+	hRelax, hTight := hc.ruleSets()
+	var out []Finding
+	for _, k := range unionKeys(bRelax, hRelax) {
+		switch {
+		case !bRelax[k]:
+			out = append(out, f("rule_relaxed", k, true))
+		case !hRelax[k]:
+			out = append(out, f("rule_tightened", k, false))
+		}
+	}
+	for _, k := range unionKeys(bTight, hTight) {
+		switch {
+		case !hTight[k]:
+			out = append(out, f("rule_relaxed", k, true))
+		case !bTight[k]:
+			out = append(out, f("rule_tightened", k, false))
 		}
 	}
 	return out, nil
