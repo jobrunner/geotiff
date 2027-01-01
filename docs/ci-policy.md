@@ -765,7 +765,8 @@ go -C tools/qa run . differential -want "$PWD" -got "$PWD/.regen" \
   checkout. Other dot directories, such as `.github`, are scanned. The list of excluded modules is fixed
   in `tools/qa`; a `go.mod` elsewhere does not narrow the scope, so
   `examples/pointserver` is in scope. The ten generator sources and
-  READMEs inside testdata directories are not fixtures; `tools/qa` lists
+  READMEs inside testdata directories and `testdata/external.sha256`, the
+  checksum list of the external corpus, are not fixtures; `tools/qa` lists
   them by exact path, so a new one needs a change of the evaluator.
   Nor is a fuzz corpus entry: a file `<dir>/testdata/fuzz/<FuzzName>/<file>`
   whose `<dir>` holds no `testdata` directory and whose content starts

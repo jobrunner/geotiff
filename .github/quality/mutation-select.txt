@@ -60,6 +60,11 @@ skip crs/testdata/gen.sh
 skip lerc/testdata/gen.py
 skip internal/ccitt/testdata/gen.py
 skip internal/ccitt/testdata/gen.sh
+# the download of the external corpus and its checksums; TestExternalCorpus
+# reads only the downloaded files, which are not committed
+skip testdata/fetch.sh
+skip testdata/external.sha256
+skip scripts/fetch_test.sh
 # read only by examples/pointserver, which is not mutation tested
 skip examples/pointserver/data/**
 skip examples/pointserver/web/**
