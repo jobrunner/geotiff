@@ -368,7 +368,9 @@ func TestDifferentialExternal(t *testing.T) {
 		for _, it := range rep.Items {
 			names = append(names, it.Name+" "+it.Reason)
 		}
-		want := []string{"finding-1 library_error", "TestExternalCorpus b.tif checksum band 1 reference_mismatch", "finding-2 test_panicked"}
+		// The panic makes every deviation of the run private, also the
+		// plain mismatch of b.tif in another test.
+		want := []string{"finding-1 library_error", "finding-2 reference_mismatch", "finding-3 test_panicked"}
 		if !slices.Equal(names, want) {
 			t.Errorf("items %q, want %q", names, want)
 		}
@@ -389,7 +391,7 @@ func TestDifferentialExternal(t *testing.T) {
 		if got, err := os.ReadFile(filepath.Join(r.private, "inputs/testdata/external/gdal/a.tif")); err != nil || string(got) != "external input" {
 			t.Errorf("private input: %q, %v", got, err)
 		}
-		// The plain inputs hold only that of the reference mismatch.
+		// No input is copied in plain.
 		if _, err := os.Stat(filepath.Join(r.copies, "testdata/external/gdal/a.tif")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("the input of a library error is copied in plain: %v", err)
 		}
@@ -649,6 +651,15 @@ func TestExtendedCorpus(t *testing.T) {}`,
 func TestExtendedCorpus(t *testing.T) { t.Run("a", func(t *testing.T) { time.Sleep(30 * time.Second) }) }`,
 			args: []string{"-timeout", "2s"},
 			want: []string{"test_timed_out true"},
+		},
+		{
+			name: "subtest deviation then panic",
+			body: `func TestExternalCorpus(t *testing.T) {}
+func TestExtendedCorpus(t *testing.T) {
+	t.Run("a", func(t *testing.T) { ` + dev + ` })
+	t.Run("b", func(t *testing.T) { ` + dev + `; panic("boom") })
+}`,
+			want: []string{"test_panicked true", "reference_mismatch true", "reference_mismatch true"},
 		},
 		{
 			name: "deviation then goroutine panic",

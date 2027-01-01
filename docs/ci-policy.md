@@ -886,7 +886,9 @@ the contents only.
   error:`, `test timed out`, `SIGQUIT`, `Test killed`, a goroutine dump)
   anywhere in the test events is such a finding, also after a deviation
   line, in a test without a final event and in the output of the
-  package; the deviations of a test with crash text are private as well.
+  package. Since `go test` files the panic of a subtest under its parent,
+  crash text anywhere in the run makes every deviation of the run
+  private; sealing more than needed is accepted.
   For the extended corpus the file names protect little: it is
   reproducible from the seed, which the report publishes, so hiding them
   mainly keeps the external corpus findings out of view. An `outcome_changed` finding is

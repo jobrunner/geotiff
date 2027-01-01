@@ -58,8 +58,8 @@ type testEvent struct {
 // EvaluateExternalEvents reads the events of go test -json for a run of
 // the external tests and returns their failures. Crash text (see crashRE)
 // in the output of any test, with or without a final event, or of the
-// package is a private finding, and so are the deviations of a test with
-// crash text; with crash text the findings are returned even when a test
+// package is a private finding, and once crash text appears anywhere in
+// the run every deviation is private as well; with crash text the findings are returned even when a test
 // did not finish or the package has no result, since a goroutine panic or
 // the timeout of go test leaves the running test without a final event.
 // Otherwise it is an error, never a pass, when a test of tests did not run
@@ -125,7 +125,7 @@ func EvaluateExternalEvents(r io.Reader, tests []string) ([]ExternalFinding, err
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		for _, d := range devs {
-			d.Test, d.Private = name, reason != ""
+			d.Test = name
 			out = append(out, d)
 		}
 		if reason != "" {
@@ -146,10 +146,17 @@ func EvaluateExternalEvents(r io.Reader, tests []string) ([]ExternalFinding, err
 	if reason, line := crashLine(pkgOutput); reason != "" {
 		crashed = true
 		if !seenCrash[line] {
+			seenCrash[line] = true
 			out = append(out, ExternalFinding{Test: "(package)", Reason: reason, Actual: line, Private: true})
 		}
 	}
 	if crashed {
+		// go test files the panic of a subtest under its parent, so the
+		// crash cannot be matched to a test reliably: once crash text
+		// appears anywhere in the run, every finding is private.
+		for i := range out {
+			out[i].Private = true
+		}
 		return out, nil
 	}
 	if pkg == "" {
