@@ -21,9 +21,10 @@ const maxPrimeMeridian = 360
 // A pmDeg of 0 returns p unchanged. A pmDeg that is not finite or lies
 // more than 360 degrees east or west yields a projection whose conversions
 // fail with ErrInvalidParameter, and so does a geographic CRS whose prime
-// meridians applied one after another add up to more than that. Projections not created by this package
-// are wrapped: the longitude is shifted before FromWGS84 and after ToWGS84,
-// which is exact only if p applies no datum shift of its own.
+// meridians applied one after another add up to more than that.
+// Projections not created by this package are wrapped: the longitude is
+// shifted before FromWGS84 and after ToWGS84, which is exact only if p
+// applies no datum shift of its own.
 func WithPrimeMeridian(p Projection, pmDeg float64) Projection {
 	if pmDeg == 0 || p == nil {
 		return p
