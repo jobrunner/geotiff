@@ -56,7 +56,8 @@ func TestExtendedCorpus(t *testing.T) {
 }
 
 // checkExtendedCase compares one case of the extended corpus in dir with
-// the values GDAL recorded for it. A deviation names the input file as
+// the values GDAL recorded for it. It stops at the first deviation, so a
+// wrong file is not read on. A deviation names the input file as
 // extended/<file>, independent of where the corpus lies.
 func checkExtendedCase(t *testing.T, dir string, c gdalCase) {
 	dev := func(field, expected, actual string) {
@@ -78,6 +79,7 @@ func checkExtendedCase(t *testing.T, dir string, c gdalCase) {
 	}
 	if len(c.Overviews) != len(ds.Overviews()) {
 		dev("overviews", fmt.Sprint(len(c.Overviews)), fmt.Sprint(len(ds.Overviews())))
+		return
 	}
 	hash := func(r *Raster) string {
 		sum := sha256.Sum256(bandSequential(widenForENVI(r, c.Type), false))
@@ -90,6 +92,7 @@ func checkExtendedCase(t *testing.T, dir string, c gdalCase) {
 	}
 	if got := hash(r); got != c.SHA256 {
 		dev("sha256", c.SHA256, got)
+		return
 	}
 	if c.Overview1SHA256 == "" || len(ds.Overviews()) == 0 {
 		return

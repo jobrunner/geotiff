@@ -244,6 +244,13 @@ func writeExpectedOutcomes(t *testing.T, path string, outcomes map[string]string
 	if len(deviates) > 0 {
 		t.Fatalf("not writing %s: %d files deviate from GDAL", path, len(deviates))
 	}
+	// A timeout depends on the speed of the environment, not on the file,
+	// so it is no expected outcome.
+	for _, rel := range slices.Sorted(maps.Keys(outcomes)) {
+		if outcomes[rel] == "skip:timeout" {
+			t.Fatalf("not writing %s: %s timed out in GDAL; rerun on a faster host", path, rel)
+		}
+	}
 	var b strings.Builder
 	b.WriteString(expectedHeader)
 	for _, rel := range slices.Sorted(maps.Keys(outcomes)) {
@@ -319,9 +326,29 @@ func gdalSkip(ctx context.Context, reason string) (checkResult, gdalDiff) {
 	return resSkip, gdalDiff{actual: reason}
 }
 
-// damagedTimeout bounds the decode of a file GDAL reports errors for. It
-// is generous, since the reference environment may run emulated.
+// damagedTimeout bounds the opening of a file and the decode of a file GDAL
+// reports errors for. It is generous, since the reference environment may
+// run emulated; running past it is a library_error finding (field read or
+// decode), which stays private.
 const damagedTimeout = 2 * time.Minute
+
+// openWithin opens the file path with ctx, so that parsing it stops when
+// ctx ends. closeFile closes the dataset and the file.
+func openWithin(ctx context.Context, path string, opts ...Option) (ds *Dataset, closeFile func(), err error) {
+	fh, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := fh.Stat()
+	if err == nil {
+		ds, err = Open(ctx, fh, st.Size(), opts...)
+	}
+	if err != nil {
+		_ = fh.Close()
+		return nil, nil, err
+	}
+	return ds, func() { ds.Close(); _ = fh.Close() }, nil
+}
 
 func checkAgainstGDAL(path string) (checkResult, gdalDiff) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -356,9 +383,9 @@ func checkAgainstGDAL(path string) (checkResult, gdalDiff) {
 		// end in damagedTimeout is a finding.
 		dctx, dcancel := context.WithTimeout(context.Background(), damagedTimeout)
 		defer dcancel()
-		if ds, err := OpenFile(path, WithCache(NewCache(8<<20))); err == nil {
+		if ds, closeFile, err := openWithin(dctx, path, WithCache(NewCache(8<<20))); err == nil {
 			ds.ReadWindow(dctx, Window{Width: ds.Width(), Height: ds.Height()}, FromOverview(0))
-			ds.Close()
+			closeFile()
 		}
 		if errors.Is(dctx.Err(), context.DeadlineExceeded) {
 			return resMismatch, gdalDiff{field: "decode", expected: "fails or succeeds within " + damagedTimeout.String(), actual: "timed out"}
@@ -376,14 +403,19 @@ func checkAgainstGDAL(path string) (checkResult, gdalDiff) {
 	if json.Unmarshal(out, &info) != nil || info.Driver != "GTiff" || len(info.Bands) == 0 {
 		return resSkip, gdalDiff{actual: "gdal_failed"}
 	}
-	ds, err := OpenFile(path, WithCache(NewCache(64<<20)))
+	octx, ocancel := context.WithTimeout(context.Background(), damagedTimeout)
+	defer ocancel()
+	ds, closeFile, err := openWithin(octx, path, WithCache(NewCache(64<<20)))
 	if err != nil {
 		if errors.Is(err, ErrUnsupported) {
 			return resUnsupported, gdalDiff{actual: err.Error()}
 		}
+		if errors.Is(octx.Err(), context.DeadlineExceeded) {
+			return resMismatch, gdalDiff{field: "read", expected: "opened within " + damagedTimeout.String(), actual: "timed out"}
+		}
 		return resMismatch, gdalDiff{field: "open", expected: "readable (GDAL reads it)", actual: err.Error()}
 	}
-	defer ds.Close()
+	defer closeFile()
 	if ds.Width() != info.Size[0] || ds.Height() != info.Size[1] {
 		return resMismatch, gdalDiff{field: "size", expected: fmt.Sprintf("%dx%d", info.Size[0], info.Size[1]),
 			actual: fmt.Sprintf("%dx%d", ds.Width(), ds.Height())}
