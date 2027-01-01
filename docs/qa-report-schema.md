@@ -182,9 +182,12 @@ DIR, but only regular files below `testdata/external` of the checkout
 (`-want`) or in the extended corpus, reached without a symbolic link.
 The details of the private findings go to `findings.json` in
 `-private-dir DIR`, which is required, their inputs below `DIR/inputs`.
-Crash text (`panic:`, `fatal error:`, `test timed out`) in the output of
-a test or of the package is a `test_panicked` or `test_timed_out`
-finding whatever else the test printed. `-plain-ok FILE` is written only
+Crash text (`panic:`, `fatal error:`, `test timed out`, `SIGQUIT`,
+`Test killed`, a goroutine dump) in the output of any test, also one
+without a final event, or of the package is a `test_panicked` or
+`test_timed_out` finding whatever else the test printed, and makes the
+deviations of that test private; the findings are then returned even
+when a test did not finish or the package has no result. `-plain-ok FILE` is written only
 when there is no private finding, no evaluation error and no crash text
 in the output of any event,
 and `differential.yml` encrypts the events and DIR without it

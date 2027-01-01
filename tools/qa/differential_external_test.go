@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -98,7 +101,7 @@ func TestEvaluateExternalEvents(t *testing.T) {
 				"output TestExtendedCorpus/ext002 --- FAIL: TestExtendedCorpus/ext002 (0.00s)\\n",
 				"fail TestExtendedCorpus/ext002", "fail TestExtendedCorpus", "fail -",
 			},
-			want: []ExternalFinding{{Test: "TestExtendedCorpus/ext002", Reason: "test_failed", Actual: "extended_test.go:50: open: unexpected EOF"}},
+			want: []ExternalFinding{{Test: "TestExtendedCorpus/ext002", Reason: "test_failed", Actual: "extended_test.go:50: open: unexpected EOF", Private: true}},
 		},
 		{
 			name: "panic and timeout",
@@ -108,8 +111,8 @@ func TestEvaluateExternalEvents(t *testing.T) {
 				"output TestExtendedCorpus/ext003 panic: test timed out after 45m0s\\n", "fail TestExtendedCorpus/ext003", "fail TestExtendedCorpus", "fail -",
 			},
 			want: []ExternalFinding{
-				{Test: "TestExternalCorpus", Reason: "test_panicked", Actual: "panic: runtime error: index out of range [recovered]"},
-				{Test: "TestExtendedCorpus/ext003", Reason: "test_timed_out", Actual: "panic: test timed out after 45m0s"},
+				{Test: "TestExternalCorpus", Reason: "test_panicked", Actual: "panic: runtime error: index out of range [recovered]", Private: true},
+				{Test: "TestExtendedCorpus/ext003", Reason: "test_timed_out", Actual: "panic: test timed out after 45m0s", Private: true},
 			},
 		},
 		{
@@ -122,8 +125,8 @@ func TestEvaluateExternalEvents(t *testing.T) {
 				"fail TestExtendedCorpus/a", "fail TestExtendedCorpus", "fail -",
 			},
 			want: []ExternalFinding{
-				{Test: "TestExtendedCorpus/a", Reason: "reference_mismatch", File: "extended/a.tif", Case: "a.tif", Field: "overviews", Expected: "2", Actual: "1"},
-				{Test: "TestExtendedCorpus/a", Reason: "test_panicked", Actual: "panic: assignment to entry in nil map"},
+				{Test: "TestExtendedCorpus/a", Reason: "reference_mismatch", File: "extended/a.tif", Case: "a.tif", Field: "overviews", Expected: "2", Actual: "1", Private: true},
+				{Test: "TestExtendedCorpus/a", Reason: "test_panicked", Actual: "panic: assignment to entry in nil map", Private: true},
 			},
 		},
 		{
@@ -134,8 +137,8 @@ func TestEvaluateExternalEvents(t *testing.T) {
 				"output - fatal error: concurrent map writes\\n", "fail -",
 			},
 			want: []ExternalFinding{
-				{Test: "TestExternalCorpus", Reason: "test_failed", Actual: "(no output)"},
-				{Test: "(package)", Reason: "test_panicked", Actual: "fatal error: concurrent map writes"},
+				{Test: "TestExternalCorpus", Reason: "test_failed", Actual: "(no output)", Private: true},
+				{Test: "(package)", Reason: "test_panicked", Actual: "fatal error: concurrent map writes", Private: true},
 			},
 		},
 		{
@@ -404,8 +407,15 @@ func TestDifferentialExternal(t *testing.T) {
 		if err := runDifferential(r.args()); !errors.Is(err, errGate) {
 			t.Fatalf("error %v", err)
 		}
-		if rep := r.readReport(t); rep.Category != categorySecurity {
+		rep := r.readReport(t)
+		if rep.Category != categorySecurity {
 			t.Errorf("category %s, want security", rep.Category)
+		}
+		// The deviation of the crashed subtest is private as well.
+		for _, it := range rep.Items {
+			if it.File != "" || !strings.HasPrefix(it.Name, "finding-") {
+				t.Errorf("public item next to a crash of the same test: %+v", it)
+			}
 		}
 		if _, err := os.Stat(r.plainOK); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("plain-ok written for a run with a panic: %v", err)
@@ -426,7 +436,7 @@ func TestDifferentialExternal(t *testing.T) {
 	})
 
 	t.Run("evaluation error writes no plain-ok", func(t *testing.T) {
-		r := newExternalRun(t, "run TestExternalCorpus", "output TestExternalCorpus panic: boom\\n")
+		r := newExternalRun(t, "run TestExternalCorpus", "output TestExternalCorpus still running\\n")
 		if err := runDifferential(r.args()); err == nil || errors.Is(err, errGate) {
 			t.Fatalf("error %v", err)
 		}
@@ -611,4 +621,93 @@ func captureStdout(t *testing.T, f func()) string {
 	_ = w.Close()
 	os.Stdout = old
 	return <-done
+}
+
+// TestExternalEventsRealRuns evaluates the events of real go test -json
+// runs of toy tests in a temporary module: a goroutine panic and the
+// timeout of go test leave the running test without a final event, and a
+// deviation printed before the crash stays private.
+func TestExternalEventsRealRuns(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs toy modules")
+	}
+	const dev = `t.Error("` + deviationMarker + `{\"file\":\"extended/a.tif\",\"case\":\"a.tif\",\"field\":\"sha256\",\"expected\":\"aa\",\"actual\":\"bb\"}")`
+	for _, c := range []struct {
+		name, body string
+		args       []string
+		want       []string // reason and private flag of each finding
+	}{
+		{
+			name: "goroutine panic",
+			body: `func TestExternalCorpus(t *testing.T) { go func() { panic("boom") }(); time.Sleep(5 * time.Second) }
+func TestExtendedCorpus(t *testing.T) {}`,
+			want: []string{"test_panicked true"},
+		},
+		{
+			name: "go test timeout",
+			body: `func TestExternalCorpus(t *testing.T) {}
+func TestExtendedCorpus(t *testing.T) { t.Run("a", func(t *testing.T) { time.Sleep(30 * time.Second) }) }`,
+			args: []string{"-timeout", "2s"},
+			want: []string{"test_timed_out true"},
+		},
+		{
+			name: "deviation then goroutine panic",
+			body: `func TestExternalCorpus(t *testing.T) {}
+func TestExtendedCorpus(t *testing.T) {
+	t.Run("a", func(t *testing.T) { ` + dev + `; go func() { panic("boom") }(); time.Sleep(5 * time.Second) })
+}`,
+			want: []string{"reference_mismatch true", "test_panicked true"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTree(t, dir, "go.mod", "module toy\n\ngo 1.21\n")
+			writeTree(t, dir, "toy_test.go", "package toy\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nvar _ = time.Second\n\n"+c.body+"\n")
+			cmd := exec.Command("go", append([]string{"test", "-json", "-count=1"}, append(c.args, ".")...)...)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(), "GOFLAGS=", "GOTOOLCHAIN=local", "GOWORK=off")
+			out, _ := cmd.Output()
+			got, err := EvaluateExternalEvents(bytes.NewReader(out), externalTests)
+			if err != nil {
+				t.Fatalf("error %v, want the crash findings\n%s", err, out)
+			}
+			var reasons []string
+			for _, f := range got {
+				reasons = append(reasons, fmt.Sprintf("%s %t", f.Reason, f.Private))
+			}
+			if !slices.Equal(reasons, c.want) {
+				t.Errorf("findings %q, want %q\n%s", reasons, c.want, out)
+			}
+			if !eventsShowCrash(out) {
+				t.Error("the plain-ok guard misses the crash")
+			}
+		})
+	}
+}
+
+// TestCrashText checks the crash patterns, among them a goroutine dump
+// that follows two finished tests.
+func TestCrashText(t *testing.T) {
+	for line, want := range map[string]string{
+		"panic: boom":                             "test_panicked",
+		"fatal error: concurrent map writes":      "test_panicked",
+		"goroutine 7 [running]:":                  "test_panicked",
+		"panic: test timed out after 30m0s":       "test_timed_out",
+		"*** Test killed with quit: ran too long": "test_timed_out",
+		"SIGQUIT: quit":                           "test_timed_out",
+		"the goroutine 7 [running] count":         "",
+		"ok  toy 0.1s":                            "",
+	} {
+		var b strings.Builder
+		b.WriteString(line + "\n")
+		if got, _ := crashLine(&b); got != want {
+			t.Errorf("%q: %q, want %q", line, got, want)
+		}
+	}
+	got, err := EvaluateExternalEvents(strings.NewReader(events(t,
+		"run TestExternalCorpus", "pass TestExternalCorpus", "run TestExtendedCorpus", "pass TestExtendedCorpus",
+		"output - goroutine 7 [running]:\\n", "output - main.leak()\\n", "fail -")), externalTests)
+	if err != nil || len(got) != 1 || got[0].Reason != "test_panicked" || !got[0].Private {
+		t.Errorf("goroutine dump after the tests: %+v, %v", got, err)
+	}
 }

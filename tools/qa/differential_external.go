@@ -43,6 +43,9 @@ const externalCorpusDir = "testdata/external"
 // of output in Actual.
 type ExternalFinding struct {
 	Test, Reason, File, Case, Field, Expected, Actual string
+	// Private marks a finding that must not be published (G5): a crash, a
+	// failed test and every deviation of a test with crash text.
+	Private bool
 }
 
 // testEvent is one event of go test -json.
@@ -53,16 +56,31 @@ type testEvent struct {
 }
 
 // EvaluateExternalEvents reads the events of go test -json for a run of
-// the external tests and returns their failures. It is an error, never a
-// pass, when a test of tests did not run or was skipped, when go test did
-// not report a result for the package (the run was cut short or did not
-// build), or when the package failed without a failed test.
+// the external tests and returns their failures. Crash text (see crashRE)
+// in the output of any test, with or without a final event, or of the
+// package is a private finding, and so are the deviations of a test with
+// crash text; with crash text the findings are returned even when a test
+// did not finish or the package has no result, since a goroutine panic or
+// the timeout of go test leaves the running test without a final event.
+// Otherwise it is an error, never a pass, when a test of tests did not run
+// or was skipped, when go test did not report a result for the package
+// (the run was cut short or did not build), or when the package failed
+// without a failed test.
 func EvaluateExternalEvents(r io.Reader, tests []string) ([]ExternalFinding, error) {
 	final := map[string]string{}
 	output := map[string]*strings.Builder{}
+	var order []string // tests in the order of their first event
 	pkgOutput := &strings.Builder{}
-	var order []string
 	pkg := ""
+	seen := func(test string) {
+		if _, ok := final[test]; ok {
+			return
+		}
+		if _, ok := output[test]; ok {
+			return
+		}
+		order = append(order, test)
+	}
 	dec := json.NewDecoder(r)
 	for {
 		var ev testEvent
@@ -79,6 +97,7 @@ func EvaluateExternalEvents(r io.Reader, tests []string) ([]ExternalFinding, err
 				pkgOutput.WriteString(ev.Output)
 				continue
 			}
+			seen(ev.Test)
 			b := output[ev.Test]
 			if b == nil {
 				b = &strings.Builder{}
@@ -90,11 +109,48 @@ func EvaluateExternalEvents(r io.Reader, tests []string) ([]ExternalFinding, err
 				pkg = ev.Action
 				continue
 			}
-			if _, seen := final[ev.Test]; !seen {
-				order = append(order, ev.Test)
-			}
+			seen(ev.Test)
 			final[ev.Test] = ev.Action
 		}
+	}
+
+	var out []ExternalFinding
+	crashed := false
+	seenCrash := map[string]bool{}
+	failedLeaf := false
+	for _, name := range order {
+		reason, line := crashLine(output[name])
+		devs, err := deviations(output[name])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		for _, d := range devs {
+			d.Test, d.Private = name, reason != ""
+			out = append(out, d)
+		}
+		if reason != "" {
+			crashed = true
+			if !seenCrash[line] {
+				seenCrash[line] = true
+				out = append(out, ExternalFinding{Test: name, Reason: reason, Actual: line, Private: true})
+			}
+		}
+		if final[name] != "fail" || hasFailedChild(name, final) {
+			continue
+		}
+		failedLeaf = true
+		if len(devs) == 0 && reason == "" {
+			out = append(out, ExternalFinding{Test: name, Reason: "test_failed", Actual: firstOutputLine(output[name]), Private: true})
+		}
+	}
+	if reason, line := crashLine(pkgOutput); reason != "" {
+		crashed = true
+		if !seenCrash[line] {
+			out = append(out, ExternalFinding{Test: "(package)", Reason: reason, Actual: line, Private: true})
+		}
+	}
+	if crashed {
+		return out, nil
 	}
 	if pkg == "" {
 		return nil, errors.New("go test did not report a result for the package; the run was cut short or did not build")
@@ -107,50 +163,15 @@ func EvaluateExternalEvents(r io.Reader, tests []string) ([]ExternalFinding, err
 			return nil, fmt.Errorf("%s was skipped: %s", name, firstOutputLine(output[name]))
 		}
 	}
-	var out []ExternalFinding
-	failedLeaf := false
-	seenCrash := map[string]bool{}
-	// crash adds a private finding for crash text in the output of test,
-	// whatever else the test printed; a line is reported once.
-	crash := func(test string, b *strings.Builder) bool {
-		reason, line := crashLine(b)
-		if reason == "" {
-			return false
-		}
-		if !seenCrash[line] {
-			seenCrash[line] = true
-			out = append(out, ExternalFinding{Test: test, Reason: reason, Actual: line})
-		}
-		return true
-	}
-	for _, name := range order {
-		devs, err := deviations(output[name])
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", name, err)
-		}
-		for _, d := range devs {
-			d.Test = name
-			out = append(out, d)
-		}
-		crashed := crash(name, output[name])
-		if final[name] != "fail" || hasFailedChild(name, final) {
-			continue
-		}
-		failedLeaf = true
-		if len(devs) == 0 && !crashed {
-			out = append(out, ExternalFinding{Test: name, Reason: "test_failed", Actual: firstOutputLine(output[name])})
-		}
-	}
-	pkgCrashed := crash("(package)", pkgOutput)
-	if pkg == "fail" && !failedLeaf && !pkgCrashed {
+	if pkg == "fail" && !failedLeaf {
 		return nil, errors.New("the package failed without a failed test; see the test events")
 	}
 	return out, nil
 }
 
-// crashRE matches the output of a panic, a fatal runtime error and the
-// timeout of go test.
-var crashRE = regexp.MustCompile(`panic:|fatal error:|test timed out`)
+// crashRE matches the output of a panic, a fatal runtime error, the
+// timeout of go test, a killed test binary and a goroutine dump.
+var crashRE = regexp.MustCompile(`panic:|fatal error:|test timed out|SIGQUIT|Test killed|(?m)^goroutine \d+ \[`)
 
 // crashLine returns test_timed_out or test_panicked and the first line
 // with crash text in b, or "" when b has none.
@@ -161,7 +182,7 @@ func crashLine(b *strings.Builder) (reason, line string) {
 	for l := range strings.Lines(b.String()) {
 		if crashRE.MatchString(l) {
 			reason = "test_panicked"
-			if strings.Contains(l, "test timed out") {
+			if strings.Contains(l, "test timed out") || strings.Contains(l, "Test killed") || strings.Contains(l, "SIGQUIT") {
 				reason = "test_timed_out"
 			}
 			return reason, strings.TrimSpace(l)
@@ -170,21 +191,34 @@ func crashLine(b *strings.Builder) (reason, line string) {
 	return "", ""
 }
 
-// eventsShowCrash reports whether the output of any event in data holds
-// crash text; an unreadable event counts as crash text. It guards
-// plain-ok independently of the classification.
+// eventsShowCrash reports whether the output of the events in data, joined
+// per test and for the package, holds crash text; unreadable events count
+// as crash text. It guards plain-ok independently of the classification.
 func eventsShowCrash(data []byte) bool {
+	outputs := map[string]*strings.Builder{}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	for {
 		var ev testEvent
 		err := dec.Decode(&ev)
 		if errors.Is(err, io.EOF) {
-			return false
+			break
 		}
-		if err != nil || crashRE.MatchString(ev.Output) {
+		if err != nil {
+			return true
+		}
+		b := outputs[ev.Test]
+		if b == nil {
+			b = &strings.Builder{}
+			outputs[ev.Test] = b
+		}
+		b.WriteString(ev.Output)
+	}
+	for _, b := range outputs {
+		if crashRE.MatchString(b.String()) {
 			return true
 		}
 	}
+	return false
 }
 
 // hasFailedChild reports whether a subtest of name failed.
@@ -266,6 +300,10 @@ var libraryErrorFields = []string{"open", "read", "read overview 1", "decode"}
 // findings of scheduled runs are never public.
 func sensitiveReason(f ExternalFinding) string {
 	switch {
+	case f.Private && f.Reason == "reference_mismatch" && !slices.Contains(libraryErrorFields, f.Field):
+		return "reference_mismatch"
+	case f.Private && f.Reason != "reference_mismatch":
+		return f.Reason
 	case f.Reason == "reference_mismatch" && slices.Contains(libraryErrorFields, f.Field):
 		return "library_error"
 	case f.Reason == "test_failed" || f.Reason == "test_panicked" || f.Reason == "test_timed_out":

@@ -883,8 +883,13 @@ the contents only.
   corpus file is left out, since it tells which hostile input breaks the
   library. `qa` writes the details to `findings.json` in a private
   directory and copies the inputs there. Crash text (`panic:`, `fatal
-  error:`, `test timed out`) anywhere in the test events is such a
-  finding, also after a deviation line. An `outcome_changed` finding is
+  error:`, `test timed out`, `SIGQUIT`, `Test killed`, a goroutine dump)
+  anywhere in the test events is such a finding, also after a deviation
+  line, in a test without a final event and in the output of the
+  package; the deviations of a test with crash text are private as well.
+  For the extended corpus the file names protect little: it is
+  reproducible from the seed, which the report publishes, so hiding them
+  mainly keeps the external corpus findings out of view. An `outcome_changed` finding is
   public by design, also when a file becomes `unsupported` and the log
   shows the graceful error text of the library: an error the library
   returns is no crash, and the outcome list must stay reviewable.
