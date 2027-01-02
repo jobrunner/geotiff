@@ -1,6 +1,6 @@
 {
-  "version_id": 65503487,
-  "updated_at": "2027-01-01T15:33:49.730+01:00",
+  "version_id": 65589575,
+  "updated_at": "2027-01-02T14:52:09.063+01:00",
   "name": "protect-main-branch",
   "target": "branch",
   "enforcement": "active",
@@ -122,6 +122,10 @@
           },
           {
             "context": "differential (tree)",
+            "integration_id": 15368
+          },
+          {
+            "context": "architecture",
             "integration_id": 15368
           }
         ]

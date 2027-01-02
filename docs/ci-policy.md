@@ -1257,11 +1257,8 @@ The negative test was a throwaway branch on which `crs` imports
 `codec`: in run 53296985052 on 2027-01-02 the job failed only in the
 step that checks the imports, with `import_not_allowed` for
 `crs -> codec`, and still uploaded its report. `architecture` is a
-required check. It follows the two pull
-requests of the [Origin rule](#origin-rule): the first adds the job, its
-line in `required-checks.txt` and its entry in `awaitingRuleset`; after
-the owner has added the check to the ruleset, a second pull request
-records it in `ruleset.json` and removes it from `awaitingRuleset`.
+required check in the ruleset since 2027-01-02 (version 65589575),
+added by the two pull requests of the [Origin rule](#origin-rule).
 
 ## Recovery
 
