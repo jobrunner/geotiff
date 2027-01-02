@@ -195,7 +195,7 @@ func TestReadWindowBlockRows(t *testing.T) {
 func TestReadWindowOverflow(t *testing.T) {
 	data := buildTiled(t, tiledSpec{w: 16, h: 16, tw: 16, th: 16, spp: 8, planar: 1, pix: tiledPix})
 	ds := openBuilt(t, data)
-	for _, sz := range [][2]int{{1 << 31, 1 << 31}, {math.MaxInt, math.MaxInt}, {math.MaxInt, 1}, {1 << 16, 1 << 16}} {
+	for _, sz := range [][2]int{{math.MaxInt32, math.MaxInt32}, {math.MaxInt, math.MaxInt}, {math.MaxInt, 1}, {1 << 16, 1 << 16}} {
 		_, err := ds.ReadWindow(bg, Window{Width: 16, Height: 16}, OutputSize(sz[0], sz[1]))
 		if !errors.Is(err, ErrTooLarge) {
 			t.Errorf("OutputSize(%d, %d): error %v, want ErrTooLarge", sz[0], sz[1], err)

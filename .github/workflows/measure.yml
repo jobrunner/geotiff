@@ -1,0 +1,205 @@
+# Throwaway measurements for Task 3.7 (CI-008). Runs only on a push to the
+# branch measure/platforms and is deleted with the branch. Every job writes
+# its results to the step summary, with lines that start with MEASURE.
+name: measure
+
+on:
+  push:
+    branches: [measure/platforms]
+
+permissions:
+  contents: read
+
+jobs:
+  # Maximum RSS per package: each test binary runs on its own, three
+  # times, under /usr/bin/time -v, from its package directory.
+  rss:
+    name: measure rss
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Measure
+        run: |
+          set -euo pipefail
+          nproc; free -m
+          mkdir -p "$RUNNER_TEMP/bin"
+          go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}} {{.Dir}}{{end}}' ./... > "$RUNNER_TEMP/packages.txt"
+          echo "| package | max RSS run 1 (KiB) | run 2 | run 3 | wall (s) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---:|---:|---:|---:|" >> "$GITHUB_STEP_SUMMARY"
+          while read -r pkg dir; do
+            [ -n "$pkg" ] || continue
+            bin="$RUNNER_TEMP/bin/${pkg//\//_}.test"
+            go test -c -o "$bin" "$pkg"
+            row="| $pkg"
+            for i in 1 2 3; do
+              (cd "$dir" && /usr/bin/time -v "$bin" -test.count=1 -test.timeout=10m > /dev/null 2> "$RUNNER_TEMP/time.txt") || { cat "$RUNNER_TEMP/time.txt"; exit 1; }
+              rss=$(awk -F': ' '/Maximum resident set size/ {print $2}' "$RUNNER_TEMP/time.txt")
+              wall=$(awk -F': ' '/Elapsed \(wall clock\)/ {print $2}' "$RUNNER_TEMP/time.txt")
+              echo "MEASURE rss $pkg run $i ${rss} KiB wall $wall"
+              row="$row | $rss"
+            done
+            echo "$row | $wall |" >> "$GITHUB_STEP_SUMMARY"
+          done < "$RUNNER_TEMP/packages.txt"
+          /usr/bin/time -v go test -count=1 ./... 2> "$RUNNER_TEMP/total.txt" > /dev/null
+          echo "MEASURE total go test ./... $(awk -F': ' '/Maximum resident set size/ {print $2}' "$RUNNER_TEMP/total.txt") KiB (largest single process)"
+
+  # Whether a transient systemd scope with MemoryMax works for the runner
+  # user, and how an OOM kill shows: exit status and kernel log.
+  cgroup:
+    name: measure cgroup
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+      - name: Probe
+        run: |
+          set -euo pipefail
+          id; echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset}"; systemctl --version | head -1
+          cat /sys/fs/cgroup/cgroup.controllers || true
+          systemctl --user show -p Delegate -p ControlGroup 2>&1 || true
+          mkdir -p "$RUNNER_TEMP/hog" && cd "$RUNNER_TEMP/hog"
+          cat > main.go <<'EOF'
+          package main
+
+          import "os"
+
+          func main() {
+          	b := make([]byte, 512<<20)
+          	for i := range b {
+          		b[i] = 1
+          	}
+          	os.Stdout.WriteString("survived\n")
+          }
+          EOF
+          go mod init hog >/dev/null 2>&1 && go build -o hog .
+          code=0; systemd-run --user --scope --quiet -p MemoryMax=256M -p MemorySwapMax=0 true || code=$?
+          echo "MEASURE user-scope true exit $code"
+          code=0; systemd-run --user --scope --quiet -p MemoryMax=256M -p MemorySwapMax=0 ./hog || code=$?
+          echo "MEASURE user-scope hog exit $code"
+          code=0; sudo systemd-run --scope --quiet --uid="$(id -u)" --gid="$(id -g)" -p MemoryMax=256M -p MemorySwapMax=0 ./hog || code=$?
+          echo "MEASURE sudo-scope hog exit $code"
+          code=0; systemd-run --user --scope --quiet -p MemoryMax=1G -p MemorySwapMax=0 ./hog || code=$?
+          echo "MEASURE user-scope hog within 1G exit $code"
+          sudo journalctl -k --since '-5min' --no-pager | grep -i -E 'oom|killed process' | sed 's/^/MEASURE kernel: /' || echo "MEASURE kernel: no oom lines"
+
+  # Proof that 386 binaries run natively on the amd64 runner.
+  native386:
+    name: measure 386
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Probe and test
+        run: |
+          set -euo pipefail
+          echo "MEASURE uname -m: $(uname -m)"
+          echo "MEASURE binfmt_misc: $(find /proc/sys/fs/binfmt_misc -mindepth 1 -maxdepth 1 -printf '%f ' 2>&1)"
+          grep -l -i -E 'i386|i686' /proc/sys/fs/binfmt_misc/* 2>/dev/null | sed 's/^/MEASURE binfmt i386 entry: /' || echo "MEASURE binfmt i386 entry: none"
+          mkdir -p "$RUNNER_TEMP/arch" && cd "$RUNNER_TEMP/arch"
+          printf 'package main\n\nimport (\n\t"fmt"\n\t"runtime"\n)\n\nfunc main() { fmt.Println("GOARCH=" + runtime.GOARCH) }\n' > main.go
+          go mod init arch >/dev/null 2>&1 && GOARCH=386 go build -o arch .
+          echo "MEASURE file: $(file arch)"
+          echo "MEASURE probe: $(./arch)"
+          cd "$GITHUB_WORKSPACE"
+          GOARCH=386 go test -c -o "$RUNNER_TEMP/root.test" .
+          echo "MEASURE file root.test: $(file "$RUNNER_TEMP/root.test")"
+          start=$(date +%s)
+          GOARCH=386 go test -count=1 -json ./... > "$RUNNER_TEMP/events-386.json"
+          echo "MEASURE 386 go test ./... $(( $(date +%s) - start )) s"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: events-386
+          path: ${{ runner.temp }}/events-386.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # Availability and duration of the nightly runners, and the skips that
+  # each platform takes.
+  platforms:
+    name: measure ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Test
+        run: |
+          set -euo pipefail
+          echo "MEASURE $(go env GOOS)/$(go env GOARCH) $(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "$NUMBER_OF_PROCESSORS") CPUs"
+          start=$(date +%s)
+          status=0
+          go test -count=1 -json ./... > "$RUNNER_TEMP/events.json" || status=$?
+          echo "MEASURE go test ./... $(( $(date +%s) - start )) s, exit $status"
+          jq -r 'select(.Action == "skip" and .Test != null) | "MEASURE skip \(.Package) \(.Test)"' "$RUNNER_TEMP/events.json"
+          jq -r 'select(.Action == "fail") | "MEASURE fail \(.Package) \(.Test // "(package)")"' "$RUNNER_TEMP/events.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: events-${{ matrix.os }}
+          path: ${{ runner.temp }}/events.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # Duration of the weekly s390x leg under QEMU.
+  s390x:
+    name: measure s390x
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Test under QEMU
+        run: |
+          set -euo pipefail
+          docker run --rm --privileged \
+            tonistiigi/binfmt:qemu-v10.0.4@sha256:8f58e6214f4cc9dc83ce8f5acad1ece508eb6b20e696a8c1e9f274481982c541 \
+            --install s390x
+          mkdir -p "$RUNNER_TEMP/bin"
+          go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}} {{.Dir}}{{end}}' ./... > "$RUNNER_TEMP/packages.txt"
+          status=0
+          while read -r pkg dir; do
+            [ -n "$pkg" ] || continue
+            bin="${pkg//\//_}.test"
+            GOARCH=s390x go test -c -o "$RUNNER_TEMP/bin/$bin" "$pkg"
+            start=$(date +%s); code=0
+            docker run --rm --platform linux/s390x --network none \
+              -v "$RUNNER_TEMP/bin:/testbin:ro" -v "$PWD:/src:ro" -w "/src/${dir#"$PWD"}" \
+              alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f \
+              "/testbin/$bin" -test.count=1 -test.timeout=60m </dev/null > "$RUNNER_TEMP/out.txt" 2>&1 || code=$?
+            echo "MEASURE s390x $pkg $(( $(date +%s) - start )) s exit $code"
+            [ "$code" -eq 0 ] || { tail -40 "$RUNNER_TEMP/out.txt"; status=1; }
+          done < "$RUNNER_TEMP/packages.txt"
+          exit "$status"
