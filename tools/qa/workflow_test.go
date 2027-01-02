@@ -595,6 +595,7 @@ func TestReportUploads(t *testing.T) {
 		{"ci.yml", "fuzz-run", "fuzz", []string{`-report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/fuzz/report-fuzz.json", true},
 		{"fuzz.yml", "fuzz", "fuzz", []string{`-report "$RUNNER_TEMP/fuzz/report-fuzz.json" -commit "$commit"`}, "if: always()", "path: ${{ runner.temp }}/fuzz/report-fuzz.json", true},
 		{"ci.yml", "differential", "differential", []string{`-report "$RUNNER_TEMP/report-differential.json" -commit "$GITHUB_SHA"`}, "if: always()", "path: ${{ steps.paths.outputs.temp }}/report-differential.json", true},
+		{"ci.yml", "architecture", "architecture", []string{`-report "$RUNNER_TEMP/report-architecture.json" -commit "$GITHUB_SHA"`}, "if: always()", "path: ${{ runner.temp }}/report-architecture.json", true},
 		{"differential.yml", "external", "differential", []string{`-report "$RUNNER_TEMP/report-differential.json" -commit "$GITHUB_SHA"`}, "if: always()", "path: ${{ steps.paths.outputs.temp }}/report-differential.json", true},
 	} {
 		steps := jobSteps(t, c.file, c.job)
@@ -1538,5 +1539,75 @@ func TestDifferentialExternalEarlyFailure(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, "external/events.json")); tt.name == "events" && err == nil {
 			t.Error("differential.yml: a failed seal leaves the events in the plain artifact")
 		}
+	}
+}
+
+// TestArchitectureJob is a tripwire for the job architecture of ci.yml
+// (CI-007): with read access to the contents only and without secrets, it
+// builds and tests the module without cgo and always checks the imports
+// of the go list output of a cgo build and of the GOOS values linux,
+// windows and darwin against imports.txt with qa imports. The job is a
+// required check that awaits its ruleset entry. It reads the workflow
+// file as plain text.
+func TestArchitectureJob(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(data), "\n")
+	var job []string
+	for i, l := range lines {
+		if l == "  architecture:" {
+			job = block(lines, i, 2)
+		}
+	}
+	if len(job) == 0 {
+		t.Fatal("ci.yml has no job architecture")
+	}
+	text := strings.Join(job, "\n") + "\n"
+	for _, want := range []string{
+		"    name: architecture\n",
+		"    permissions:\n      contents: read\n",
+		"          CGO_ENABLED=0 go build ./...\n",
+		"          CGO_ENABLED=0 go test -short ./...\n",
+		`CGO_ENABLED=1 go list -json ./... > "$list"` + "\n",
+		"for goos in linux windows darwin; do\n",
+		`GOOS="$goos" go list -json ./... >> "$list"` + "\n",
+		`go -C tools/qa run . imports -config "$PWD/.github/quality/imports.txt" -list "$list"`,
+		"        if: ${{ !cancelled() }}\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("ci.yml: job architecture lacks %q", strings.TrimSpace(want))
+		}
+	}
+	for _, bad := range []string{"secrets.", ": write\n", "github.event", "continue-on-error"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("ci.yml: job architecture contains %q", bad)
+		}
+	}
+	// Each go list runs on its own line with set -e, so a failed list
+	// fails the step before qa imports reads a partial file.
+	steps := jobSteps(t, "ci.yml", "architecture")
+	for _, s := range steps {
+		st := strings.Join(s, "\n")
+		if strings.Contains(st, "run: |") && !strings.Contains(st, "set -euo pipefail") {
+			t.Errorf("ci.yml: a step of job architecture does not start with set -euo pipefail:\n%s", st)
+		}
+	}
+	exps := readExpectations(t, "../../.github/policy/required-checks.txt")
+	found := false
+	for _, e := range exps {
+		if e.Check == "architecture" {
+			found = true
+			if e.Workflow != ".github/workflows/ci.yml" || e.Job != "architecture" || e.MaySkip {
+				t.Errorf("required-checks.txt: %+v, want architecture from ci.yml without may-skip", e)
+			}
+		}
+	}
+	if !found {
+		t.Error("required-checks.txt has no line for architecture")
+	}
+	if !slices.Contains(defaultExpectedGates, "architecture") {
+		t.Error("defaultExpectedGates lacks architecture, whose report ci.yml uploads")
 	}
 }

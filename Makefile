@@ -38,7 +38,7 @@ COVERAGE_ARGS = -profile "$(CURDIR)/coverage.out" -baseline "$(CURDIR)/.github/q
 REPORT_ARGS = $(if $(QA_REPORT),-report "$(abspath $(QA_REPORT))" -commit "$$(git rev-parse HEAD)")
 
 .PHONY: all test race lint vuln licenses fuzz mutation sbom apicheck coverage ratchet bench-compare mutation-changed \
-	fmt-check vet build qa-test check-fast check-changed check check-deep
+	fmt-check vet build qa-test check-fast check-changed check check-deep architecture
 
 all: test lint vuln licenses
 
@@ -53,7 +53,7 @@ check-changed: check-fast ## check-fast, race tests of the selected packages and
 	bash scripts/check-changed.sh race "$(BASE)"
 	$(MAKE) --no-print-directory coverage
 
-check: test race coverage apicheck lint vuln licenses ## Correctness: all tests, race, coverage, API, lint, vulnerabilities, licenses
+check: test race coverage apicheck architecture lint vuln licenses ## Correctness: all tests, race, coverage, API, architecture, lint, vulnerabilities, licenses
 
 # Differential testing joins this tier when it exists (CI-010, Phase 3).
 check-deep: mutation-changed bench-compare ## Deep validation: mutation testing of the selected packages and benchmarks against BASE
@@ -110,6 +110,16 @@ mutation-changed: ## Mutation testing of the packages that the changes since BAS
 	pkgs=$$($(QA) select -changes "$(CURDIR)/changes.z" -rules "$(CURDIR)/.github/quality/mutation-select.txt" \
 		-baseline "$(CURDIR)/.github/quality/mutation.txt" -module "$(CURDIR)" -out "$(CURDIR)/selection.json") && \
 	if [ -z "$$pkgs" ]; then echo "No package selected."; else bash scripts/mutation.sh $$pkgs; fi
+
+# The commands of the CI job architecture (docs/ci-policy.md, Architecture
+# rules): the module builds and tests without cgo, and the imports of a cgo
+# build and of three GOOS values follow .github/quality/imports.txt.
+architecture: ## Build and test without cgo and check the imports against .github/quality/imports.txt
+	CGO_ENABLED=0 go build ./...
+	CGO_ENABLED=0 go test -short -count=1 ./...
+	CGO_ENABLED=1 go list -json ./... > packages.json
+	for goos in linux windows darwin; do GOOS=$$goos go list -json ./... >> packages.json || exit 1; done
+	$(QA) imports -config "$(CURDIR)/.github/quality/imports.txt" -list "$(CURDIR)/packages.json" $(REPORT_ARGS)
 
 apicheck: ## Fail on incompatible API changes since the last release without a breaking change marker
 	APIDIFF_VERSION=$(X_EXP_VERSION) bash scripts/apicheck.sh
