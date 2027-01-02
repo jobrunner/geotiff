@@ -521,6 +521,7 @@ func TestRepoSurfacesFile(t *testing.T) {
 		".github/quality/differential.txt": "quality",
 		".github/quality/imports.txt":      "quality",
 		".gitattributes":                   "policy", "testdata/gdal/.gitattributes": "policy",
+		"AGENTS.md": "policy", "tile/AGENTS.md": "policy", "CONTRIBUTING.md": "",
 		"testdata/gen.py": "fixtures", "scripts/regen.sh": "script",
 		"codec/lzw.go": "", "LICENSE": "",
 	} {
