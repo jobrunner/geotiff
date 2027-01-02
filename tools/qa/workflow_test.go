@@ -5,6 +5,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1370,6 +1371,172 @@ func TestDeviationMarker(t *testing.T) {
 		"const infrastructureMarker = " + strconv.Quote(infrastructureMarker) + "\n"} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("external_test.go lacks %q", want)
+		}
+	}
+}
+
+// runBlock returns the script of the run block of a workflow step, without
+// its indentation.
+func runBlock(t *testing.T, step []string) string {
+	t.Helper()
+	for i, l := range step {
+		if strings.TrimSpace(l) != "run: |" {
+			continue
+		}
+		var b strings.Builder
+		for _, r := range block(step, i, indent(l)) {
+			b.WriteString(strings.TrimPrefix(r, strings.Repeat(" ", indent(l)+2)) + "\n")
+		}
+		return b.String()
+	}
+	t.Fatalf("the step has no run block:\n%s", strings.Join(step, "\n"))
+	return ""
+}
+
+// runScript runs script with bash in dir with the environment env added
+// and returns its exit status.
+func runScript(t *testing.T, dir, script string, env ...string) int {
+	t.Helper()
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	out, err := cmd.CombinedOutput()
+	t.Logf("%s", out)
+	if ee, ok := err.(*exec.ExitError); ok {
+		return ee.ExitCode()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return 0
+}
+
+// TestDifferentialExternalEarlyFailure is a tripwire for differential.yml:
+// every run uploads a gate report, also one that fails before the tests.
+// qa is built before any step that reads a workflow input or the corpora;
+// when the tests did not run, the evaluation writes an error report with
+// the category infrastructure that names the first failed step, through
+// qa -not-run or, when qa was not built, in the shell. The seal step does
+// nothing when there is nothing to seal and still fails closed when there
+// is. It runs the scripts of the two steps with bash.
+func TestDifferentialExternalEarlyFailure(t *testing.T) {
+	steps := jobSteps(t, "differential.yml", "external")
+	find := func(sub string) int {
+		for i, s := range steps {
+			if strings.Contains(strings.Join(s, "\n")+"\n", sub) {
+				return i
+			}
+		}
+		t.Fatalf("differential.yml: no step contains %q", sub)
+		return -1
+	}
+	build := find(`go -C tools/qa build -o "$RUNNER_TEMP/qa" .`)
+	for _, later := range []string{"id: seed\n", "sh testdata/fetch.sh", "testdata/gen.py --extended", "go test -count=1 -json"} {
+		if find(later) < build {
+			t.Errorf("differential.yml: the step with %q runs before qa is built", strings.TrimSpace(later))
+		}
+	}
+	test := find("go test -count=1 -json")
+	if !strings.Contains(strings.Join(steps[test], "\n")+"\n", "        id: test\n") {
+		t.Error("differential.yml: the test step has no id test")
+	}
+	idRE := regexp.MustCompile(`(?m)^        id: ([a-z][a-z0-9_-]*)$`)
+	var outcomes, failed []string
+	for _, s := range steps[:test] {
+		m := idRE.FindStringSubmatch(strings.Join(s, "\n"))
+		if m == nil {
+			t.Errorf("differential.yml: a step before the tests has no id:\n%s", strings.Join(s, "\n"))
+			continue
+		}
+		outcomes = append(outcomes, m[1]+"=${{ steps."+m[1]+".outcome }}")
+		state := "success"
+		if m[1] == "seed" {
+			state = "failure"
+		}
+		failed = append(failed, m[1]+"="+state)
+	}
+	evaluate := steps[find("differential -mode external -want")]
+	text := strings.Join(evaluate, "\n") + "\n"
+	if strings.Contains(text, "-x ") {
+		t.Error("differential.yml: the evaluation step tests for the qa binary instead of the outcome of the step qa")
+	}
+	for _, want := range []string{"          TESTS: ${{ steps.test.outcome }}\n", "          QA: ${{ steps.qa.outcome }}\n",
+		`if [ "$QA" = success ]; then`, "          STEPS: " + strings.Join(outcomes, " ") + "\n",
+		`"$RUNNER_TEMP/qa" differential -mode external -not-run "$failed" -report "$RUNNER_TEMP/report-differential.json" -commit "$GITHUB_SHA"`} {
+		if !strings.Contains(text, want) {
+			t.Errorf("differential.yml: the evaluation step lacks %q", strings.TrimSpace(want))
+		}
+	}
+	script := runBlock(t, evaluate)
+	env := func(dir, qa, tests string) []string {
+		return []string{"RUNNER_TEMP=" + dir, "GITHUB_SHA=" + testSHA, "SEED=", "QA=" + qa, "TESTS=" + tests, "STEPS=" + strings.Join(failed, " ")}
+	}
+
+	// Without qa: the shell writes the report, also when a stale qa
+	// binary lies in the directory.
+	dir := t.TempDir()
+	writeFiles(t, dir, "qa", "#!/usr/bin/env bash\nexit 0\n")
+	if err := os.Chmod(filepath.Join(dir, "qa"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if status := runScript(t, dir, script, env(dir, "skipped", "skipped")...); status == 0 {
+		t.Error("differential.yml: the evaluation passes after a failed step")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "report-differential.json"))
+	if err != nil {
+		t.Fatalf("differential.yml: no report without qa: %v", err)
+	}
+	rep, err := decodeReport(data)
+	if err != nil {
+		t.Fatalf("differential.yml: the report without qa is invalid: %v\n%s", err, data)
+	}
+	if rep.Gate != "differential" || rep.Mode != "external" || rep.Status != statusError || rep.Category != categoryInfrastructure ||
+		rep.CommitSHA != testSHA || len(rep.Items) != 1 || !strings.Contains(rep.Items[0].Actual, "the step seed failed") {
+		t.Errorf("differential.yml: report without qa %+v", rep)
+	}
+
+	// With qa: qa -not-run writes it; after the tests, qa evaluates them.
+	for tests, want := range map[string]string{
+		"skipped": "differential -mode external -not-run seed -report " + filepath.Join("DIR", "report-differential.json") + " -commit " + testSHA,
+		"failure": "differential -mode external -want ",
+	} {
+		dir := t.TempDir()
+		writeFiles(t, dir, "qa", "#!/usr/bin/env bash\necho \"$*\" > \"$RUNNER_TEMP/args\"\nexit 2\n")
+		if err := os.Chmod(filepath.Join(dir, "qa"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if status := runScript(t, dir, script, env(dir, "success", tests)...); status == 0 {
+			t.Errorf("differential.yml: tests %s: the evaluation ignores the exit status of qa", tests)
+		}
+		args, _ := os.ReadFile(filepath.Join(dir, "args"))
+		if !strings.HasPrefix(string(args), strings.ReplaceAll(want, "DIR", dir)) {
+			t.Errorf("differential.yml: tests %s: qa %q, want %q", tests, args, want)
+		}
+	}
+
+	// The seal step: nothing to seal, something to seal, plain-ok. The
+	// directory has no scripts/seal.sh, so sealing fails.
+	seal := runBlock(t, steps[find("id: seal\n")])
+	for _, tt := range []struct {
+		name  string
+		files []string
+		fail  bool
+	}{
+		{"nothing", []string{"external/versions.json", "{}"}, false},
+		{"events", []string{"external/versions.json", "{}", "external/events.json", "{}"}, true},
+		{"private", []string{"external/versions.json", "{}", "private/findings.json", "{}"}, true},
+		{"plain_ok", []string{"external/events.json", "{}", "external/plain-ok", "ok"}, false},
+	} {
+		dir := t.TempDir()
+		for i := 0; i < len(tt.files); i += 2 {
+			writeTree(t, dir, tt.files[i], tt.files[i+1])
+		}
+		status := runScript(t, dir, seal, "RUNNER_TEMP="+dir)
+		if (status != 0) != tt.fail {
+			t.Errorf("differential.yml: seal step %s: exit status %d, want failure %v", tt.name, status, tt.fail)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "external/events.json")); tt.name == "events" && err == nil {
+			t.Error("differential.yml: a failed seal leaves the events in the plain artifact")
 		}
 	}
 }

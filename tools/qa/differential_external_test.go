@@ -722,3 +722,37 @@ func TestCrashText(t *testing.T) {
 		t.Errorf("goroutine dump after the tests: %+v, %v", got, err)
 	}
 }
+
+// TestDifferentialExternalNotRun: when a step before the tests failed,
+// qa differential -mode external -not-run STEP writes an error report
+// with the category infrastructure that names the step and reads no
+// other input; an invalid step name and -not-run with other inputs or
+// without -mode external are usage errors.
+func TestDifferentialExternalNotRun(t *testing.T) {
+	dir := t.TempDir()
+	rp := filepath.Join(dir, "report.json")
+	err := runDifferential([]string{"-mode", "external", "-not-run", "seed", "-report", rp, "-commit", testSHA})
+	if err == nil || errors.Is(err, errGate) || !strings.Contains(err.Error(), "the step seed failed") {
+		t.Fatalf("error %v, want an error naming the step", err)
+	}
+	rep := readGateReport(t, rp)
+	if rep.Status != statusError || rep.Category != categoryInfrastructure || rep.Mode != "external" || rep.Complete ||
+		len(rep.Items) != 1 || rep.Items[0].Reason != "evaluation_error" || !strings.Contains(rep.Items[0].Actual, "the step seed failed") {
+		t.Errorf("report %+v", rep)
+	}
+	if !strings.Contains(rep.Reproduce, "sh testdata/fetch.sh") || !strings.Contains(rep.Reproduce, "--seed <seed>") ||
+		!strings.Contains(rep.Reproduce, "TestExternalCorpus|TestExtendedCorpus") {
+		t.Errorf("reproduce %q, want the command of the external run", rep.Reproduce)
+	}
+	for _, args := range [][]string{
+		{"-mode", "external", "-not-run", "Seed; rm"},
+		{"-mode", "external", "-not-run", ""},
+		{"-not-run", "seed"},
+		{"-mode", "external", "-not-run", "seed", "-events", filepath.Join(dir, "events.json")},
+	} {
+		err := runDifferential(append(args, "-report", rp, "-commit", testSHA))
+		if err == nil || strings.Contains(err.Error(), "the step seed failed") {
+			t.Errorf("%q: error %v, want a usage error", args, err)
+		}
+	}
+}

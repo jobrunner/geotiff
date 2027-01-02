@@ -21,6 +21,11 @@
 #     package (package probe_test) runs;
 #   - a committed reproducer that still fails is a crash as well, but is
 #     not collected again;
+#   - the deadline race of the fuzz engine (a recorded log replayed by a
+#     stand-in for go test) exits with status 0 and the summary
+#     "outcome=ok ... note=engine_deadline", and qa fuzz passes; a log
+#     that breaks one of its conditions, or a new input file next to it,
+#     stays a crash;
 #   - invalid arguments, a missing and an invalid recipient certificate and
 #     a certificate other than the pinned one stop the script before go
 #     test runs, and qa fuzz then reports an infrastructure error. The
@@ -226,6 +231,98 @@ check "committed reproducer: not collected" test -z "$(find "$out/reproducers" -
 check "committed reproducer: summary" grep -q 'outcome=crash reproducers=none artifact=fuzz-crash-probe-FuzzPanic bundle=encrypted$' "$tmp/corpus.txt"
 check "committed reproducer: the output carries the panic message" test "$(grep -c "$marker" "$tmp/corpus.txt")" -eq 0
 check "committed reproducer: bundle" test -s "$out/crash.cms"
+
+# The deadline race of the fuzz engine (docs/ci-policy.md, Fuzzing). A
+# stand-in for go replays a recorded log for go test and passes every
+# other command to the real go.
+realgo=$(command -v go)
+mkdir -p "$tmp/fakego"
+cat >"$tmp/fakego/go" <<EOF
+#!/usr/bin/env bash
+if [ "\$1" = test ]; then
+	cat "\$FAKE_GO_LOG"
+	[ -z "\${FAKE_GO_NEW:-}" ] || printf 'go test fuzz v1\n[]byte("x")\n' >"\$FAKE_GO_NEW"
+	exit 1
+fi
+exec "$realgo" "\$@"
+EOF
+realgit=$(command -v git)
+cat >"$tmp/fakego/git" <<EOF
+#!/usr/bin/env bash
+if [ -n "\${FAKE_GIT_FAIL:-}" ] && [ "\$1" = ls-files ]; then
+	exit 128
+fi
+exec "$realgit" "\$@"
+EOF
+chmod +x "$tmp/fakego/go" "$tmp/fakego/git"
+# deadline_log <elapsed> [<lines after the context error>]: a log of the
+# deadline race, shortened from a real run.
+deadline_log() {
+	printf 'fuzz: elapsed: 0s, gathering baseline coverage: 0/1 completed\n'
+	printf 'fuzz: elapsed: 27s, execs: 110034 (4075/sec), new interesting: 0 (total: 1)\n'
+	printf -- '--- FAIL: FuzzX (%s)\n    context deadline exceeded\n%b' "$1" "${2:-}"
+	printf 'FAIL\nexit status 1\nFAIL\texample.com/fuzzprobe\t30.412s\n'
+}
+# fake_run <name> <log> [<new input>]: runs the script for FuzzX with the
+# recorded log, writing the output to $tmp/<name>.txt and the files to
+# $tmp/out-<name>; with <new input>, the stand-in also writes that file.
+# With FAKE_GIT_FAIL set, listing the new inputs fails.
+fake_run() {
+	rm -rf "$tmp/out-$1" "$mod/testdata"
+	mkdir -p "$mod/testdata/fuzz/FuzzX"
+	(cd "$mod" && PATH="$tmp/fakego:$PATH" FAKE_GO_LOG="$2" FAKE_GO_NEW="${3:-}" FAKE_GIT_FAIL="${FAKE_GIT_FAIL:-}" \
+		bash "$script" . FuzzX 30s "$tmp/out-$1" "$cert" >"$tmp/$1.txt" 2>&1)
+}
+deadline_log 30.03s >"$tmp/deadline.log"
+fake_run deadline "$tmp/deadline.log"
+status=$?
+out="$tmp/out-deadline"
+check "engine deadline: exit status $status, want 0" test "$status" -eq 0
+check "engine deadline: exit file" test "$(cat "$out/fuzz.exit" 2>/dev/null)" = 1
+check "engine deadline: summary" grep -q '^fuzz \. FuzzX: outcome=ok reproducers=none artifact=none bundle=none note=engine_deadline$' "$tmp/deadline.txt"
+check "engine deadline: no log output" test "$(grep -c 'context deadline' "$tmp/deadline.txt")" -eq 0
+check "engine deadline: no bundle" test ! -e "$out/crash.cms"
+"$tmp/qa" fuzz -package . -target FuzzX -fuzztime 30s -log "$out/fuzz.log" -exit "$out/fuzz.exit" -bundle "$out/crash.cms" \
+	-ids "$out/crash-ids" -report "$tmp/report-deadline.json" -commit "$sha" >/dev/null 2>&1
+status=$?
+check "engine deadline: qa fuzz exit status $status, want 0" test "$status" -eq 0
+check "engine deadline: report note" grep -q '"reason": "engine_deadline"' "$tmp/report-deadline.json"
+check "engine deadline: report status" grep -q '"status": "passed"' "$tmp/report-deadline.json"
+
+# Logs that break one condition, and a new input file, stay crashes.
+deadline_log 30.03s '    Failing input written to testdata/fuzz/FuzzX/1a4feb8ad1fe53b6\n' >"$tmp/written.log"
+deadline_log 12.40s >"$tmp/early.log"
+deadline_log 30.03s '--- FAIL: FuzzX (30.05s)\n    context deadline exceeded\n' >"$tmp/extra.log"
+deadline_log 30.03s 'panic: boom\n' >"$tmp/panicked.log"
+deadline_log 30.03s '    probe_test.go:9: other output\n' >"$tmp/trailing.log"
+{
+	printf 'fuzz: minimizing 43-byte failing input file\n'
+	cat "$tmp/deadline.log"
+} >"$tmp/minimizing.log"
+for name in written early extra panicked trailing minimizing; do
+	fake_run "$name" "$tmp/$name.log"
+	status=$?
+	check "near miss $name: exit status $status, want 1" test "$status" -eq 1
+	check "near miss $name: summary" grep -q '^fuzz \. FuzzX: outcome=crash .* bundle=encrypted$' "$tmp/$name.txt"
+done
+fake_run newfile "$tmp/deadline.log" testdata/fuzz/FuzzX/0123abcd
+status=$?
+check "near miss newfile: exit status $status, want 1" test "$status" -eq 1
+check "near miss newfile: summary" grep -q '^fuzz \. FuzzX: outcome=crash reproducers=crash-1 artifact=fuzz-crash-root-FuzzX bundle=encrypted$' "$tmp/newfile.txt"
+# A failed listing leaves new inputs possible: crash, crash-ids unknown,
+# and qa fuzz fails the gate as well.
+FAKE_GIT_FAIL=1 fake_run lsfail "$tmp/deadline.log"
+status=$?
+out="$tmp/out-lsfail"
+check "near miss lsfail: exit status $status, want 1" test "$status" -eq 1
+check "near miss lsfail: summary" grep -q '^fuzz \. FuzzX: outcome=crash reproducers=unknown artifact=fuzz-crash-root-FuzzX bundle=encrypted$' "$tmp/lsfail.txt"
+check "near miss lsfail: crash-ids" test "$(cat "$out/crash-ids" 2>/dev/null)" = unknown
+"$tmp/qa" fuzz -package . -target FuzzX -fuzztime 30s -log "$out/fuzz.log" -exit "$out/fuzz.exit" -bundle "$out/crash.cms" \
+	-ids "$out/crash-ids" -report "$tmp/report-lsfail.json" -commit "$sha" >/dev/null 2>&1
+status=$?
+check "near miss lsfail: qa fuzz exit status $status, want 1" test "$status" -eq 1
+check "near miss lsfail: report" grep -q '"reason": "crash"' "$tmp/report-lsfail.json"
+rm -rf "$mod/testdata"
 
 # Invalid arguments and recipients: status 2 before go test runs, so no
 # exit file, and qa fuzz reports an infrastructure error.

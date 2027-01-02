@@ -17,7 +17,13 @@
 # reaches the job log: the script prints the go test command and one
 # summary line only,
 #
-#   fuzz <package> <target>: outcome=<ok|crash|infrastructure> reproducers=<crash-1,...|none> artifact=<name|none> bundle=<encrypted|none|failed>
+#   fuzz <package> <target>: outcome=<ok|crash|infrastructure> reproducers=<crash-1,...|none|unknown> artifact=<name|none> bundle=<encrypted|none|failed>[ note=engine_deadline]
+#
+# note=engine_deadline marks the deadline race of the fuzz engine of Go
+# (engine_deadline below, docs/ci-policy.md, Fuzzing): go test failed the
+# target only because the engine reported its own deadline. The run is
+# ok, the script exits with status 0 and writes no bundle; fuzz.exit
+# keeps the status 1 of go test, and qa fuzz applies the same test.
 #
 # A minimised crashing input is a few bytes, so even its hash, and the
 # file name go test derives from it, could be reversed: the summary names
@@ -39,7 +45,8 @@
 #                the recipient; the only file CI uploads besides the gate
 #                report, as the artifact fuzz-crash-<package>-<target>
 #
-#   crash-ids    the identifiers of the summary (crash-1,crash-2 or none),
+#   crash-ids    the identifiers of the summary (crash-1,crash-2 or none,
+#                or unknown when the new inputs could not be listed),
 #                which qa fuzz -ids takes over, so that the gate report
 #                and the manifest number the inputs alike
 #
@@ -49,9 +56,9 @@
 # overrides the constant, through FUZZ_RECIPIENT_SHA256.
 #
 # qa fuzz evaluates fuzz.log and fuzz.exit. The script exits with the
-# status of go test. Invalid arguments and a missing, invalid, expired or
-# unexpected recipient certificate exit with status 2 before go test
-# runs, so that qa fuzz reports an infrastructure error; a failed
+# status of go test, or 0 after the deadline race of the fuzz engine.
+# Invalid arguments and a missing, invalid, expired or unexpected
+# recipient certificate exit with status 2 before go test runs, so that qa fuzz reports an infrastructure error; a failed
 # encryption exits with status 2 as well, after the summary line with
 # bundle=failed.
 set -uo pipefail
@@ -111,10 +118,12 @@ echo "$status" >"$out/fuzz.exit"
 # track. The cache of generated inputs lives in GOCACHE, not here. A
 # failure to list them fails the job even if go test passed.
 new=()
+listed=true
 if [ -d "$corpus" ]; then
 	if ! git ls-files -z --others -- "$corpus" >"$out/new-inputs.z" 2>/dev/null; then
 		echo "$0: cannot list the new inputs of $target" >&2
 		[ "$status" -ne 0 ] || status=2
+		listed=false
 	fi
 	while IFS= read -r -d '' f; do
 		new+=("$f")
@@ -158,7 +167,9 @@ for f in "${ordered[@]}"; do
 	manifest_entries+=("{\"id\": \"$id\", \"path\": \"$f\", \"sha256\": \"$h\"}")
 done
 summary_list=none
-if [ "${#summary_ids[@]}" -gt 0 ]; then
+if ! $listed; then
+	summary_list=unknown
+elif [ "${#summary_ids[@]}" -gt 0 ]; then
 	summary_list=$(
 		IFS=,
 		echo "${summary_ids[*]}"
@@ -166,8 +177,46 @@ if [ "${#summary_ids[@]}" -gt 0 ]; then
 fi
 echo "$summary_list" >"$out/crash-ids"
 
+# engine_deadline: whether the failed run shows only the deadline race of
+# the fuzz engine of Go 1.26 (internal/fuzz/fuzz.go:107, :112, :129 and
+# :228, context.go:561-571, testing/fuzz.go:371; docs/ci-policy.md,
+# Fuzzing): go test exited with status 1 and left no new input; the log
+# holds exactly one line with "--- FAIL", that of the target, with an
+# elapsed time of at least the fuzz time less one second; the next
+# non-blank line is exactly "    context deadline exceeded", followed only
+# by blank lines, FAIL, "exit status 1" and the FAIL line of the package;
+# and no line holds crash text. qa fuzz applies the same test (engineDeadline).
+engine_deadline() {
+	local log=$out/fuzz.log line n elapsed secs frac budget
+	[ "$status" -eq 1 ] && $listed && [ "${#new[@]}" -eq 0 ] || return 1
+	if grep -Eiq 'failing input written|failure while testing seed corpus entry|panic|fatal error|test timed out|sigquit|test killed|goroutine |hung or terminated|minimizing' "$log"; then
+		return 1
+	fi
+	[ "$(grep -c -e '--- FAIL' "$log")" -eq 1 ] || return 1
+	line=$(grep -n -E "^--- FAIL: $target \\([0-9]+\\.[0-9]+s\\)\$" "$log") || return 1
+	n=${line%%:*}
+	awk -v n="$n" '
+		NR <= n || $0 ~ /^[[:space:]]*$/ { next }
+		!seen && $0 == "    context deadline exceeded" { seen = 1; next }
+		!seen || $0 !~ /^(FAIL|exit status 1|FAIL\t[^[:space:]]+\t[0-9]+\.[0-9]+s)$/ { bad = 1; exit }
+		END { exit !(seen && !bad) }
+	' "$log" || return 1
+	elapsed=${line##*(}
+	elapsed=${elapsed%s)}
+	secs=${elapsed%%.*}
+	frac=${elapsed#*.}00
+	[[ "$fuzztime" =~ ^(([0-9]+)h)?(([0-9]+)m)?(([0-9]+)s)?$ ]] || return 1
+	budget=$((10#${BASH_REMATCH[2]:-0} * 3600 + 10#${BASH_REMATCH[4]:-0} * 60 + 10#${BASH_REMATCH[6]:-0}))
+	[ "$((10#$secs * 100 + 10#${frac:0:2}))" -ge "$(((budget - 1) * 100))" ]
+}
+
+note=""
 if [ "$status" -eq 0 ]; then
 	outcome=ok
+elif engine_deadline; then
+	outcome=ok
+	note=engine_deadline
+	status=0
 elif grep -Eq "^--- FAIL: $target \\(" "$out/fuzz.log"; then
 	outcome=crash
 else
@@ -212,6 +261,6 @@ else
 	bundle=none
 fi
 
-echo "fuzz $pkg $target: outcome=$outcome reproducers=$summary_list artifact=$artifact bundle=$bundle"
+echo "fuzz $pkg $target: outcome=$outcome reproducers=$summary_list artifact=$artifact bundle=$bundle${note:+ note=$note}"
 [ "$bundle" != failed ] || exit 2
 exit "$status"

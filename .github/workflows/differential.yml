@@ -29,7 +29,9 @@
 # with their reason, and the events, details and inputs are encrypted to
 # .github/quality/fuzz-recipient.pem as the artifact
 # differential-external-sealed, also kept for 7 days. The gate report
-# qa-report-differential (mode external) is uploaded last, in every case.
+# qa-report-differential (mode external) is uploaded last, in every case;
+# qa is built before any step that can fail on an input, and a run that
+# stops before the tests gets an error report naming the failed step.
 # docs/ci-policy.md (External corpus) describes the workflow.
 name: Differential (external)
 
@@ -81,8 +83,44 @@ jobs:
           echo "temp=$RUNNER_TEMP" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/external"
 
+      # The image has no git, so the checkout downloads the tree of the
+      # commit through the REST API.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        id: checkout
+        with:
+          persist-credentials: false
+
+      # Packages, pylerc and the CCITT archives, each verified by its
+      # pinned version or checksum, as in the job differential of ci.yml.
+      - name: Set up the reference environment
+        timeout-minutes: 10
+        id: refenv
+        run: |
+          set -euo pipefail
+          bash scripts/reference-env-setup.sh
+
+      - name: Set up Go
+        timeout-minutes: 5
+        id: go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+          cache: false
+
+      # Build the evaluator before any step that reads a workflow input or
+      # the corpora, so that a failure there still leaves a gate report.
+      - name: Build qa
+        timeout-minutes: 5
+        id: qa
+        run: |
+          set -euo pipefail
+          go -C tools/qa build -o "$RUNNER_TEMP/qa" .
+
       # The seed of a manual run, or the run id. The input reaches the
-      # shell only through env and must be a decimal number.
+      # shell only through env and must be a decimal number. It runs after
+      # qa is built, so that a rejected seed still leaves a gate report.
       - name: Seed
         timeout-minutes: 1
         id: seed
@@ -99,38 +137,9 @@ jobs:
           echo "seed=$seed" >> "$GITHUB_OUTPUT"
           echo "seed of the extended corpus: $seed"
 
-      # The image has no git, so the checkout downloads the tree of the
-      # commit through the REST API.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 5
-        with:
-          persist-credentials: false
-
-      # Packages, pylerc and the CCITT archives, each verified by its
-      # pinned version or checksum, as in the job differential of ci.yml.
-      - name: Set up the reference environment
-        timeout-minutes: 10
-        run: |
-          set -euo pipefail
-          bash scripts/reference-env-setup.sh
-
-      - name: Set up Go
-        timeout-minutes: 5
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-          check-latest: true
-          cache: false
-
-      # Build the evaluator before the tests run.
-      - name: Build qa
-        timeout-minutes: 5
-        run: |
-          set -euo pipefail
-          go -C tools/qa build -o "$RUNNER_TEMP/qa" .
-
       - name: Record the tool versions
         timeout-minutes: 2
+        id: versions
         run: |
           set -euo pipefail
           bash scripts/reference-versions.sh "$RUNNER_TEMP/external/versions.json"
@@ -138,12 +147,14 @@ jobs:
       # Every file is checked against testdata/external.sha256.
       - name: Fetch the external corpus
         timeout-minutes: 10
+        id: fetch
         run: |
           set -euo pipefail
           sh testdata/fetch.sh
 
       - name: Generate the extended corpus
         timeout-minutes: 10
+        id: generate
         env:
           SEED: ${{ steps.seed.outputs.seed }}
         run: |
@@ -152,6 +163,7 @@ jobs:
 
       - name: Test the library against the references
         timeout-minutes: 35
+        id: test
         env:
           GEOTIFF_REQUIRE_EXTERNAL: "1"
           GEOTIFF_EXTENDED_DIR: ${{ steps.paths.outputs.temp }}/extended
@@ -164,14 +176,38 @@ jobs:
 
       # Also after a failed earlier step: missing events, versions or an
       # extended corpus are an infrastructure error (exit status 2), never
-      # a pass.
+      # a pass. When a step before the tests failed, the tests did not run:
+      # the report is an error with the category infrastructure that names
+      # the first failed step, written by qa -not-run or, when qa was not
+      # built, by the shell. STEPS lists the steps before the tests in
+      # order.
       - name: Evaluate the run
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         env:
           SEED: ${{ steps.seed.outputs.seed }}
+          TESTS: ${{ steps.test.outcome }}
+          QA: ${{ steps.qa.outcome }}
+          STEPS: paths=${{ steps.paths.outcome }} checkout=${{ steps.checkout.outcome }} refenv=${{ steps.refenv.outcome }} go=${{ steps.go.outcome }} qa=${{ steps.qa.outcome }} seed=${{ steps.seed.outcome }} versions=${{ steps.versions.outcome }} fetch=${{ steps.fetch.outcome }} generate=${{ steps.generate.outcome }}
         run: |
           set -euo pipefail
+          if [ "$TESTS" != success ] && [ "$TESTS" != failure ]; then
+            failed=unknown
+            for s in $STEPS; do
+              if [ "${s#*=}" = failure ]; then
+                failed=${s%%=*}
+                break
+              fi
+            done
+            echo "the tests did not run: the step $failed failed before them"
+            if [ "$QA" = success ]; then
+              "$RUNNER_TEMP/qa" differential -mode external -not-run "$failed" -report "$RUNNER_TEMP/report-differential.json" -commit "$GITHUB_SHA"
+              exit 2
+            fi
+            printf '{"schema_version": 1, "gate": "differential", "mode": "external", "status": "error", "category": "infrastructure", "commit_sha": "%s", "tool_version": "none (qa was not built)", "items": [{"reason": "evaluation_error", "actual": "differential: the tests did not run: the step %s failed before them"}], "reproduce": "", "artifacts": [], "complete": false}\n' \
+              "$GITHUB_SHA" "$failed" > "$RUNNER_TEMP/report-differential.json"
+            exit 2
+          fi
           "$RUNNER_TEMP/qa" differential -mode external -want "$PWD" \
             -events "$RUNNER_TEMP/external/events.json" \
             -extended "$RUNNER_TEMP/extended" -seed "$SEED" \
@@ -187,7 +223,9 @@ jobs:
       # findings and their inputs are then moved out of the plain
       # artifact and encrypted to the recipient of the fuzz crash
       # bundles. The removal comes first, so a failed encryption loses
-      # them but never publishes them.
+      # them but never publishes them. A run that stopped before the tests
+      # has no events and no private output: then there is nothing to
+      # seal, and the step does nothing.
       - name: Seal the output that must stay private
         timeout-minutes: 5
         id: seal
@@ -197,6 +235,11 @@ jobs:
           ext=$RUNNER_TEMP/external
           if [ -f "$ext/plain-ok" ]; then
             echo "only reference mismatches and infrastructure findings; nothing to seal"
+            exit 0
+          fi
+          if [ ! -e "$ext/events.json" ] && [ ! -e "$ext/inputs" ] &&
+            [ -z "$(find "$RUNNER_TEMP/private" -mindepth 1 -print -quit 2>/dev/null)" ]; then
+            echo "no test events and no private output; nothing to seal"
             exit 0
           fi
           mkdir -p "$RUNNER_TEMP/private" "$RUNNER_TEMP/sealed"

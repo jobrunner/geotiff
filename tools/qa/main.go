@@ -7,6 +7,7 @@
 //	qa coverage -profile coverage.out -baseline .github/quality/coverage.txt [-update]
 //	qa differential -want DIR -got DIR -config FILE -versions FILE -expect-env FILE
 //	qa differential -mode external -want DIR -events FILE -extended DIR -seed N -versions FILE -expect-env FILE [-copy-inputs DIR]
+//	qa differential -mode external -not-run STEP
 //	qa fuzz -package DIR -target NAME -log FILE -exit FILE [-bundle FILE] [-ids FILE] [-fuzztime D]
 //	qa mutation -baseline .github/quality/mutation.txt -reports DIR -sha SHA [-history DIR] [-confirm 3] -margin N
 //	qa mutation-diff -mutants FILE -package DIR -base SHA -head SHA [-repo DIR] [-equivalent .github/quality/mutation-equivalent.txt]
