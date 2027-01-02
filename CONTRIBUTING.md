@@ -102,7 +102,7 @@ directly.
 |---|---|
 | `make check-fast` | `gofmt`, `go vet`, `go build`, the tests of `tools/qa`, `go test -short` of the selected packages and a preview of the policy check |
 | `make check-changed BASE=main` | `check-fast`, `go test -race` of the selected packages and `make coverage` |
-| `make check` | all tests, race tests, coverage, API compatibility, lint, vulnerabilities and dependency licenses |
+| `make check` | all tests, race tests, coverage, API compatibility, the architecture rules, lint, vulnerabilities and dependency licenses |
 | `make check-deep` | `make mutation-changed` and `make bench-compare` against `BASE`; differential testing will be added here |
 
 `BASE` defaults to `main`. The selected packages are those that `qa

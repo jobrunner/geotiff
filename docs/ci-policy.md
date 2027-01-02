@@ -987,6 +987,28 @@ job writes the gate report `fuzz` (`docs/qa-report-schema.md`): a crash
 has the category `security`, a run that timed out, was cancelled or did
 not build the category `infrastructure`.
 
+`TestNoPanicOnSeedCorpus` in `panic_test.go` runs on every test run
+without `-fuzz`. It takes the seed files of the fuzz targets below
+`testdata/gdal`, `lerc/testdata` and `internal/ccitt/testdata` and routes
+each to its decoder by extension: TIFF files (`.tif`, `.tiff`) through
+`Open`, a window read, samples and the overview reads, LERC blobs
+(`.lerc2`) through package `lerc`, and raw CCITT streams
+(`.ccitt_group3`, `.ccitt_group4`) through `internal/ccitt` in every
+mode. Other files, such as generators and manifests, are skipped. The
+byte slice and string values of the committed corpora below
+`testdata/fuzz` of all packages go to `Open` when they start with a TIFF
+header and to `lerc` when they start with a LERC signature; other values
+are arguments that only their own target can use. On 2027-01-02 the test
+ran 355 TIFF files, all of which `Open` accepts, 509 LERC blobs and 6
+CCITT streams; none of the 6 corpus values matched a signature. A panic
+fails the test, and each input has the deadline and the watchdog of the
+fuzz targets, so a hang fails as well. A floor per seed directory, on
+the corpus files and on the TIFF files that `Open` accepts keeps an
+emptied or renamed directory from passing. Each input logs its name
+before it runs, so that the output of `go test -v` or `-json` names the
+inputs in progress when a panic in a goroutine of the library ends the
+process.
+
 One failure of `go test -fuzz` is no finding: the deadline race of the
 fuzz engine of Go 1.26. `internal/fuzz/fuzz.go:107` derives the context
 of the engine with the deadline of `-fuzztime`, and `:112` derives the
@@ -1190,6 +1212,46 @@ The findings are `import_not_allowed`, `import_denied`,
 `import_target_unlisted`, `cgo_forbidden`, `native_code_forbidden` and
 `stale_rule` in the report `architecture`
 ([Gate report schema](qa-report-schema.md)).
+
+### Job architecture
+
+The job `architecture` of `ci.yml` runs `CGO_ENABLED=0 go build ./...`
+and `CGO_ENABLED=0 go test -short ./...`, so the module builds and tests
+without a C toolchain. It then joins the output of
+`CGO_ENABLED=1 go list -json ./...` with that of `go list -json ./...`
+for `GOOS` set to `linux`, `windows` and `darwin`, and checks the result
+with `qa imports`. The cgo list and the three operating systems include
+files that a single build would exclude; `qa imports` checks the
+excluded files as well, so the joined list is a second line of defence.
+The import step also runs after a failed build or test, and the job
+uploads the report `qa-report-architecture` as its last step in every
+case. The job has read access to the contents only and no secrets.
+`make architecture` runs the same commands locally and writes the list
+to `packages.json`.
+
+The rules in `.github/quality/imports.txt` allow exactly the internal
+edges of the module: the root package imports `codec`, `crs` and
+`source`; `codec` imports `internal/ccitt` and `lerc`; `tile` imports the
+root package and `crs`; the programs below `cmd` import the root package
+and `source`, and those below `examples` the root package and `tile`.
+`deny-cgo` and `deny-native` apply to the whole module; a separate
+`deny-import ** C` would repeat `deny-cgo` and is left out. `unsafe`,
+`runtime/cgo` and `plugin` are denied in every package, the programs
+included, since none of them needs direct memory access, cgo or code
+loaded at run time. `os/exec`, `syscall` and `golang.org/x/sys/**` are
+denied in every package except those below `cmd` and `examples`. These
+are programs that users run, not code linked into their binaries:
+`examples/pointserver` imports `syscall` for `syscall.SIGTERM` in its
+signal handling, which the standard library offers only there, and a
+tool may start a process.
+
+The negative test is a throwaway branch on which `crs` imports `codec`:
+the job must fail there, and the pull request that adds the job links
+that run. `architecture` is a required check. It follows the two pull requests of
+the [Origin rule](#origin-rule): the first adds the job, its line in
+`required-checks.txt` and its entry in `awaitingRuleset`; after the
+owner has added the check to the ruleset, a second pull request records
+it in `ruleset.json` and removes it from `awaitingRuleset`.
 
 ## Recovery
 
