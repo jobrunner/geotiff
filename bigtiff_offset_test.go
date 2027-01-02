@@ -1,11 +1,16 @@
 package geotiff
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
+	"math/big"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -120,5 +125,157 @@ func TestBigTIFFOffsetAbove4GiB(t *testing.T) {
 				t.Errorf("%d reads started inside the zeros between split and split + 4 GiB, want none", n)
 			}
 		})
+	}
+}
+
+// tileCountTIFF returns a classic little-endian TIFF of w x h pixels with
+// spp 8-bit samples in tiles of tw x th pixels. Only the first tile (of the
+// first plane, for a planar-separate image) is stored, filled with 0x5a;
+// the TileOffsets and TileByteCounts arrays hold that single entry, so
+// every other tile reads as sparse, as libtiff pads short arrays. The image
+// sizes are int64, so that the cases compile on 32-bit platforms.
+func tileCountTIFF(w, h, tw, th int64, spp, planar uint16) []byte {
+	le := binary.LittleEndian
+	tileBytes := tw * th
+	if planar == 1 {
+		tileBytes *= int64(spp)
+	}
+	type entry struct {
+		id, typ uint16
+		val     uint32
+	}
+	entries := []entry{
+		{TagImageWidth, 4, uint32(w)},
+		{TagImageLength, 4, uint32(h)},
+		{TagBitsPerSample, 3, 8},
+		{TagCompression, 3, 1},
+		{TagPhotometricInterpretation, 3, 1},
+		{TagSamplesPerPixel, 3, uint32(spp)},
+		{TagPlanarConfiguration, 3, uint32(planar)},
+		{TagTileWidth, 4, uint32(tw)},
+		{TagTileLength, 4, uint32(th)},
+		{TagTileOffsets, 4, 0}, // patched below
+		{TagTileByteCounts, 4, uint32(tileBytes)},
+	}
+	buf := &bytes.Buffer{}
+	buf.Write([]byte{'I', 'I', 42, 0, 8, 0, 0, 0})
+	_ = binary.Write(buf, le, uint16(len(entries)))
+	dataOff := uint32(8 + 2 + 12*len(entries) + 4)
+	for _, e := range entries {
+		if e.id == TagTileOffsets {
+			e.val = dataOff
+		}
+		_ = binary.Write(buf, le, e.id)
+		_ = binary.Write(buf, le, e.typ)
+		_ = binary.Write(buf, le, uint32(1))
+		if e.typ == 3 {
+			_ = binary.Write(buf, le, uint16(e.val))
+			_ = binary.Write(buf, le, uint16(0))
+		} else {
+			_ = binary.Write(buf, le, e.val)
+		}
+	}
+	_ = binary.Write(buf, le, uint32(0)) // no next IFD
+	buf.Write(bytes.Repeat([]byte{0x5a}, int(tileBytes)))
+	return buf.Bytes()
+}
+
+// TestTileCountNearMaxInt32 opens images whose block count lies near or
+// above math.MaxInt32, where the product of tiles across and down (times
+// the planes of a planar-separate image) overflows int on 32-bit
+// platforms, and near math.MaxInt64, and reads the first and the last
+// pixel (CI-008). Open fails with ErrTooLarge exactly when the block count
+// exceeds math.MaxInt of the platform; otherwise every read returns the
+// correct value from the right tile. Test (linux/386) and the s390x run
+// execute it with a 32-bit and a big-endian int.
+func TestTileCountNearMaxInt32(t *testing.T) {
+	const maxInt32 = int64(math.MaxInt32)
+	for _, c := range []struct {
+		w, h, tw, th int64
+		spp, planar  uint16
+	}{
+		{maxInt32, 1, 1, 1, 1, 1},              // math.MaxInt32 tiles
+		{maxInt32, 2, 1, 1, 1, 1},              // 2 * math.MaxInt32 tiles
+		{1 << 16, 1 << 15, 1, 1, 1, 1},         // 1 << 31 tiles
+		{1 << 16, 1<<15 - 1, 1, 1, 1, 1},       // just below 1 << 31
+		{maxInt32, maxInt32, 1, 1, 1, 1},       // about 1 << 62 tiles
+		{maxInt32, maxInt32, 16, 16, 1, 1},     // about 1 << 54 tiles
+		{1 << 16, 1 << 14, 1, 1, 2, 2},         // 1 << 30 tiles in each of two planes
+		{1 << 16, 1 << 15, 1, 1, 3, 2},         // 1 << 31 tiles in each of three planes
+		{maxInt32, maxInt32, 1 << 20, 1, 1, 1}, // 2048 tiles across, math.MaxInt32 down
+		// 218934409 * 859764727 * 49 is math.MaxInt64 exactly.
+		{218934409, 859764727, 1, 1, 49, 2},
+		{218934409, 859764727, 1, 1, 50, 2},    // just above math.MaxInt64
+		{maxInt32, maxInt32, 1, 1, 1 << 15, 2}, // about 1 << 77 tiles, beyond 64 bits
+	} {
+		name := fmt.Sprintf("%dx%d_tile%dx%d_spp%d_planar%d", c.w, c.h, c.tw, c.th, c.spp, c.planar)
+		t.Run(name, func(t *testing.T) {
+			blocks := new(big.Int).Mul(big.NewInt((c.w+c.tw-1)/c.tw), big.NewInt((c.h+c.th-1)/c.th))
+			if c.planar == 2 {
+				blocks.Mul(blocks, big.NewInt(int64(c.spp)))
+			}
+			tooLarge := blocks.Cmp(big.NewInt(int64(math.MaxInt))) > 0
+			data := tileCountTIFF(c.w, c.h, c.tw, c.th, c.spp, c.planar)
+			ds, err := Open(bg, bytes.NewReader(data), int64(len(data)))
+			switch {
+			case tooLarge && !errors.Is(err, ErrTooLarge):
+				t.Fatalf("Open with %v blocks: %v, want ErrTooLarge", blocks, err)
+			case tooLarge:
+				return
+			case err != nil:
+				t.Fatalf("Open with %v blocks: %v", blocks, err)
+			}
+			defer ds.Close()
+			if int64(ds.Width()) != c.w || int64(ds.Height()) != c.h {
+				t.Fatalf("size %d x %d, want %d x %d", ds.Width(), ds.Height(), c.w, c.h)
+			}
+			// The first pixel lies in the stored tile, the last one in a
+			// sparse tile, which reads as zero, and so do the other
+			// planes of a planar-separate image.
+			last := [2]int{int(c.w - 1), int(c.h - 1)}
+			want := func(col, row, band int) float64 {
+				if col == 0 && row == 0 && (c.planar == 1 || band == 0) {
+					return 0x5a
+				}
+				return 0
+			}
+			for _, p := range [][2]int{{0, 0}, last} {
+				s, err := ds.SamplePixel(bg, p[0], p[1])
+				if err != nil {
+					t.Fatalf("SamplePixel(%d, %d): %v", p[0], p[1], err)
+				}
+				if len(s.Values) != int(c.spp) {
+					t.Fatalf("SamplePixel(%d, %d): %d values, want %d", p[0], p[1], len(s.Values), c.spp)
+				}
+				for b, v := range s.Values {
+					if w := want(p[0], p[1], b); v != w {
+						t.Errorf("SamplePixel(%d, %d) band %d = %v, want %v", p[0], p[1], b, v, w)
+					}
+				}
+			}
+			for _, win := range []Window{{Width: 1, Height: 1}, {Col: last[0], Row: last[1], Width: 1, Height: 1}} {
+				r, err := ds.ReadWindow(bg, win)
+				if err != nil {
+					t.Fatalf("ReadWindow(%+v): %v", win, err)
+				}
+				for b := range int(c.spp) {
+					if w := want(win.Col, win.Row, b); r.At(0, 0, b) != w {
+						t.Errorf("ReadWindow(%+v) band %d = %v, want %v", win, b, r.At(0, 0, b), w)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestPrefetchMaskWithoutMask asks prefetchOne for a mask block (a negative
+// key) of a dataset without a mask: ErrFormat.
+func TestPrefetchMaskWithoutMask(t *testing.T) {
+	ds := openTest(t, "byte_none_p1_tiled.tif")
+	if ds.mask != nil {
+		t.Fatal("byte_none_p1_tiled.tif has a mask")
+	}
+	if _, err := ds.prefetchOne(bg, ds.main, -1); !errors.Is(err, ErrFormat) {
+		t.Fatalf("mask block without a mask: error %v, want ErrFormat", err)
 	}
 }

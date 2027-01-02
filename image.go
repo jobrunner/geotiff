@@ -165,9 +165,15 @@ func newImage(ctx context.Context, f *tiffFile, d *ifd, index int) (*Image, erro
 	}
 	img.across = (img.width + img.blockW - 1) / img.blockW
 	img.down = (img.height + img.blockH - 1) / img.blockH
-	need := uint64(img.across) * uint64(img.down)
+	planes := 1
 	if img.planar == 2 {
-		need *= uint64(img.spp)
+		planes = img.spp
+	}
+	// Block indices (plane * across * down + row * across + column) are
+	// ints, so the block count must fit an int.
+	need, ok := mulBytes(img.across, img.down, planes)
+	if !ok || need > math.MaxInt {
+		return nil, fmt.Errorf("%w: %d x %d blocks in %d planes exceed the range of block indices", ErrTooLarge, img.across, img.down, planes)
 	}
 	if img.offsets.len() < need && !img.tiled && img.offsets.len() == 1 && img.planar == 1 {
 		// Some writers store a single strip for the whole image while

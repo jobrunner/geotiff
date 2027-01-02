@@ -480,6 +480,9 @@ func (ds *Dataset) prefetch(ctx context.Context, img *Image, blocks map[int]stru
 
 func (ds *Dataset) prefetchOne(ctx context.Context, img *Image, k int) (*block, error) {
 	if k < 0 {
+		if ds.mask == nil {
+			return nil, fmt.Errorf("%w: mask block %d of a dataset without a mask", ErrFormat, -1-k)
+		}
 		return ds.block(ctx, ds.mask, -1-k)
 	}
 	return ds.block(ctx, img, k)
