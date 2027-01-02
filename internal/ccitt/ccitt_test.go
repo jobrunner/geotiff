@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -108,6 +109,9 @@ func parseTIFF(data []byte) (*tiffFile, error) {
 		}
 		return def
 	}
+	// RowsPerStrip defaults to 2**32-1 and may exceed the range of int
+	// on 32-bit platforms; like the library, clamp it to ImageLength
+	// before the conversion.
 	f := &tiffFile{
 		width:        int(get(256, 0)),
 		height:       int(get(257, 0)),
@@ -116,7 +120,7 @@ func parseTIFF(data []byte) (*tiffFile, error) {
 		t4:           uint32(get(292, 0)),
 		t6:           uint32(get(293, 0)),
 		lsb:          get(266, 1) == 2,
-		rowsPerStrip: int(get(278, 1<<31)),
+		rowsPerStrip: int(min(get(278, math.MaxUint32), get(257, 0))),
 		data:         data,
 	}
 	if _, ok := tags[322]; ok {
