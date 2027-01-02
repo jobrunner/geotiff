@@ -75,8 +75,9 @@ var (
 	reportStatuses   = []string{statusPassed, statusFailed, statusError, statusPending}
 	reportCategories = []string{categoryCode, categoryQualityRegression, categoryInfrastructure, categoryFlaky, categoryPolicy, categorySecurity}
 	// reportGates are the gates that write reports: the commands of qa,
-	// with "report" for qa report check and "mutdiff" for qa mutation-diff.
-	reportGates = []string{"bench", "breaking", "coverage", "differential", "fuzz", "listed", "mergegate", "mutation", "mutdiff", "policy", "report", "ruleset", "select"}
+	// with "report" for qa report check, "mutdiff" for qa mutation-diff
+	// and "architecture" for qa imports.
+	reportGates = []string{"architecture", "bench", "breaking", "coverage", "differential", "fuzz", "listed", "mergegate", "mutation", "mutdiff", "policy", "report", "ruleset", "select"}
 	// defaultExpectedGates are the reports that qa report check expects
 	// without -expect: the gates whose reports CI uploads.
 	defaultExpectedGates = []string{"policy", "mergegate", "select", "coverage", "bench", "mutation", "mutdiff", "ruleset", "fuzz", "differential"}

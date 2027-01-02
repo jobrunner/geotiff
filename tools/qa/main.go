@@ -9,6 +9,7 @@
 //	qa differential -mode external -want DIR -events FILE -extended DIR -seed N -versions FILE -expect-env FILE [-copy-inputs DIR]
 //	qa differential -mode external -not-run STEP
 //	qa fuzz -package DIR -target NAME -log FILE -exit FILE [-bundle FILE] [-ids FILE] [-fuzztime D]
+//	qa imports -config .github/quality/imports.txt -list FILE [-module PATH]
 //	qa mutation -baseline .github/quality/mutation.txt -reports DIR -sha SHA [-history DIR] [-confirm 3] -margin N
 //	qa mutation-diff -mutants FILE -package DIR -base SHA -head SHA [-repo DIR] [-equivalent .github/quality/mutation-equivalent.txt]
 //	qa listed -baseline .github/quality/mutation.txt -packages "$(go list ./...)"
@@ -48,6 +49,7 @@ var commands = map[string]func(args []string) error{
 	"coverage":      runCoverage,
 	"differential":  runDifferential,
 	"fuzz":          runFuzz,
+	"imports":       runImports,
 	"listed":        runListed,
 	"mergegate":     func(args []string) error { return runMergeGate(args, os.Stdout) },
 	"mutation":      runMutation,
@@ -60,7 +62,7 @@ var commands = map[string]func(args []string) error{
 
 func main() {
 	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: qa bench|benchwork|breaking|coverage|differential|fuzz|listed|mergegate|mutation|mutation-diff|policy|report|ruleset|select [flags]")
+		fmt.Fprintln(os.Stderr, "usage: qa bench|benchwork|breaking|coverage|differential|fuzz|imports|listed|mergegate|mutation|mutation-diff|policy|report|ruleset|select [flags]")
 		os.Exit(2)
 	}
 	err := commands[os.Args[1]](os.Args[2:])

@@ -9,6 +9,7 @@ quality   .github/quality/coverage.txt
 quality   .github/quality/mutation.txt
 quality   .github/quality/bench.txt
 quality   .github/quality/differential.txt # tolerances and unreferenced fixtures of qa differential
+quality   .github/quality/imports.txt # allowed and forbidden imports of qa imports
 selection .github/quality/mutation-select.txt
 policy    .github/quality/mutation-equivalent.txt
 policy    .github/quality/fuzz-recipient.pem # the recipient of the encrypted fuzz crash bundles
@@ -29,6 +30,7 @@ script    scripts/**
 build     Makefile
 build     go.work
 build     go.work.sum
+build     vendor/** # vendored code, which the go command builds instead of the module cache
 lint      .golangci.*
 lint      .commitlintrc.yml
 fixtures  testdata/**

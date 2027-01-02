@@ -12,6 +12,7 @@ func TestQualityDiff(t *testing.T) {
 		mut = ".github/quality/mutation.txt"
 		ben = ".github/quality/bench.txt"
 		dif = ".github/quality/differential.txt"
+		imp = ".github/quality/imports.txt"
 	)
 	tests := []struct {
 		name         string
@@ -100,6 +101,36 @@ func TestQualityDiff(t *testing.T) {
 			wantReasons: []string{"file_added"}, wantDetails: []string{dif}, wantNeedAuth: []bool{true}},
 		{name: "differential_file_removed", path: dif, base: "tolerance crs projected_m 0.001 # a\n", nilHead: true,
 			wantReasons: []string{"file_removed"}, wantDetails: []string{dif}, wantNeedAuth: []bool{true}},
+		{name: "imports_allow_added", path: imp, base: "allow . -> crs # a\n", head: "allow . -> crs # a\nallow crs -> lerc # b\n",
+			wantReasons: []string{"rule_relaxed"}, wantDetails: []string{"allow crs -> lerc"}, wantNeedAuth: []bool{true}},
+		{name: "imports_allow_removed", path: imp, base: "allow . -> crs # a\nallow crs -> lerc # b\n", head: "allow . -> crs # a\n",
+			wantReasons: []string{"rule_tightened"}, wantDetails: []string{"allow crs -> lerc"}, wantNeedAuth: []bool{false}},
+		{name: "imports_deny_removed", path: imp, base: "deny-import ** unsafe # a\ndeny-import ** C # b\n", head: "deny-import ** C # b\n",
+			wantReasons: []string{"rule_relaxed"}, wantDetails: []string{"deny-import ** unsafe"}, wantNeedAuth: []bool{true}},
+		{name: "imports_deny_added", path: imp, base: "deny-import ** C # b\n", head: "deny-import ** C # b\ndeny-import ** unsafe # a\n",
+			wantReasons: []string{"rule_tightened"}, wantDetails: []string{"deny-import ** unsafe"}, wantNeedAuth: []bool{false}},
+		{name: "imports_except_added", path: imp, base: "deny-import ** os/exec except cmd/** # a\n", head: "deny-import ** os/exec except cmd/** tile # a\n",
+			wantReasons:  []string{"rule_relaxed", "rule_tightened"},
+			wantDetails:  []string{"deny-import ** os/exec except cmd/**", "deny-import ** os/exec except cmd/** tile"},
+			wantNeedAuth: []bool{true, false}},
+		{name: "imports_except_order", path: imp, base: "deny-import ** os/exec except cmd/** examples/** # a\n", head: "deny-import ** os/exec except examples/** cmd/** # a\n",
+			wantReasons: []string{"comment_only"}, wantDetails: []string{""}, wantNeedAuth: []bool{false}},
+		{name: "imports_deny_cgo_removed", path: imp, base: "deny-cgo # a\nallow . -> crs # b\n", head: "allow . -> crs # b\n",
+			wantReasons: []string{"rule_relaxed"}, wantDetails: []string{"deny-cgo"}, wantNeedAuth: []bool{true}},
+		{name: "imports_deny_cgo_added", path: imp, base: "allow . -> crs # b\n", head: "deny-cgo # a\nallow . -> crs # b\n",
+			wantReasons: []string{"rule_tightened"}, wantDetails: []string{"deny-cgo"}, wantNeedAuth: []bool{false}},
+		{name: "imports_deny_native_removed", path: imp, base: "deny-native # a\nallow . -> crs # b\n", head: "allow . -> crs # b\n",
+			wantReasons: []string{"rule_relaxed"}, wantDetails: []string{"deny-native"}, wantNeedAuth: []bool{true}},
+		{name: "imports_deny_native_added", path: imp, base: "allow . -> crs # b\n", head: "deny-native # a\nallow . -> crs # b\n",
+			wantReasons: []string{"rule_tightened"}, wantDetails: []string{"deny-native"}, wantNeedAuth: []bool{false}},
+		{name: "imports_reason_only", path: imp, base: "allow . -> crs # a\n", head: "allow  .  ->  crs # a reason\n",
+			wantReasons: []string{"comment_only"}, wantDetails: []string{""}, wantNeedAuth: []bool{false}},
+		{name: "imports_reordered", path: imp, base: "allow . -> crs # a\nallow . -> codec # b\n", head: "allow . -> codec # b\nallow . -> crs # a\n",
+			wantReasons: []string{"comment_only"}, wantDetails: []string{""}, wantNeedAuth: []bool{false}},
+		{name: "imports_file_added", path: imp, nilBase: true, head: "allow . -> crs # a\n",
+			wantReasons: []string{"file_added"}, wantDetails: []string{imp}, wantNeedAuth: []bool{true}},
+		{name: "imports_file_removed", path: imp, base: "allow . -> crs # a\n", nilHead: true,
+			wantReasons: []string{"file_removed"}, wantDetails: []string{imp}, wantNeedAuth: []bool{true}},
 		{name: "order by package then column", path: mut, base: "b 50 50\na 50 50\n", head: "b 49 49\na 49 49\n",
 			wantReasons:  []string{"floor_lowered", "floor_lowered", "floor_lowered", "floor_lowered"},
 			wantDetails:  []string{"a efficacy 50 -> 49", "a mutant-coverage 50 -> 49", "b efficacy 50 -> 49", "b mutant-coverage 50 -> 49"},
@@ -151,6 +182,14 @@ func TestQualityDiffDifferentialAddedInvalid(t *testing.T) {
 	}
 }
 
+// TestQualityDiffImportsAddedInvalid checks that an added imports.txt is
+// parsed: an unparseable file is an error, not a finding.
+func TestQualityDiffImportsAddedInvalid(t *testing.T) {
+	if got, err := QualityDiff(".github/quality/imports.txt", nil, []byte("allow . -> crs\n")); err == nil {
+		t.Errorf("got %+v, want an error", got)
+	}
+}
+
 func TestQualityDiffErrors(t *testing.T) {
 	tests := []struct {
 		name, path, base, head string
@@ -162,6 +201,9 @@ func TestQualityDiffErrors(t *testing.T) {
 		{"differential glob", ".github/quality/differential.txt", "tolerance crs projected_m 1 # a\n", "unreferenced lerc/testdata/gdal/** sha256:0000000000000000000000000000000000000000000000000000000000000000 # a\n"},
 		{"differential unknown key", ".github/quality/differential.txt", "tolerance crs projected_m 1 # a\n", "exclude a # a\n"},
 		{"differential unparseable base", ".github/quality/differential.txt", "tolerance crs projected_m 1\n", "tolerance crs projected_m 1 # a\n"},
+		{"imports unparseable head", ".github/quality/imports.txt", "allow . -> crs # a\n", "allow . crs # a\n"},
+		{"imports unparseable base", ".github/quality/imports.txt", "allow . -> crs\n", "allow . -> crs # a\n"},
+		{"imports unknown key", ".github/quality/imports.txt", "allow . -> crs # a\n", "allow-all # a\n"},
 		{"unknown path", "README.md", "a\n", "b\n"},
 		{"quality dir other file", ".github/quality/other.txt", "a 1\n", "a 2\n"},
 	}

@@ -204,6 +204,12 @@ func TestEvaluatePolicy(t *testing.T) {
 		{"gomod_replace_added", []Change{{'M', "go.mod", ""}},
 			map[string]string{"B:go.mod": "module m\n", "H:go.mod": "module m\n\nreplace x.org/a => ../a\n"},
 			[]string{"exception_added"}, true, false},
+		{"gomod_replace_changed", []Change{{'M', "go.mod", ""}},
+			map[string]string{"B:go.mod": "module m\nreplace x.org/a => x.org/a v1.0.0\n", "H:go.mod": "module m\nreplace x.org/a => ./sub\n"},
+			[]string{"exception_added"}, true, false},
+		{"gomod_nested_module_replace", []Change{{'A', "sub/go.mod", ""}},
+			map[string]string{"H:sub/go.mod": "module m/sub\nreplace x.org/a => ../a\n"},
+			[]string{"exception_added"}, true, false},
 		{"gomod_toolchain_added", []Change{{'M', "go.mod", ""}},
 			map[string]string{"B:go.mod": "module m\n", "H:go.mod": "module m\ntoolchain go1.26.1\n"},
 			[]string{"exception_added"}, true, false},
@@ -513,6 +519,7 @@ func TestRepoSurfacesFile(t *testing.T) {
 		"NOTICE": "policy", "lerc/NOTICE": "policy", ".github/quality/fuzz-recipient.pem": "policy",
 		".github/quality/reference-env.txt": "policy", "testdata/requirements.txt": "policy",
 		".github/quality/differential.txt": "quality",
+		".github/quality/imports.txt":      "quality",
 		".gitattributes":                   "policy", "testdata/gdal/.gitattributes": "policy",
 		"testdata/gen.py": "fixtures", "scripts/regen.sh": "script",
 		"codec/lzw.go": "", "LICENSE": "",
@@ -554,6 +561,38 @@ func TestDifferentialFileAdded(t *testing.T) {
 	want = []Finding{{Path: p, Kind: "quality", Reason: "tolerance_widened", Detail: "crs projected_m 0.001 -> 0.01", NeedsAuth: true}}
 	if !slices.Equal(got, want) {
 		t.Errorf("widened: got %+v, want %+v", got, want)
+	}
+}
+
+// TestVendorIsBuild checks with the surfaces file of the repository that
+// adding a vendor directory needs an approval: with vendor/modules.txt the
+// go command builds the vendored code, which the import rules of the
+// module packages do not see (docs/ci-policy.md, Architecture rules).
+func TestVendorIsBuild(t *testing.T) {
+	f, err := os.Open("../../.github/policy/surfaces.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	surfaces, err := ParseSurfaces(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := []Change{{'A', "vendor/modules.txt", ""}, {'A', "vendor/x.org/a/a.go", ""}}
+	files := map[string]string{
+		"H:vendor/modules.txt":  "# x.org/a v1.0.0\n## explicit\nx.org/a\n",
+		"H:vendor/x.org/a/a.go": "package a\n\nimport _ \"unsafe\"\n",
+	}
+	got, err := EvaluatePolicy(changes, memRead(files), regularMode, surfaces, "B", "H")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Finding{
+		{Path: "vendor/modules.txt", Kind: "build", Reason: "control_surface_changed", Detail: "build", NeedsAuth: true},
+		{Path: "vendor/x.org/a/a.go", Kind: "build", Reason: "control_surface_changed", Detail: "build", NeedsAuth: true},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
 	}
 }
 
