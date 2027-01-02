@@ -113,12 +113,13 @@ mutation-changed: ## Mutation testing of the packages that the changes since BAS
 
 # The commands of the CI job architecture (docs/ci-policy.md, Architecture
 # rules): the module builds and tests without cgo, and the imports of a cgo
-# build and of three GOOS values follow .github/quality/imports.txt.
+# build of the host and of builds without cgo for three GOOS values follow
+# .github/quality/imports.txt.
 architecture: ## Build and test without cgo and check the imports against .github/quality/imports.txt
 	CGO_ENABLED=0 go build ./...
 	CGO_ENABLED=0 go test -short -count=1 ./...
 	CGO_ENABLED=1 go list -json ./... > packages.json
-	for goos in linux windows darwin; do GOOS=$$goos go list -json ./... >> packages.json || exit 1; done
+	for goos in linux windows darwin; do GOOS=$$goos CGO_ENABLED=0 go list -json ./... >> packages.json || exit 1; done
 	$(QA) imports -config "$(CURDIR)/.github/quality/imports.txt" -list "$(CURDIR)/packages.json" $(REPORT_ARGS)
 
 apicheck: ## Fail on incompatible API changes since the last release without a breaking change marker

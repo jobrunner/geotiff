@@ -1572,7 +1572,7 @@ func TestArchitectureJob(t *testing.T) {
 		"          CGO_ENABLED=0 go test -short ./...\n",
 		`CGO_ENABLED=1 go list -json ./... > "$list"` + "\n",
 		"for goos in linux windows darwin; do\n",
-		`GOOS="$goos" go list -json ./... >> "$list"` + "\n",
+		`GOOS="$goos" CGO_ENABLED=0 go list -json ./... >> "$list"` + "\n",
 		`go -C tools/qa run . imports -config "$PWD/.github/quality/imports.txt" -list "$list"`,
 		"        if: ${{ !cancelled() }}\n",
 	} {

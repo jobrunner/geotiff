@@ -1217,17 +1217,17 @@ The findings are `import_not_allowed`, `import_denied`,
 
 The job `architecture` of `ci.yml` runs `CGO_ENABLED=0 go build ./...`
 and `CGO_ENABLED=0 go test -short ./...`, so the module builds and tests
-without a C toolchain. It then joins the output of
-`CGO_ENABLED=1 go list -json ./...` with that of `go list -json ./...`
-for `GOOS` set to `linux`, `windows` and `darwin`, and checks the result
-with `qa imports`. The cgo list and the three operating systems include
-files that a single build would exclude; `qa imports` checks the
-excluded files as well, so the joined list is a second line of defence.
-The import step also runs after a failed build or test, and the job
-uploads the report `qa-report-architecture` as its last step in every
-case. The job has read access to the contents only and no secrets.
-`make architecture` runs the same commands locally and writes the list
-to `packages.json`.
+without a C toolchain. It then joins the output of one list with cgo for
+the host, `CGO_ENABLED=1 go list -json ./...`, with three lists without
+cgo, `CGO_ENABLED=0 go list -json ./...` for `GOOS` set to `linux`,
+`windows` and `darwin`, and checks the result with `qa imports`. The
+four lists include files that a single build would exclude; `qa imports`
+checks the excluded files as well, so the joined list is a second line
+of defence. The import step also runs after a failed build or test, and
+the job uploads the report `qa-report-architecture` as its last step in
+every case. The job has read access to the contents only and no
+secrets. `make architecture` runs the same commands locally and writes
+the list to `packages.json`.
 
 The rules in `.github/quality/imports.txt` allow exactly the internal
 edges of the module: the root package imports `codec`, `crs` and
@@ -1236,22 +1236,32 @@ root package and `crs`; the programs below `cmd` import the root package
 and `source`, and those below `examples` the root package and `tile`.
 `deny-cgo` and `deny-native` apply to the whole module; a separate
 `deny-import ** C` would repeat `deny-cgo` and is left out. `unsafe`,
-`runtime/cgo` and `plugin` are denied in every package, the programs
-included, since none of them needs direct memory access, cgo or code
-loaded at run time. `os/exec`, `syscall` and `golang.org/x/sys/**` are
-denied in every package except those below `cmd` and `examples`. These
-are programs that users run, not code linked into their binaries:
-`examples/pointserver` imports `syscall` for `syscall.SIGTERM` in its
-signal handling, which the standard library offers only there, and a
-tool may start a process.
+`runtime/cgo`, `plugin`, `os/exec` and `golang.org/x/sys/**` are denied
+in every package, the programs included, since none of them needs
+direct memory access, cgo, code loaded at run time, a process or a
+system call. `syscall` is denied everywhere except in
+`examples/pointserver`, which needs `syscall.SIGTERM` for its signal
+handling; the standard library names that signal only there. The
+exceptions cover the current needs only: a further one adds an `except`
+pattern, which relaxes the gate and needs an approval.
 
-The negative test is a throwaway branch on which `crs` imports `codec`:
-the job must fail there, and the pull request that adds the job links
-that run. `architecture` is a required check. It follows the two pull requests of
-the [Origin rule](#origin-rule): the first adds the job, its line in
-`required-checks.txt` and its entry in `awaitingRuleset`; after the
-owner has added the check to the ruleset, a second pull request records
-it in `ruleset.json` and removes it from `awaitingRuleset`.
+`go list ./...` omits a package whose files the build constraints
+exclude in every one of the four configurations, for example a package
+of only `_plan9.go` files, without an error. `qa imports` never sees such
+a package, so its imports are not checked. As soon as another package
+imports it, that import is checked (`import_target_unlisted`) and the
+build fails; the gap is therefore limited to packages that no
+configuration builds and that nothing imports.
+
+The negative test was a throwaway branch on which `crs` imports
+`codec`: in run 53296985052 on 2027-01-02 the job failed only in the
+step that checks the imports, with `import_not_allowed` for
+`crs -> codec`, and still uploaded its report. `architecture` is a
+required check. It follows the two pull
+requests of the [Origin rule](#origin-rule): the first adds the job, its
+line in `required-checks.txt` and its entry in `awaitingRuleset`; after
+the owner has added the check to the ruleset, a second pull request
+records it in `ruleset.json` and removes it from `awaitingRuleset`.
 
 ## Recovery
 

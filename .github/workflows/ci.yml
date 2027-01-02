@@ -229,9 +229,9 @@ jobs:
   # Architecture rules (CI-007, docs/ci-policy.md, Architecture rules): the
   # module builds and tests without cgo, and qa imports checks the imports
   # of every package against .github/quality/imports.txt. The list joins a
-  # cgo build and the GOOS values linux, windows and darwin, so a file that
-  # one build excludes still counts. make architecture runs the same
-  # commands locally.
+  # cgo build of the host with builds without cgo for the GOOS values
+  # linux, windows and darwin, so a file that one build excludes still
+  # counts. make architecture runs the same commands locally.
   architecture:
     name: architecture
     runs-on: ubuntu-latest
@@ -269,7 +269,7 @@ jobs:
           list="$RUNNER_TEMP/packages.json"
           CGO_ENABLED=1 go list -json ./... > "$list"
           for goos in linux windows darwin; do
-            GOOS="$goos" go list -json ./... >> "$list"
+            GOOS="$goos" CGO_ENABLED=0 go list -json ./... >> "$list"
           done
           go -C tools/qa run . imports -config "$PWD/.github/quality/imports.txt" -list "$list" \
             -report "$RUNNER_TEMP/report-architecture.json" -commit "$GITHUB_SHA"

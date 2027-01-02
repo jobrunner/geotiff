@@ -28,8 +28,9 @@ deny-import ** plugin # loading code at run time bypasses the import rules and n
 
 # Operating system access. The library reads through io.ReaderAt and
 # net/http and never starts processes or calls the system directly. The
-# programs below cmd and examples may: the point server handles SIGTERM
-# through syscall, and a tool may start a process.
-deny-import ** os/exec except cmd/** examples/** # the library never starts a process
-deny-import ** syscall except cmd/** examples/** # the library never calls the system directly
-deny-import ** golang.org/x/sys/** except cmd/** examples/** # system calls by another route
+# only exception is the one in use: the example point server handles
+# SIGTERM, which only syscall names. A new need takes a new except pattern,
+# which relaxes the gate and needs an approval.
+deny-import ** os/exec # no package starts a process
+deny-import ** syscall except examples/pointserver # the point server needs syscall.SIGTERM only
+deny-import ** golang.org/x/sys/** # system calls by another route
