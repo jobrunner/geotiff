@@ -5,7 +5,8 @@
 # go.mod). The licenses job rejects dependencies whose license is not
 # compatible with Apache-2.0. The coverage job checks the statement coverage
 # per package against .github/quality/coverage.txt, the api job compares the
-# exported API with the latest release, the differential job compares the
+# exported API with the latest release, the architecture job builds without
+# cgo and checks the imports, the differential job compares the
 # committed reference fixtures with a regeneration in the pinned reference
 # environment. Security scans live in security.yml, mutation
 # testing in mutation.yml, long fuzz runs in fuzz.yml and commit message checks in
@@ -224,6 +225,64 @@ jobs:
       # this repository is checked by licensing_test.go in the test job.
       - name: Check dependency licenses
         run: make licenses
+
+  # Architecture rules (CI-007, docs/ci-policy.md, Architecture rules): the
+  # module builds and tests without cgo, and qa imports checks the imports
+  # of every package against .github/quality/imports.txt. The list joins a
+  # cgo build of the host with builds without cgo for the GOOS values
+  # linux, windows and darwin, so a file that one build excludes still
+  # counts. make architecture runs the same commands locally.
+  architecture:
+    name: architecture
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          check-latest: true
+
+      - name: Build without cgo
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go build ./...
+
+      - name: Test without cgo
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go test -short ./...
+
+      # Also after a failed build or test, so that the report names the
+      # import findings; a failed go list stops the step before qa reads
+      # a partial list, and the missing report then fails the upload.
+      - name: Check the imports
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          list="$RUNNER_TEMP/packages.json"
+          CGO_ENABLED=1 go list -json ./... > "$list"
+          for goos in linux windows darwin; do
+            GOOS="$goos" CGO_ENABLED=0 go list -json ./... >> "$list"
+          done
+          go -C tools/qa run . imports -config "$PWD/.github/quality/imports.txt" -list "$list" \
+            -report "$RUNNER_TEMP/report-architecture.json" -commit "$GITHUB_SHA"
+
+      # The gate report (docs/qa-report-schema.md), uploaded last, also when
+      # an earlier step failed.
+      - name: Upload the gate report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qa-report-architecture
+          path: ${{ runner.temp }}/report-architecture.json
+          if-no-files-found: error
 
   # The job container of differential has no git, so actions/checkout
   # downloads a GitHub tarball of the commit. A tarball honours the

@@ -18,6 +18,7 @@
 /node_modules/
 /selection.json
 /changes.z
+/packages.json
 
 # Written by scripts/regen.sh and the local run of the external corpus
 # (see CONTRIBUTING.md)

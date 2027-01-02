@@ -10,6 +10,7 @@ coverage	.github/workflows/ci.yml	coverage
 api compatibility	.github/workflows/ci.yml	api compatibility
 differential	.github/workflows/ci.yml	differential
 differential (tree)	.github/workflows/ci.yml	differential (tree)
+architecture	.github/workflows/ci.yml	architecture
 govulncheck	.github/workflows/security.yml	govulncheck
 gitleaks	.github/workflows/security.yml	gitleaks
 zizmor	.github/workflows/security.yml	zizmor

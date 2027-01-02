@@ -27,6 +27,10 @@ skip .github/quality/coverage.txt
 skip .github/quality/bench.txt
 skip .github/quality/mutation-equivalent.txt # read only by qa mutation-diff
 skip .github/quality/fuzz-recipient.pem # read only by scripts/fuzz-run.sh
+skip .github/quality/imports.txt # read only by qa imports in the job architecture
+skip .claude/** # instructions for agents; no package test reads them
+skip .cursor/**
+skip .cursorrules
 skip .github/workflows/bench.yml
 skip .github/workflows/ci.yml
 skip .github/workflows/commitlint.yml

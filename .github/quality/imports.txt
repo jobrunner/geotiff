@@ -1,0 +1,36 @@
+# Architecture rules of the module, checked by qa imports (CI-007,
+# docs/ci-policy.md, Architecture rules). Every line needs a reason after
+# "#". Packages are named relative to the module root, "." for the root
+# package. A new allow line or a removed deny line relaxes the gate and
+# needs an approval.
+
+# Internal edges. The dependency graph points from the public packages
+# down to the codecs; nothing below imports a package above it.
+allow . -> codec # the root package decodes blocks through the codec registry
+allow . -> crs # the root package builds the CRS of a file from its GeoKeys
+allow . -> source # the root package opens URLs through the HTTP range reader of source
+allow codec -> internal/ccitt # codec wraps the CCITT Group 3 and 4 decoder
+allow codec -> lerc # codec wraps the LERC decoder
+allow tile -> . # tile renders web map tiles from an opened dataset
+allow tile -> crs # tile maps WGS 84 tile locations to pixels through the projection of the dataset
+allow cmd/** -> . # the command-line tools open files through the public API
+allow cmd/** -> source # geotiffinfo opens URLs through the HTTP range reader of source
+allow examples/** -> . # the examples open files through the public API
+allow examples/** -> tile # the example point server renders tiles through tile
+
+# Pure Go: no cgo, no native code and no unsafe memory access anywhere in
+# the module, the programs below cmd and examples included.
+deny-cgo # the library must build with CGO_ENABLED=0 and without a C toolchain
+deny-native # no assembly, C or object files; the library stays portable Go
+deny-import ** unsafe # memory safety of the decoders rests on bounds-checked Go
+deny-import ** runtime/cgo # cgo by another route; deny-cgo covers import "C" only
+deny-import ** plugin # loading code at run time bypasses the import rules and needs cgo
+
+# Operating system access. The library reads through io.ReaderAt and
+# net/http and never starts processes or calls the system directly. The
+# only exception is the one in use: the example point server handles
+# SIGTERM, which only syscall names. A new need takes a new except pattern,
+# which relaxes the gate and needs an approval.
+deny-import ** os/exec # no package starts a process
+deny-import ** syscall except examples/pointserver # the point server needs syscall.SIGTERM only
+deny-import ** golang.org/x/sys/** # system calls by another route

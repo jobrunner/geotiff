@@ -85,3 +85,13 @@ corpora. That is one run, not a median; later refreshes replace it. For
 comparison, `scripts/reference-env.sh scripts/regen.sh .regen` took 12 min
 on an Apple M5 with the prepared image, and 13 min 34 s including the
 preparation of the image, under `linux/amd64` emulation.
+
+## Job architecture (2027-01-02)
+
+The job `architecture` of `ci.yml` (CI-007) has not run in CI yet. Its
+commands, `make architecture`, took 4 s on an Apple M5 with warm Go build
+caches: a build and the short tests without cgo, four `go list` runs and
+`qa imports`. `TestNoPanicOnSeedCorpus`, which runs 870 committed fuzz
+seeds (355 TIFF files, 509 LERC blobs, 6 CCITT streams) and is part of
+every test run, takes less than 1 s there. A later
+refresh adds the CI duration of the job.

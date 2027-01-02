@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "gate": "architecture",
+  "status": "failed",
+  "category": "code",
+  "commit_sha": "3f786850e387550fdab836ed7e6dc881de23001b",
+  "tool_version": "devel go1.26.0",
+  "items": [
+    {
+      "package": "crs",
+      "name": "codec",
+      "reason": "import_not_allowed",
+      "expected": "an allow line for crs -> codec"
+    }
+  ],
+  "reproduce": "CGO_ENABLED=1 go list -json ./... > \"$PWD/packages.json\" && go -C tools/qa run . imports -config \"$PWD/.github/quality/imports.txt\" -list \"$PWD/packages.json\"",
+  "artifacts": [
+    "imports.txt",
+    "packages.json"
+  ],
+  "complete": true
+}

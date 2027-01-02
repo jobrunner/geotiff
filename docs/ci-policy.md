@@ -987,6 +987,28 @@ job writes the gate report `fuzz` (`docs/qa-report-schema.md`): a crash
 has the category `security`, a run that timed out, was cancelled or did
 not build the category `infrastructure`.
 
+`TestNoPanicOnSeedCorpus` in `panic_test.go` runs on every test run
+without `-fuzz`. It takes the seed files of the fuzz targets below
+`testdata/gdal`, `lerc/testdata` and `internal/ccitt/testdata` and routes
+each to its decoder by extension: TIFF files (`.tif`, `.tiff`) through
+`Open`, a window read, samples and the overview reads, LERC blobs
+(`.lerc2`) through package `lerc`, and raw CCITT streams
+(`.ccitt_group3`, `.ccitt_group4`) through `internal/ccitt` in every
+mode. Other files, such as generators and manifests, are skipped. The
+byte slice and string values of the committed corpora below
+`testdata/fuzz` of all packages go to `Open` when they start with a TIFF
+header and to `lerc` when they start with a LERC signature; other values
+are arguments that only their own target can use. On 2027-01-02 the test
+ran 355 TIFF files, all of which `Open` accepts, 509 LERC blobs and 6
+CCITT streams; none of the 6 corpus values matched a signature. A panic
+fails the test, and each input has the deadline and the watchdog of the
+fuzz targets, so a hang fails as well. A floor per seed directory, on
+the corpus files and on the TIFF files that `Open` accepts keeps an
+emptied or renamed directory from passing. Each input logs its name
+before it runs, so that the output of `go test -v` or `-json` names the
+inputs in progress when a panic in a goroutine of the library ends the
+process.
+
 One failure of `go test -fuzz` is no finding: the deadline race of the
 fuzz engine of Go 1.26. `internal/fuzz/fuzz.go:107` derives the context
 of the engine with the deadline of `-fuzztime`, and `:112` derives the
@@ -1190,6 +1212,56 @@ The findings are `import_not_allowed`, `import_denied`,
 `import_target_unlisted`, `cgo_forbidden`, `native_code_forbidden` and
 `stale_rule` in the report `architecture`
 ([Gate report schema](qa-report-schema.md)).
+
+### Job architecture
+
+The job `architecture` of `ci.yml` runs `CGO_ENABLED=0 go build ./...`
+and `CGO_ENABLED=0 go test -short ./...`, so the module builds and tests
+without a C toolchain. It then joins the output of one list with cgo for
+the host, `CGO_ENABLED=1 go list -json ./...`, with three lists without
+cgo, `CGO_ENABLED=0 go list -json ./...` for `GOOS` set to `linux`,
+`windows` and `darwin`, and checks the result with `qa imports`. The
+four lists include files that a single build would exclude; `qa imports`
+checks the excluded files as well, so the joined list is a second line
+of defence. The import step also runs after a failed build or test, and
+the job uploads the report `qa-report-architecture` as its last step in
+every case. The job has read access to the contents only and no
+secrets. `make architecture` runs the same commands locally and writes
+the list to `packages.json`.
+
+The rules in `.github/quality/imports.txt` allow exactly the internal
+edges of the module: the root package imports `codec`, `crs` and
+`source`; `codec` imports `internal/ccitt` and `lerc`; `tile` imports the
+root package and `crs`; the programs below `cmd` import the root package
+and `source`, and those below `examples` the root package and `tile`.
+`deny-cgo` and `deny-native` apply to the whole module; a separate
+`deny-import ** C` would repeat `deny-cgo` and is left out. `unsafe`,
+`runtime/cgo`, `plugin`, `os/exec` and `golang.org/x/sys/**` are denied
+in every package, the programs included, since none of them needs
+direct memory access, cgo, code loaded at run time, a process or a
+system call. `syscall` is denied everywhere except in
+`examples/pointserver`, which needs `syscall.SIGTERM` for its signal
+handling; the standard library names that signal only there. The
+exceptions cover the current needs only: a further one adds an `except`
+pattern, which relaxes the gate and needs an approval.
+
+`go list ./...` omits a package whose files the build constraints
+exclude in every one of the four configurations, for example a package
+of only `_plan9.go` files, without an error. `qa imports` never sees such
+a package, so its imports are not checked. As soon as another package
+imports it, that import is checked (`import_target_unlisted`) and the
+build fails; the gap is therefore limited to packages that no
+configuration builds and that nothing imports.
+
+The negative test was a throwaway branch on which `crs` imports
+`codec`: in run 53296985052 on 2027-01-02 the job failed only in the
+step that checks the imports, with `import_not_allowed` for
+`crs -> codec`, and still uploaded its report. `architecture` is a
+required check. It follows the two pull
+requests of the [Origin rule](#origin-rule): the first adds the job, its
+line in `required-checks.txt` and its entry in `awaitingRuleset`; after
+the owner has added the check to the ruleset, a second pull request
+records it in `ruleset.json` and removes it from `awaitingRuleset`.
 
 ## Recovery
 
