@@ -522,6 +522,10 @@ func TestRepoSurfacesFile(t *testing.T) {
 		".github/quality/imports.txt":      "quality",
 		".gitattributes":                   "policy", "testdata/gdal/.gitattributes": "policy",
 		"AGENTS.md": "policy", "tile/AGENTS.md": "policy", "CONTRIBUTING.md": "",
+		"CLAUDE.md": "policy", "crs/CLAUDE.md": "policy", ".claude/settings.json": "policy",
+		".claude/agents/x.md": "policy", ".github/copilot-instructions.md": "policy",
+		"GEMINI.md": "policy", "lerc/GEMINI.md": "policy", ".cursor/rules/x.mdc": "policy",
+		".cursorrules": "policy", "codec/.cursorrules": "policy",
 		"testdata/gen.py": "fixtures", "scripts/regen.sh": "script",
 		"codec/lzw.go": "", "LICENSE": "",
 	} {

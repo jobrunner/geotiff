@@ -23,6 +23,12 @@ policy    licensing_test.go
 policy    LICENSES/**
 policy    NOTICE
 policy    AGENTS.md # instructions that agents with write access follow; a change could steer them past a gate
+policy    CLAUDE.md # instructions that agents with write access follow; a change could steer them past a gate
+policy    GEMINI.md # instructions that agents with write access follow; a change could steer them past a gate
+policy    .cursorrules # instructions that agents with write access follow; a change could steer them past a gate
+policy    .claude/** # instructions that agents with write access follow; a change could steer them past a gate
+policy    .cursor/** # instructions that agents with write access follow; a change could steer them past a gate
+policy    .github/copilot-instructions.md # instructions that agents with write access follow; a change could steer them past a gate
 policy    .gitattributes # export-ignore and export-subst change the tarball that the job differential checks out
 workflow  .github/workflows/**
 workflow  .github/actions/**
