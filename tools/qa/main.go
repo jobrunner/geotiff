@@ -13,6 +13,7 @@
 //	qa mutation -baseline .github/quality/mutation.txt -reports DIR -sha SHA [-history DIR] [-confirm 3] -margin N
 //	qa mutation-diff -mutants FILE -package DIR -base SHA -head SHA [-repo DIR] [-equivalent .github/quality/mutation-equivalent.txt]
 //	qa listed -baseline .github/quality/mutation.txt -packages "$(go list ./...)"
+//	qa skips -allow .github/quality/skips.txt -json FILE [-module PATH]
 //	qa select -changes FILE [-rules .github/quality/mutation-select.txt] [-baseline .github/quality/mutation.txt] [-module DIR] -out FILE
 //	qa policy -base SHA -head SHA -changes FILE -surfaces FILE -authorizers FILE -reviews FILE -out FILE [-repo DIR]
 //	qa ruleset -want FILE -got FILE [-history FILE]
@@ -58,11 +59,12 @@ var commands = map[string]func(args []string) error{
 	"report":        runReport,
 	"ruleset":       func(args []string) error { return runRuleset(args, os.Stdout) },
 	"select":        runSelect,
+	"skips":         runSkips,
 }
 
 func main() {
 	if len(os.Args) < 2 || commands[os.Args[1]] == nil {
-		fmt.Fprintln(os.Stderr, "usage: qa bench|benchwork|breaking|coverage|differential|fuzz|imports|listed|mergegate|mutation|mutation-diff|policy|report|ruleset|select [flags]")
+		fmt.Fprintln(os.Stderr, "usage: qa bench|benchwork|breaking|coverage|differential|fuzz|imports|listed|mergegate|mutation|mutation-diff|policy|report|ruleset|select|skips [flags]")
 		os.Exit(2)
 	}
 	err := commands[os.Args[1]](os.Args[2:])

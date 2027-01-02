@@ -11,7 +11,7 @@ CI-005.
 
 The commands `bench`, `breaking`, `coverage`, `differential`, `fuzz`,
 `imports`, `listed`, `mergegate`, `mutation`, `mutation-diff`, `policy`,
-`ruleset` and `select` accept two flags:
+`ruleset`, `select` and `skips` accept two flags:
 
 | Flag | Meaning |
 |---|---|
@@ -42,7 +42,7 @@ are always present.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema_version` | integer | Always `1`. A consumer rejects other values. |
-| `gate` | string | The command that wrote the report: `architecture`, `bench`, `breaking`, `coverage`, `differential`, `fuzz`, `listed`, `mergegate`, `mutation`, `mutdiff`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`, `mutdiff` is `qa mutation-diff`, `architecture` is `qa imports`. |
+| `gate` | string | The command that wrote the report: `architecture`, `bench`, `breaking`, `coverage`, `differential`, `fuzz`, `listed`, `mergegate`, `mutation`, `mutdiff`, `platform`, `policy`, `report`, `ruleset` or `select`. `report` is `qa report check`, `mutdiff` is `qa mutation-diff`, `architecture` is `qa imports`, `platform` is `qa skips`. |
 | `mode` | string | Optional. Only `external`, only for the gate `differential`: the report of `qa differential -mode external` on a run of the external and the extended corpus. Omitted for the comparison with a regeneration and for every other gate. |
 | `status` | string | `passed`, `failed`, `error` or `pending` (only for `mergegate`), see [Status](#status). |
 | `category` | string | `code`, `quality_regression`, `infrastructure`, `flaky`, `policy` or `security`, see [Category](#category). |
@@ -95,7 +95,7 @@ carries the category that a failure of the same gate would have.
 |---|---|
 | `coverage`, `bench`, `mutation`, `mutdiff`, `listed`, `select` | `quality_regression` |
 | `mutation` with a missing or unusable measurement of the current run | `infrastructure` |
-| `policy`, `ruleset`, `breaking` | `policy` |
+| `policy`, `ruleset`, `breaking`, `platform` | `policy` |
 | `fuzz` | `security` |
 | `architecture` | `code` |
 | `differential` | `code` for a difference from the regenerated references; `policy` when the only findings are unreferenced fixtures; in the mode `external` `security` when a finding must stay private (G5), otherwise `code`, or `infrastructure` when the only findings are `outcome_changed` and `reference_unavailable` |
@@ -117,6 +117,7 @@ qa writes it yet.
 | `mutdiff` | `mutant_lived` and `mutant_not_covered` (violations: the gate fails), `mutant_timed_out`, `mutant_not_viable` and `mutant_skipped` (not blocking), `equivalent` (listed by an entry that the pull request adds or changes) and `stale_equivalent` (an entry of the equivalents file matches no mutant; not blocking). `name` is the mutator type, `actual` the status, column, ordinal and line text of the mutant; a violation that an unchanged entry matches carries the note "re-approve the entry". |
 | `listed` | `floors_missing` |
 | `architecture` | `import_not_allowed` (an import of another package of the module that no `allow` line permits, also in a file that the build constraints exclude unless its constraint is exactly `//go:build ignore`), `import_target_unlisted` (an import of a path inside the module that `go list` does not list as a package, with the same scope), `import_denied` (an import that a `deny-import` line forbids, also in a file that the build constraints exclude), `cgo_forbidden` (a package with cgo files or an import of `C`, also in an excluded file, while the rules contain `deny-cgo`), `native_code_forbidden` (an assembly, C, C++, Objective-C, Fortran, header, SWIG or object file while the rules contain `deny-native`) and `stale_rule` (an `allow` or `deny-import` line that matches no listed package; not blocking, without `package`). `package` is the module-relative importing package, `.` for the root, and `name` the import, module-relative when it is internal and followed by ` in <file>` for an excluded file, the cgo or native file, or the rule. |
+| `platform` | `skip_not_allowed` (a test skipped itself, and no line of `skips.txt` names its package and its full name) and `skip_allowed` (a skip that a line permits; not blocking). `package` is the module-relative package, `.` for the root, `name` the full name of the test, `actual` the first line of its skip message, or `(no message)` after `t.SkipNow`; `expected` gives the line that would permit the skip. |
 | `fuzz` | `crash` (the fuzzer found a failing input; `actual` names the inputs by identifiers such as `crash-1`), `corpus_failure` (an entry of the seed corpus fails: a committed reproducer or a value of `f.Add`) and `bundle_failed` (next to a crash: the encrypted crash bundle is missing, so the reproducer and the log are lost; the category stays `security`); and `engine_deadline` (not blocking: the fuzz engine reported its own deadline as a failure, docs/ci-policy.md, Fuzzing; the status stays `passed`) |
 | `differential` | `reference_mismatch` (a value, a manifest field or the SHA-256 of a file differs from the regenerated one), `not_regenerated` (a committed case, field, row or file that the regeneration no longer writes, including an unlisted file in a directory that `scripts/regen.sh` writes), `not_committed` (a regenerated case, field, row or file that is not committed), `unreferenced_fixture` (a committed fixture that no generator writes and no `unreferenced` line of `differential.txt` names; `actual` gives its SHA-256 for the line) and `stale_unreferenced` (an `unreferenced` line whose path is no longer a committed fixture outside the regenerated ones; not blocking). A listed fixture whose content differs from the hash of its line is a `reference_mismatch` of its SHA-256. `file` is the repository-relative path, `name` the domain (`tiff`, `crs`, `lerc`, `ccitt`), the case and the field or tolerance; a missing side reads `(absent)`. In the mode `external`: `reference_mismatch` (a value of the library differs from the reference; `file` is the input, below `testdata/external` or `extended/` for the extended corpus, `name` the test, the case and the field, `expected` the GDAL value and `actual` that of the library) `library_error` (the library failed on an input; `open`, `read` or `decode`), `test_panicked`, `test_timed_out` and `test_failed` (a failed test without a deviation: a panic, the timeout of `go test`, any other failure), which are never public: their items carry only `name` (`finding-1`, `finding-2`, in the order of the run) and `reason`, `outcome_changed` (a file of the external corpus whose outcome differs from `testdata/external.expected`, is missing or is not listed there; a missing side reads `(absent)`) and `reference_unavailable` (the test found a reference tool or data missing, or no external file identical to GDAL). |
 | `policy` | the reason of each finding that needs an approval, as in the policy report: `control_surface_changed`, `floor_lowered`, `exception_added` and others |
@@ -218,6 +219,21 @@ a package outside the module, a package whose `Dir` lies outside the
 that cannot be read or parsed are evaluation errors with the
 category `infrastructure`, never a pass. The artifacts are the base names
 of the rules file and the list.
+
+`platform` lists the tests that skipped themselves in one test run, such
+as the run of one platform or one under a memory limit
+(`docs/ci-policy.md`, Platform skips). `-json` is the output of
+`go test -json`, `-allow` the file `.github/quality/skips.txt` and
+`-module` the module path, by default `github.com/jobrunner/geotiff`.
+Every skip is an item, so the report shows each skip of the run with
+its message; a skip that no line permits fails the gate. An unreadable
+or malformed rules file, a missing or empty events file, a line that is
+not a JSON event, such as the plain output of a build failure, an event
+without a package or with a package outside the module, and a package
+without a result, the sign of a run that was cut short, are evaluation
+errors with the category `infrastructure`, never a pass. `qa skips`
+does not judge failed tests; the exit status of `go test` does. The
+artifacts are the base names of the rules file and the events file.
 
 `mutdiff` is the diff mutation gate of a pull request, one report per
 selected package. `qa mutation-diff` reads the gremlins report of the

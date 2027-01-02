@@ -13,6 +13,7 @@ func TestQualityDiff(t *testing.T) {
 		ben = ".github/quality/bench.txt"
 		dif = ".github/quality/differential.txt"
 		imp = ".github/quality/imports.txt"
+		skp = ".github/quality/skips.txt"
 	)
 	tests := []struct {
 		name         string
@@ -131,6 +132,18 @@ func TestQualityDiff(t *testing.T) {
 			wantReasons: []string{"file_added"}, wantDetails: []string{imp}, wantNeedAuth: []bool{true}},
 		{name: "imports_file_removed", path: imp, base: "allow . -> crs # a\n", nilHead: true,
 			wantReasons: []string{"file_removed"}, wantDetails: []string{imp}, wantNeedAuth: []bool{true}},
+		{name: "skips_added", path: skp, base: "lerc TestBitFlips # a\n", head: "lerc TestBitFlips # a\n. TestExternalCorpus # b\n",
+			wantReasons: []string{"exclusion_added"}, wantDetails: []string{". TestExternalCorpus"}, wantNeedAuth: []bool{true}},
+		{name: "skips_removed", path: skp, base: "lerc TestBitFlips # a\n. TestExternalCorpus # b\n", head: "lerc TestBitFlips # a\n",
+			wantReasons: []string{"exclusion_removed"}, wantDetails: []string{". TestExternalCorpus"}, wantNeedAuth: []bool{false}},
+		{name: "skips_changed", path: skp, base: "lerc TestBitFlips # a\n", head: "lerc TestBitFlips/x # a\n",
+			wantReasons: []string{"exclusion_added", "exclusion_removed"}, wantDetails: []string{"lerc TestBitFlips/x", "lerc TestBitFlips"}, wantNeedAuth: []bool{true, false}},
+		{name: "skips_reason_only", path: skp, base: "lerc TestBitFlips # a\n. TestA # b\n", head: ". TestA  # b\nlerc  TestBitFlips # slow in short mode\n",
+			wantReasons: []string{"comment_only"}, wantDetails: []string{""}, wantNeedAuth: []bool{false}},
+		{name: "skips_file_added", path: skp, nilBase: true, head: "lerc TestBitFlips # a\n",
+			wantReasons: []string{"file_added"}, wantDetails: []string{skp}, wantNeedAuth: []bool{true}},
+		{name: "skips_file_removed", path: skp, base: "lerc TestBitFlips # a\n", nilHead: true,
+			wantReasons: []string{"file_removed"}, wantDetails: []string{skp}, wantNeedAuth: []bool{true}},
 		{name: "order by package then column", path: mut, base: "b 50 50\na 50 50\n", head: "b 49 49\na 49 49\n",
 			wantReasons:  []string{"floor_lowered", "floor_lowered", "floor_lowered", "floor_lowered"},
 			wantDetails:  []string{"a efficacy 50 -> 49", "a mutant-coverage 50 -> 49", "b efficacy 50 -> 49", "b mutant-coverage 50 -> 49"},
@@ -190,6 +203,14 @@ func TestQualityDiffImportsAddedInvalid(t *testing.T) {
 	}
 }
 
+// TestQualityDiffSkipsAddedInvalid checks that an added skips.txt is
+// parsed: an unparseable file is an error, not a finding.
+func TestQualityDiffSkipsAddedInvalid(t *testing.T) {
+	if got, err := QualityDiff(".github/quality/skips.txt", nil, []byte("lerc TestBitFlips\n")); err == nil {
+		t.Errorf("got %+v, want an error", got)
+	}
+}
+
 func TestQualityDiffErrors(t *testing.T) {
 	tests := []struct {
 		name, path, base, head string
@@ -204,6 +225,8 @@ func TestQualityDiffErrors(t *testing.T) {
 		{"imports unparseable head", ".github/quality/imports.txt", "allow . -> crs # a\n", "allow . crs # a\n"},
 		{"imports unparseable base", ".github/quality/imports.txt", "allow . -> crs\n", "allow . -> crs # a\n"},
 		{"imports unknown key", ".github/quality/imports.txt", "allow . -> crs # a\n", "allow-all # a\n"},
+		{"skips unparseable head", ".github/quality/skips.txt", "lerc TestBitFlips # a\n", "lerc TestBitFlips\n"},
+		{"skips unparseable base", ".github/quality/skips.txt", "lerc TestBit* # a\n", "lerc TestBitFlips # a\n"},
 		{"unknown path", "README.md", "a\n", "b\n"},
 		{"quality dir other file", ".github/quality/other.txt", "a 1\n", "a 2\n"},
 	}

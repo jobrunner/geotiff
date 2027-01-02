@@ -97,8 +97,8 @@ reports renames but no copies.
 ### Quality files
 
 The files in `.github/quality` of kind `quality` (`coverage.txt`,
-`mutation.txt`, `bench.txt`, `differential.txt`, `imports.txt`) are
-compared by their values.
+`mutation.txt`, `bench.txt`, `differential.txt`, `imports.txt`,
+`skips.txt`) are compared by their values.
 
 | Change | Reason | Needs approval |
 |---|---|---|
@@ -106,7 +106,7 @@ compared by their values.
 | Floor lowered | `floor_lowered` | Yes |
 | Package added | `package_added` | Yes |
 | Package removed | `package_removed` | Yes |
-| File added | `file_added` | No; yes for `differential.txt` and `imports.txt` |
+| File added | `file_added` | No; yes for `differential.txt`, `imports.txt` and `skips.txt` |
 | File removed | `file_removed` | Yes |
 | Comments only | `comment_only` | No |
 | Tolerance widened | `tolerance_widened` | Yes |
@@ -134,7 +134,11 @@ a rule, the opposite tightens one. A changed line counts as a removed
 and an added rule, so a changed `deny-import` line needs an approval. An
 added `imports.txt` is parsed and needs an approval, because its first
 version sets the allowed imports
-([Architecture rules](#architecture-rules)). For the significance test,
+([Architecture rules](#architecture-rules)). In `skips.txt` every line
+is an exclusion: an added line needs an approval, a removed one does
+not, and a changed line counts as both. An added `skips.txt` is parsed
+and needs an approval, because its first version sets the permitted
+skips ([Platform skips](#platform-skips)). For the significance test,
 a higher `time-min-effect-pct` and a lower `time-alpha`
 or `time-min-rounds` count as a widened tolerance, the opposite as a
 narrowed one. The ratchet pull
@@ -1262,6 +1266,34 @@ requests of the [Origin rule](#origin-rule): the first adds the job, its
 line in `required-checks.txt` and its entry in `awaitingRuleset`; after
 the owner has added the check to the ruleset, a second pull request
 records it in `ruleset.json` and removes it from `awaitingRuleset`.
+
+## Platform skips
+
+`qa skips` reads the output of `go test -json` of one test run and
+lists every test that skipped itself, with the first line of its skip
+message, in the report `platform`. A skip needs a line in
+`.github/quality/skips.txt`, a file of kind `quality`:
+
+```text
+<package> <test> # <reason>
+```
+
+`<package>` is relative to the module root, `.` for the root package,
+and `<test>` the full name of a test, subtest, example or fuzz target,
+such as `TestTruncated/fax2d.tif`. Neither may be a pattern, so each
+line permits exactly one skip and each new skip needs its own approval.
+The reason is required. A line applies to every platform: the rules do
+not know `GOOS` or `GOARCH`, so a skip that only one platform takes,
+such as one on Windows, is a finding of the run on that platform until a
+line permits it. A line that no skip of the run uses is not a finding,
+since many skips depend on the environment, for example on an installed
+`gdalinfo`.
+
+A skip without a line is `skip_not_allowed` and fails the gate; a
+permitted skip is `skip_allowed` and appears in the report without
+failing it. A run whose events end before every package has a result is
+an evaluation error, not a pass. `qa skips` checks only the skips;
+failed tests fail the job through the exit status of `go test`.
 
 ## Recovery
 

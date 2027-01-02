@@ -33,10 +33,11 @@ const (
 // A nil side means the file does not exist there: an added file yields
 // file_added, a deleted one file_removed. file_added needs an
 // authorization only for differential.txt, whose first version brings the
-// tolerances and the unreferenced fixtures, and for imports.txt, whose
-// first version brings the allowed imports; both files are parsed when
-// they are added. Content that differs only in
-// comments yields one comment_only; identical content yields nothing.
+// tolerances and the unreferenced fixtures, for imports.txt, whose first
+// version brings the allowed imports, and for skips.txt, whose first
+// version brings the permitted skips; these files are parsed when they
+// are added. Content that differs only in comments yields one
+// comment_only; identical content yields nothing.
 func QualityDiff(p string, base, head []byte) ([]Finding, error) {
 	p = path.Clean(p)
 	var cols []string
@@ -45,7 +46,7 @@ func QualityDiff(p string, base, head []byte) ([]Finding, error) {
 		cols = []string{"coverage"}
 	case qualityMutation:
 		cols = []string{"efficacy", "mutant-coverage"}
-	case qualityBench, qualityDiff, qualityImports:
+	case qualityBench, qualityDiff, qualityImports, qualitySkips:
 	default:
 		return nil, fmt.Errorf("%s is not a quality baseline", p)
 	}
@@ -65,6 +66,11 @@ func QualityDiff(p string, base, head []byte) ([]Finding, error) {
 			return nil, err
 		}
 		return []Finding{f("file_added", p, true)}, nil
+	case base == nil && p == qualitySkips:
+		if _, err := parseSkipRules("head "+p, bytes.NewReader(head)); err != nil {
+			return nil, err
+		}
+		return []Finding{f("file_added", p, true)}, nil
 	case base == nil:
 		return []Finding{f("file_added", p, false)}, nil
 	case head == nil:
@@ -79,6 +85,8 @@ func QualityDiff(p string, base, head []byte) ([]Finding, error) {
 		out, err = diffDifferentialConfig(p, base, head, f)
 	case qualityImports:
 		out, err = diffImportRules(p, base, head, f)
+	case qualitySkips:
+		out, err = diffSkipRules(p, base, head, f)
 	default:
 		out, err = diffBaseline(p, cols, base, head, f)
 	}
@@ -273,6 +281,42 @@ func diffImportRules(p string, base, head []byte, f func(reason, detail string, 
 			out = append(out, f("rule_relaxed", k, true))
 		case !bTight[k]:
 			out = append(out, f("rule_tightened", k, false))
+		}
+	}
+	return out, nil
+}
+
+// diffSkipRules compares two versions of skips.txt. A new rule permits a
+// test to skip itself and needs an authorization (exclusion_added); a
+// removed rule does not (exclusion_removed). A changed rule counts as the
+// removal of the old one and the addition of the new one. Reasons and the
+// order of the lines do not count.
+func diffSkipRules(p string, base, head []byte, f func(reason, detail string, auth bool) Finding) ([]Finding, error) {
+	br, err := parseSkipRules("base "+p, bytes.NewReader(base))
+	if err != nil {
+		return nil, err
+	}
+	hr, err := parseSkipRules("head "+p, bytes.NewReader(head))
+	if err != nil {
+		return nil, err
+	}
+	keys := func(rules []SkipRule) map[string]bool {
+		m := map[string]bool{}
+		for _, r := range rules {
+			m[r.key()] = true
+		}
+		return m
+	}
+	bk, hk := keys(br), keys(hr)
+	var out []Finding
+	for _, k := range slices.Sorted(maps.Keys(hk)) {
+		if !bk[k] {
+			out = append(out, f("exclusion_added", k, true))
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(bk)) {
+		if !hk[k] {
+			out = append(out, f("exclusion_removed", k, false))
 		}
 	}
 	return out, nil

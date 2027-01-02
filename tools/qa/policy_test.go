@@ -520,6 +520,7 @@ func TestRepoSurfacesFile(t *testing.T) {
 		".github/quality/reference-env.txt": "policy", "testdata/requirements.txt": "policy",
 		".github/quality/differential.txt": "quality",
 		".github/quality/imports.txt":      "quality",
+		".github/quality/skips.txt":        "quality",
 		".gitattributes":                   "policy", "testdata/gdal/.gitattributes": "policy",
 		"AGENTS.md": "policy", "tile/AGENTS.md": "policy", "CONTRIBUTING.md": "",
 		"CLAUDE.md": "policy", "crs/CLAUDE.md": "policy", ".claude/settings.json": "policy",
