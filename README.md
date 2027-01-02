@@ -395,7 +395,9 @@ publishes the releases; the SBOM is attached to every release.
   combination of compression, data type, predictor, layout, byte order and
   BigTIFF, odd bit depths, masks, overviews, sparse files and CRS variants.
   The reference is GDAL's own decoding and PROJ's transformation;
-  `testdata/gen.py` regenerates the files.
+  `testdata/gen.py` regenerates the files. Two templates with a recipe
+  describe BigTIFFs whose last tile lies beyond 4 GiB; the tests expand
+  them into sparse files.
 - `testdata/fetch.sh` downloads the GDAL autotest files at a pinned commit,
   the libtiff test images and the OSGeo GeoTIFF samples and checks each
   file against `testdata/external.sha256`; `TestExternalCorpus` compares
