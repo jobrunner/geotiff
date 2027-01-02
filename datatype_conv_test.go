@@ -79,3 +79,49 @@ func TestFloat24Raster(t *testing.T) {
 		}
 	}
 }
+
+// TestDataTypeClasses checks String, IsComplex and IsFloat of every data
+// type and of values outside the list.
+func TestDataTypeClasses(t *testing.T) {
+	names := []string{"Unknown", "Uint8", "Int8", "Uint16", "Int16", "Uint32", "Int32",
+		"Uint64", "Int64", "Float32", "Float64", "CInt16", "CInt32", "CFloat32", "CFloat64"}
+	for d := Unknown; d <= CFloat64; d++ {
+		if got := d.String(); got != names[d] {
+			t.Errorf("DataType(%d).String() = %q, want %q", int(d), got, names[d])
+		}
+		if got, want := d.IsComplex(), d >= CInt16; got != want {
+			t.Errorf("%v.IsComplex() = %v", d, got)
+		}
+		if got, want := d.IsFloat(), d == Float32 || d == Float64 || d == CFloat32 || d == CFloat64; got != want {
+			t.Errorf("%v.IsFloat() = %v", d, got)
+		}
+	}
+	for _, d := range []DataType{-1, CFloat64 + 1} {
+		if got := d.String(); got != "Unknown" {
+			t.Errorf("DataType(%d).String() = %q, want Unknown", int(d), got)
+		}
+	}
+}
+
+// TestSampleFloat64Complex reads the real part of the third sample of each
+// complex type.
+func TestSampleFloat64Complex(t *testing.T) {
+	le := binary.LittleEndian
+	for _, c := range []struct {
+		dt  DataType
+		put func(b []byte, i int, v float64)
+	}{
+		{CInt16, func(b []byte, i int, v float64) { le.PutUint16(b[4*i:], uint16(int16(v))) }},
+		{CInt32, func(b []byte, i int, v float64) { le.PutUint32(b[8*i:], uint32(int32(v))) }},
+		{CFloat32, func(b []byte, i int, v float64) { le.PutUint32(b[8*i:], math.Float32bits(float32(v))) }},
+		{CFloat64, func(b []byte, i int, v float64) { le.PutUint64(b[16*i:], math.Float64bits(v)) }},
+	} {
+		buf := make([]byte, 4*c.dt.Size())
+		for i := range 4 {
+			c.put(buf, i, float64(-10*(i+1)))
+		}
+		if got := sampleFloat64(buf, c.dt, 2); got != -30 {
+			t.Errorf("%v: sample 2 = %v, want -30", c.dt, got)
+		}
+	}
+}
