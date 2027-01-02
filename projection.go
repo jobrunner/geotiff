@@ -297,7 +297,10 @@ type unitScaled struct {
 
 func (u unitScaled) FromWGS84(lon, lat float64) (float64, float64, error) {
 	x, y, err := u.Projection.FromWGS84(lon, lat)
-	return x / u.unit, y / u.unit, err
+	if err != nil {
+		return 0, 0, err
+	}
+	return scaledResult(x/u.unit, y/u.unit)
 }
 
 func (u unitScaled) ToWGS84(x, y float64) (float64, float64, error) {
@@ -313,7 +316,19 @@ type angleScaled struct {
 
 func (a angleScaled) FromWGS84(lon, lat float64) (float64, float64, error) {
 	x, y, err := a.Projection.FromWGS84(lon, lat)
-	return x / a.unit, y / a.unit, err
+	if err != nil {
+		return 0, 0, err
+	}
+	return scaledResult(x/a.unit, y/a.unit)
+}
+
+// scaledResult returns x and y, or crs.ErrOutOfDomain when scaling to a
+// tiny native unit made them overflow.
+func scaledResult(x, y float64) (float64, float64, error) {
+	if math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) {
+		return 0, 0, crs.ErrOutOfDomain
+	}
+	return x, y, nil
 }
 
 func (a angleScaled) ToWGS84(x, y float64) (float64, float64, error) {

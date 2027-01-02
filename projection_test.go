@@ -238,3 +238,37 @@ func TestPrimeMeridianDegrees(t *testing.T) {
 		})
 	}
 }
+
+// TestScaledResult checks that scaling to a tiny native unit that makes a
+// coordinate overflow fails with crs.ErrOutOfDomain, also when only one of
+// the two coordinates overflows.
+func TestScaledResult(t *testing.T) {
+	for _, c := range []struct {
+		x, y float64
+		ok   bool
+	}{
+		{1, 2, true},
+		{math.Inf(1), 2, false},
+		{1, math.NaN(), false},
+		{math.Inf(-1), math.NaN(), false},
+	} {
+		if _, _, err := scaledResult(c.x, c.y); (err == nil) != c.ok || (err != nil && !errors.Is(err, crs.ErrOutOfDomain)) {
+			t.Errorf("scaledResult(%v, %v) error %v", c.x, c.y, err)
+		}
+	}
+	tiny := 1e-310
+	merc := crs.NewMercator(crs.DatumWGS84, 0, 1, 0, 0)
+	if _, _, err := (unitScaled{merc, tiny}).FromWGS84(10, 50); !errors.Is(err, crs.ErrOutOfDomain) {
+		t.Errorf("unitScaled with unit %v: error %v, want crs.ErrOutOfDomain", tiny, err)
+	}
+	// Only y overflows: x is 0 on the central meridian.
+	if _, _, err := (unitScaled{merc, tiny}).FromWGS84(0, 50); !errors.Is(err, crs.ErrOutOfDomain) {
+		t.Errorf("unitScaled with unit %v at x = 0: error %v, want crs.ErrOutOfDomain", tiny, err)
+	}
+	if _, _, err := (angleScaled{crs.NewGeographic(crs.DatumWGS84), tiny}).FromWGS84(0, 50); !errors.Is(err, crs.ErrOutOfDomain) {
+		t.Errorf("angleScaled with unit %v: error %v, want crs.ErrOutOfDomain", tiny, err)
+	}
+	if x, y, err := (unitScaled{merc, 0.3048}).FromWGS84(10, 50); err != nil || !(x > 0 && y > 0) {
+		t.Errorf("unitScaled with international foot: (%v, %v, %v)", x, y, err)
+	}
+}

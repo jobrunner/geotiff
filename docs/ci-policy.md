@@ -1042,6 +1042,22 @@ adding one needs no approval, while changing or deleting one yields
 `fixture_changed` and needs an approval (`TestFuzzCorpusIsFixture` in
 `tools/qa`). Losing the cache never loses a reproducer.
 
+A target that reads through a context gives each input a deadline of 5
+seconds and fails when the deadline expired, so that a hang does not pass
+as a read error. A watchdog ends the test process with a panic after 20
+seconds, also when `go test` runs the committed inputs without `-fuzz`.
+While fuzzing, the engine itself stops a worker that hangs for about ten
+seconds and records the input.
+
+A residual risk remains at the end of a run: `go test -fuzz` can fail
+with only `context deadline exceeded` when `-fuzztime` expires while a
+worker is busy, without a failing input. Local runs ended this way once
+for `FuzzWindow` after 10 minutes, with a steady execution rate until the
+end, and once for `FuzzLZW`, which uses no context, after 30 seconds;
+both passed when repeated. Such a run is reported as a failure of
+category `security` without a reproducer; whoever triages it repeats the
+run of that target before treating it as a finding.
+
 ### Crash bundles
 
 A crashing input can be security relevant, and the artifacts and logs of

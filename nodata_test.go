@@ -1,6 +1,7 @@
 package geotiff
 
 import (
+	"encoding/binary"
 	"math"
 	"testing"
 )
@@ -269,4 +270,37 @@ func TestNoDataAlphaOnly(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestNoDataInt64Planar checks the exact nodata comparison of a separate
+// planar Int64 image at a pixel away from the block origin: every plane
+// holds the nodata value there, and no other pixel is nodata.
+func TestNoDataInt64Planar(t *testing.T) {
+	const w, h, nd = 4, 3, -5
+	var strips [][]byte
+	for p := range 2 {
+		var s []byte
+		for i := range w * h {
+			v := int64(100*p + i + 1)
+			if i == w+1 { // pixel (1, 1)
+				v = nd
+			}
+			s = binary.LittleEndian.AppendUint64(s, uint64(v))
+		}
+		strips = append(strips, s)
+	}
+	file := predictorTIFF(binary.LittleEndian, w, h, 2, 64, SampleFormatInt, PredictorNone, 2, strips)
+	ds := openBuilt(t, file, WithNoDataInt64(nd))
+	for y := range h {
+		for x := range w {
+			want := Valid
+			if x == 1 && y == 1 {
+				want = NoData
+			}
+			pv, err := ds.SamplePixel(bg, x, y)
+			if err != nil || pv.Status != want {
+				t.Errorf("SamplePixel(%d, %d) = %v, %v, want status %v", x, y, pv, err, want)
+			}
+		}
+	}
 }
