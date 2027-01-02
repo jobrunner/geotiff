@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -215,6 +218,76 @@ func TestContextCancel(t *testing.T) {
 	defer cancel()
 	if _, err := h.ReadAtContext(ctx, make([]byte, 10), 900000); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("cancelled read: %v", err)
+	}
+}
+
+// TestCancelDuringRange cancels a read while the server is in the middle of
+// a response body: the read returns context.Canceled within one second and
+// the server sees its connection closed (CI-008).
+func TestCancelDuringRange(t *testing.T) {
+	data := testData(1 << 20)
+	midBody := make(chan struct{})
+	closed := make(chan struct{})
+	stop := make(chan struct{})
+	var n atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) != 2 {
+			http.ServeContent(w, r, "f", time.Unix(0, 0), bytes.NewReader(data))
+			return
+		}
+		// Announce the whole range, send half of it and wait.
+		start, end, _, _ := parseContentRange("bytes " + strings.TrimPrefix(r.Header.Get("Range"), "bytes=") + "/*")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(data)))
+		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(data[start : start+(end-start+1)/2])
+		w.(http.Flusher).Flush()
+		close(midBody)
+		select {
+		case <-r.Context().Done():
+			close(closed)
+		case <-stop: // the test gave up; let srv.Close return
+		}
+	}))
+	defer srv.Close()
+	defer close(stop)
+	h, err := NewHTTP(context.Background(), srv.URL, &HTTPOptions{BlockSize: 64 << 10, InitialSize: 64 << 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Close() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.ReadAtContext(ctx, make([]byte, 100<<10), 512<<10)
+		done <- err
+	}()
+	select {
+	case <-midBody:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server never sent half of the body")
+	}
+	cancelled := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if d := time.Since(cancelled); d > time.Second {
+			t.Errorf("cancelled read returned after %v, want within 1s", d)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("cancelled read: error %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancelled read did not return within 5s")
+	}
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Error("the server did not see the connection closed")
+	}
+	if got := n.Load(); got != 2 {
+		t.Errorf("%d requests, want 2 (no retry after the cancellation)", got)
 	}
 }
 

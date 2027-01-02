@@ -7,6 +7,7 @@ the reference the Go tests compare against. Run from the repository root:
 
     python3 -I testdata/gen.py [--out DIR]
     python3 -I testdata/gen.py --extended --seed N [--count K] --out DIR
+    python3 -I testdata/gen.py --sparse-bigtiff OUT [--out DIR]
 
 DIR defaults to testdata/gdal. An existing DIR is replaced only if it is
 empty or holds a manifest.json from an earlier run.
@@ -19,6 +20,14 @@ and references in the same environment. Its manifest records the seed and
 the creation options of every case. The scheduled workflow
 differential.yml writes it with the run id as the seed, and
 TestExtendedCorpus compares the library with it.
+
+A BigTIFF whose last tile lies beyond 4 GiB is too large to commit. The
+corpus therefore holds a template per byte order and the recipe in
+bigtiff_offset_4gib.json that turns it into the sparse file (see
+sparse_bigtiff()); the pixel hash in the recipe is GDAL's decoding of
+that sparse file. With --sparse-bigtiff, the script writes the sparse
+files of the templates in DIR into the directory OUT, which must not
+exist; TestBigTIFFOffsetAbove4GiB builds the same files itself.
 
 Requires GDAL >= 3.11 (gdal_translate, gdalinfo, gdaladdo, gdaltransform)
 and PROJ (proj) on PATH. Only the Python standard library is used. The
@@ -291,6 +300,111 @@ def extended(add, work, seed, count):
             record={"options": opts, "overview_levels": levels})
 
 
+# BigTIFF with its last tile beyond 4 GiB (TestBigTIFFOffsetAbove4GiB).
+# The sparse file is the template up to byte split at offset 0 and the
+# rest of the template, the data of the last tile, at offset split +
+# SPARSE_SHIFT; the bytes between are a hole that reads as zeros.
+SPARSE_SHIFT = 1 << 32
+SPARSE_RECIPE = "bigtiff_offset_4gib.json"
+TAG_TILE_OFFSETS, TAG_TILE_BYTE_COUNTS = 324, 325
+SHORT, LONG, LONG8 = 3, 4, 16
+INT_FORMATS = {SHORT: "H", LONG: "I", LONG8: "Q"}
+
+
+def bigtiff_array(data, bo, entry):
+    """Return (type, position, values) of the SHORT, LONG or LONG8 array of a BigTIFF entry."""
+    typ, count = struct.unpack(bo + "HQ", data[entry + 2:entry + 12])
+    fmt = bo + INT_FORMATS[typ] * count
+    pos = entry + 12
+    if struct.calcsize(fmt) > 8:
+        pos, = struct.unpack(bo + "Q", data[pos:pos + 8])
+    return typ, pos, list(struct.unpack(fmt, data[pos:pos + struct.calcsize(fmt)]))
+
+
+def sparse_template(tif):
+    """Turn the single image BigTIFF tif into a template: the data of its
+    last tile moves to the end, its old place is zeroed and its offset in
+    the LONG8 array that GDAL writes for a BigTIFF points SPARSE_SHIFT
+    bytes further. Returns (template, split), split being the old end."""
+    data = bytearray(open(tif, "rb").read())
+    bo = {b"II": "<", b"MM": ">"}[bytes(data[:2])]
+    version, bytesize, _, ifd = struct.unpack(bo + "HHHQ", data[2:16])
+    if version != 43 or bytesize != 8:
+        raise RuntimeError(tif + " is no BigTIFF")
+    n, = struct.unpack(bo + "Q", data[ifd:ifd + 8])
+    entries = {}
+    for k in range(n):
+        e = ifd + 8 + 20 * k
+        entries[struct.unpack(bo + "H", data[e:e + 2])[0]] = e
+    offs_type, offs_pos, offs = bigtiff_array(data, bo, entries[TAG_TILE_OFFSETS])
+    if offs_type != LONG8:
+        raise RuntimeError(f"{tif}: TileOffsets of type {offs_type}, want LONG8")
+    _, _, counts = bigtiff_array(data, bo, entries[TAG_TILE_BYTE_COUNTS])
+    if len(offs) < 2:
+        raise RuntimeError(tif + " has a single tile")
+    start, length = offs[-1], counts[-1]
+    tile = bytes(data[start:start + length])
+    data[start:start + length] = bytes(length)
+    split = len(data)
+    offs[-1] = split + SPARSE_SHIFT
+    struct.pack_into(bo + "Q" * len(offs), data, offs_pos, *offs)
+    return bytes(data) + tile, split
+
+
+def write_sparse(path, template, split, size):
+    """Write the sparse file of template to path."""
+    with open(path, "wb") as f:
+        f.write(template[:split])
+        f.truncate(size)
+        f.seek(split + SPARSE_SHIFT)
+        f.write(template[split:])
+
+
+def sparse_bigtiff(out, work):
+    """Write the templates and the recipe of the 4 GiB BigTIFF case into out."""
+    w, h = 64, 32  # two 32 x 32 tiles; the second moves beyond 4 GiB
+    src = write_envi(os.path.join(work, "sparse"), "UInt16", 1, seed=11, w=w, h=h)
+    geo = ["-a_srs", "EPSG:32632", "-a_ullr", "500000", "5400000", str(500000 + w * 30), str(5400000 - h * 30)]
+    cases = []
+    for order, suffix in (("LITTLE", "le"), ("BIG", "be")):
+        tif = os.path.join(work, f"sparse_{suffix}.tif")
+        run("gdal_translate", "-q", *geo, "-co", "BIGTIFF=YES", "-co", f"ENDIANNESS={order}",
+            "-co", "TILED=YES", "-co", "BLOCKXSIZE=32", "-co", "BLOCKYSIZE=32",
+            "-co", "COMPRESS=DEFLATE", "-co", "PREDICTOR=2", src, tif)
+        want, _ = reference(tif, work)
+        template, split = sparse_template(tif)
+        size = SPARSE_SHIFT + len(template)
+        sparse = os.path.join(work, f"sparse_{suffix}_4gib.tif")
+        write_sparse(sparse, template, split, size)
+        sha, _ = reference(sparse, work)
+        os.remove(sparse)
+        if sha != want:
+            raise RuntimeError(f"GDAL decodes the sparse {order} BigTIFF differently from its source")
+        name = f"bigtiff_offset_4gib_{suffix}.tmpl"
+        with open(os.path.join(out, name), "wb") as f:
+            f.write(template)
+        cases.append({"template": name, "byte_order": order.lower(), "split": split, "size": size,
+                      "width": w, "height": h, "type": "UInt16", "sha256": sha})
+    with open(os.path.join(out, SPARSE_RECIPE), "w") as f:
+        json.dump({"shift": SPARSE_SHIFT, "cases": cases}, f, indent=1)
+        f.write("\n")
+
+
+def write_sparse_files(src, out):
+    """Write the sparse file of every template in src into out (gen.py --sparse-bigtiff)."""
+    with open(os.path.join(src, SPARSE_RECIPE)) as f:
+        recipe = json.load(f)
+    if recipe["shift"] != SPARSE_SHIFT:
+        sys.exit(f"gen.py: {SPARSE_RECIPE} has shift {recipe['shift']}, want {SPARSE_SHIFT}")
+    os.makedirs(out)
+    for c in recipe["cases"]:
+        with open(os.path.join(src, c["template"]), "rb") as f:
+            template = f.read()
+        path = os.path.join(out, c["template"].removesuffix(".tmpl") + ".tif")
+        write_sparse(path, template, c["split"], c["size"])
+        print(f"{path}: {c['size']} bytes, pixel sha256 {c['sha256']}", file=sys.stderr)
+
+
 def main():
     global OUT
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -298,7 +412,16 @@ def main():
     ap.add_argument("--extended", action="store_true", help="write the extended corpus (needs --seed and --out)")
     ap.add_argument("--seed", type=int, help="seed of the extended corpus, 0 <= N < 2**63")
     ap.add_argument("--count", type=int, default=48, help="cases of the extended corpus (default: %(default)s)")
+    ap.add_argument("--sparse-bigtiff", metavar="OUT",
+                    help="write the sparse 4 GiB BigTIFFs of the templates in --out (default: %s) into OUT" % OUT)
     args = ap.parse_args()
+    if args.sparse_bigtiff is not None:
+        if args.extended or args.seed is not None:
+            ap.error("--sparse-bigtiff excludes --extended and --seed")
+        if os.path.exists(args.sparse_bigtiff):
+            ap.error(args.sparse_bigtiff + " exists")
+        write_sparse_files(os.path.abspath(args.out or OUT), args.sparse_bigtiff)
+        return
     if args.extended:
         if args.seed is None or not 0 <= args.seed < 2**63 or args.count < 1 or args.out is None:
             ap.error("--extended needs --seed N with 0 <= N < 2**63, --count K >= 1 and --out DIR")
@@ -540,6 +663,8 @@ def main():
     # A large uncompressed single strip (read in chopped virtual strips).
     add("single_strip_uncompressed", big_tif, "-outsize", "400", "300", "-ot", "Byte", "-scale",
         "-co", "BLOCKYSIZE=300")
+
+    sparse_bigtiff(OUT, work)
 
     write_manifest(cases, {})
     shutil.rmtree(work)

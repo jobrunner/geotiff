@@ -1,0 +1,25 @@
+{
+ "shift": 4294967296,
+ "cases": [
+  {
+   "template": "bigtiff_offset_4gib_le.tmpl",
+   "byte_order": "little",
+   "split": 4493,
+   "size": 4294973759,
+   "width": 64,
+   "height": 32,
+   "type": "UInt16",
+   "sha256": "ef202607a9005862d7725b15c5ecb22e00ab4833b9e4154460dfbdfe1f54b5f3"
+  },
+  {
+   "template": "bigtiff_offset_4gib_be.tmpl",
+   "byte_order": "big",
+   "split": 4494,
+   "size": 4294973761,
+   "width": 64,
+   "height": 32,
+   "type": "UInt16",
+   "sha256": "ef202607a9005862d7725b15c5ecb22e00ab4833b9e4154460dfbdfe1f54b5f3"
+  }
+ ]
+}
